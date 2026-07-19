@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import socket
@@ -13,7 +14,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_real_live_hfss_geometry_harness():
+def test_real_live_hfss_geometry_harness(tmp_path: Path):
     from ansys.aedt.core import Hfss
     from ansys.aedt.core.desktop import launch_aedt
 
@@ -41,9 +42,10 @@ def test_real_live_hfss_geometry_harness():
     hfss_app = None
     launched_pid = None
     session_id = ""
+    project_path = tmp_path / "RealGeometryAcceptance.aedt"
     try:
         hfss_app = Hfss(
-            project="RealGeometryAcceptance",
+            project=str(project_path),
             design="HFSS1",
             solution_type="DrivenModal",
             version=version,
@@ -55,6 +57,7 @@ def test_real_live_hfss_geometry_harness():
         opened = manager.attach(port=port, version=version)
         launched_pid = opened["probe"]["pid"]
         session_id = opened["live_session_id"]
+        project_digest_before = _file_digest(project_path)
         primitives = [
             {
                 "kind": "box",
@@ -156,6 +159,7 @@ def test_real_live_hfss_geometry_harness():
         assert applied["created_object_names"] == [item["name"] for item in primitives]
         assert applied["automatic_rollback_on_failure"] is True
         assert applied["project_saved"] is False
+        assert _file_digest(project_path) == project_digest_before
         assert inventory["object_count"] == 4
         assert {item["name"] for item in inventory["objects"]} == {
             item["name"] for item in primitives
@@ -175,6 +179,12 @@ def test_real_live_hfss_geometry_harness():
                 pass
         if launched_pid is not None:
             _close_test_owned_aedt(port, launched_pid, version)
+
+
+def _file_digest(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _close_test_owned_aedt(port: int, pid: int, version: str) -> None:
