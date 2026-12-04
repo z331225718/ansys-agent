@@ -176,7 +176,7 @@ read-only missions: 1 | read-only graph runs: 1
 ## 复现方式
 
 ```powershell
-cd C:\Users\z3312\code\ansys-agent
+cd C:\Users\user\code\ansys-agent
 .venv\Scripts\python.exe scripts\spikes\p0_multiruntime.py   # Q3 主验证
 .venv\Scripts\python.exe scripts\spikes\p0_samedb.py          # N1 同库冲突
 ```

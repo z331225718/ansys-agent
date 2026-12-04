@@ -184,7 +184,7 @@ def test_utc_now_iso_is_timezone_aware():
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_runtime_contracts.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_runtime_contracts.py -q
 ```
 
 Expected: FAIL，原因是 `aedt_agent.agent.mission` 尚未导出这些契约。
@@ -540,7 +540,7 @@ __all__ = [
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_runtime_contracts.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_runtime_contracts.py -q
 ```
 
 Expected: PASS。
@@ -661,7 +661,7 @@ def test_job_completion_persists_output_and_error(tmp_path):
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_sqlite_store.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_sqlite_store.py -q
 ```
 
 Expected: FAIL，原因是 `SQLiteMissionStore` 尚未存在。
@@ -1090,7 +1090,7 @@ __all__ = ["SQLiteMissionStore"]
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_sqlite_store.py tests\test_agent_runtime_contracts.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_sqlite_store.py tests\test_agent_runtime_contracts.py -q
 ```
 
 Expected: PASS。
@@ -1153,7 +1153,7 @@ def test_invalid_transition_raises_clear_error():
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_state_machine.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_state_machine.py -q
 ```
 
 Expected: FAIL，原因是 `state_machine` 尚未存在。
@@ -1208,7 +1208,7 @@ __all__ = ["InvalidMissionTransition", "assert_transition", "can_transition"]
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_state_machine.py tests\test_architecture_dependencies.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_state_machine.py tests\test_architecture_dependencies.py -q
 ```
 
 Expected: PASS。
@@ -1295,7 +1295,7 @@ def test_duplicate_registration_is_rejected():
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_worker_registry.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_worker_registry.py -q
 ```
 
 Expected: FAIL，原因是 Worker registry 尚未存在。
@@ -1395,7 +1395,7 @@ __all__ = [
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_worker_registry.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_worker_registry.py -q
 ```
 
 Expected: PASS。
@@ -1495,7 +1495,7 @@ def test_expired_worker_lease_can_be_recovered(tmp_path):
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_runtime_service.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_runtime_service.py -q
 ```
 
 Expected: FAIL，原因是 `AgentRuntime` 和 lease store 方法尚未存在。
@@ -1689,7 +1689,7 @@ __all__ = ["AgentRuntime", "InvalidMissionTransition", "assert_transition", "can
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_runtime_service.py tests\test_agent_sqlite_store.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_runtime_service.py tests\test_agent_sqlite_store.py -q
 ```
 
 Expected: PASS。
@@ -1768,7 +1768,7 @@ def test_reject_moves_mission_to_failed(tmp_path):
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_approval_service.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_approval_service.py -q
 ```
 
 Expected: FAIL，原因是 ApprovalService 尚未存在。
@@ -1821,7 +1821,7 @@ __all__ = ["ApprovalService"]
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_approval_service.py tests\test_agent_state_machine.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_approval_service.py tests\test_agent_state_machine.py -q
 ```
 
 Expected: PASS。
@@ -1904,7 +1904,7 @@ def test_cli_cancel_changes_state_and_audits_event(tmp_path):
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_cli_runtime.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_cli_runtime.py -q
 ```
 
 Expected: FAIL，原因是 CLI 仍返回 `runtime_unavailable`。
@@ -2070,7 +2070,7 @@ def test_root_cli_module_executes_agent_cli(tmp_path):
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_cli_runtime.py tests\test_agent_cli_boundary.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_agent_cli_runtime.py tests\test_agent_cli_boundary.py -q
 ```
 
 Expected: PASS。
@@ -2094,7 +2094,7 @@ git commit -m "feat: expose local mission runtime cli"
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest `
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest `
   tests\test_agent_runtime_contracts.py `
   tests\test_agent_sqlite_store.py `
   tests\test_agent_state_machine.py `
@@ -2113,7 +2113,7 @@ Expected: PASS。
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_architecture_dependencies.py -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest tests\test_architecture_dependencies.py -q
 rg -n "aedt_agent\.v0" src\aedt_agent\agent src\aedt_agent\infrastructure
 ```
 
@@ -2127,9 +2127,9 @@ Run:
 $env:PYTHONPATH='src'
 $db = Join-Path $env:TEMP "agent-runtime-smoke.db"
 Remove-Item -LiteralPath $db -ErrorAction SilentlyContinue
-$created = C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m aedt_agent.agent.cli --db $db mission create --goal "smoke mission" --criterion "s21_db_at_56g>=-8"
+$created = C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m aedt_agent.agent.cli --db $db mission create --goal "smoke mission" --criterion "s21_db_at_56g>=-8"
 $missionId = ($created | ConvertFrom-Json).mission_id
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m aedt_agent.agent.cli --db $db mission status --mission-id $missionId
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m aedt_agent.agent.cli --db $db mission status --mission-id $missionId
 ```
 
 Expected: 第一条输出 `state=created` 的 JSON；第二条输出同一个 Mission 和至少一个 `mission_created` event。
@@ -2139,7 +2139,7 @@ Expected: 第一条输出 `state=created` 的 JSON；第二条输出同一个 Mi
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest `
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest `
   tests\test_v0_namespace_compatibility.py `
   tests\test_agent_cli_boundary.py `
   tests\test_architecture_dependencies.py `
@@ -2157,7 +2157,7 @@ Expected: 仅保留已登记的缺失 benchmark artifact 失败；不得新增 r
 Run:
 
 ```powershell
-C:\Users\z3312\code\ansys-agent\.venv\Scripts\python.exe -m pytest -q
+C:\Users\user\code\ansys-agent\.venv\Scripts\python.exe -m pytest -q
 ```
 
 Expected: 失败集合不得超过当前已登记 9 个基线失败。

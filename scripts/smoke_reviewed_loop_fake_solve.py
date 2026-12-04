@@ -40,7 +40,7 @@ from aedt_agent.infrastructure.harness import (
 
 
 DEFAULT_SOURCE_PROJECT = Path(
-    r"C:\Users\z3312\code\Cadence-spb-sipi-toolbox"
+    r"C:\Users\user\code\Cadence-spb-sipi-toolbox"
     r"\brd\DEMO-BOARD-01"
     r"\DEMO-BOARD-01.aedt"
 )

@@ -93,7 +93,7 @@ def test_ssh_cli_runner_rewrites_workspace_and_runs_remote_child(tmp_path):
         SshCliRunnerConfig(
             host="192.168.1.100",
             user="user",
-            identity_file=r"C:\Users\z3312\.ssh\id_ed25519",
+            identity_file=r"C:\Users\user\.ssh\id_ed25519",
             remote_root=r"D:\aedt-agent-runs",
             python="python",
             repo_root=r"D:\ansys-agent",

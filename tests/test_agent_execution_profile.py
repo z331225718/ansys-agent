@@ -77,7 +77,7 @@ def test_execution_profile_accepts_ssh_remote_runner_when_fields_are_set():
             "simulation_runner": "ssh_remote",
             "ssh_host": "192.168.1.100",
             "ssh_user": "user",
-            "ssh_identity_file": r"C:\Users\z3312\.ssh\id_ed25519",
+            "ssh_identity_file": r"C:\Users\user\.ssh\id_ed25519",
             "ssh_remote_root": r"D:\aedt-agent-runs",
             "ssh_python": "python",
             "ssh_repo_root": r"D:\ansys-agent",

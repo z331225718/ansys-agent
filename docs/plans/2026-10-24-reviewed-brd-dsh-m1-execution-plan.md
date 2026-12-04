@@ -229,7 +229,7 @@ python scripts/dsh/install_ansys_dsh.py apply --repo-root <repo> --dsh-profile <
 
 7. check 只读；apply 必须先备份，并且幂等。不得覆盖其他 MCP、preset、模型或 UI 配置。
 8. 对 cordis.patch.yml 只管理带明确 begin/end marker 的 ansys-agent block。遇到**不属于本安装器的同 id/冲突条目或未标记旧条目**：check 必须失败，apply 必须在任何写入前退出；不是“报告后继续插入”。只有完成备份、且能明确证明条目属于本安装器旧版本时才可迁移。YAML 中含 !!js 时不得用普通 YAML parser 重写整个文件。
-9. 本机绝对路径只允许由安装参数生成到本机 DSH profile；仓库模板中不得再写死 C:\Users\z3312。
+9. 本机绝对路径只允许由安装参数生成到本机 DSH profile；仓库模板中不得再写死 C:\Users\user。
 10. 安装后输出缺少的 Python 模块、版本、MCP 入口、preset 声明及“需重启 DSH”提示。不得自动关闭用户 AEDT 或 DSH。
 11. 添加临时目录测试：首次安装、重复安装、已有用户配置保留、check 无副作用、错误路径失败、未标记冲突条目在写入前失败、reviewed 不含官方裸代码 MCP、模板无本机用户名。
 
@@ -407,7 +407,7 @@ $db = "D:\aedt-agent-runs\reviewed-loop\missions.db"
 ## 12. 给低成本执行 Agent 的直接指令
 
 ~~~text
-在 C:\Users\z3312\code\ansys-agent 工作。
+在 C:\Users\user\code\ansys-agent 工作。
 完整阅读 docs/plans/2026-10-24-reviewed-brd-dsh-m1-execution-plan.md，
 并严格按 T0 -> T1 -> T2 -> T3 执行，每步运行其中指定的测试。
 只做该文件允许的最小改动，先补负向测试，不扩大范围，不重写 backend，

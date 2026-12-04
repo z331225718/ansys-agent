@@ -10,7 +10,7 @@ User request → Understand → Select template → Launch graph → Monitor →
 
 ## Commands You Have
 
-All commands run inside the project directory (`C:\Users\z3312\code\ansys-agent`).
+All commands run inside the project directory (`C:\Users\user\code\ansys-agent`).
 
 ```bash
 # Create a mission + graph run

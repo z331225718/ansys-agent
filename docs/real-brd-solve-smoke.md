@@ -51,7 +51,7 @@ $env:ANSYS_AGENT_REAL_AEDT_VERSION = "2026.1"
 .\.venv\Scripts\python.exe scripts\smoke_ssh_real_solve_score.py `
   --host 192.168.1.100 `
   --user user `
-  --identity-file C:\Users\z3312\.ssh\id_ed25519 `
+  --identity-file C:\Users\user\.ssh\id_ed25519 `
   --remote-root D:\aedt-agent-runs `
   --remote-repo D:\ansys-agent `
   --remote-python python `

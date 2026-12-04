@@ -9,7 +9,7 @@
 本次复审同时查看了三类证据：
 
 - HomeRail 本地 clone：
-  `C:\Users\z3312\.graphify\repos\xiaotianfotos\homerail`；
+  `C:\Users\user\.graphify\repos\xiaotianfotos\homerail`；
 - HomeRail 最新审视提交：
   `c983764a9d67aa5354efc5b12d102fd1c1d9a85a`，提交时间
   `2026-07-16 17:46:27 +0800`，标题

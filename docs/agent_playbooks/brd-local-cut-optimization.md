@@ -21,14 +21,14 @@ The agent should preserve the architecture split:
 
 The first real case uses:
 
-- BRD: `C:\Users\z3312\code\Cadence-spb-sipi-toolbox\brd\DEMO-BOARD-01.brd`
+- BRD: `C:\Users\user\code\Cadence-spb-sipi-toolbox\brd\DEMO-BOARD-01.brd`
 - Simplified stackup table: `user_input/stackup_input.csv`
 - Stackup converter script: `user_input/Stackup_converter.py`
 - Generated AEDT-importable stackup XML: `user_input/ansys_import.xml`
 - Existing Cadence board-check toolbox:
-  `C:\Users\z3312\code\Cadence-spb-sipi-toolbox`
+  `C:\Users\user\code\Cadence-spb-sipi-toolbox`
 - Existing via copper raw evidence for this BRD:
-  `C:\Users\z3312\code\Cadence-spb-sipi-toolbox\reports\via_copper_consistency\config_all_raw.csv`
+  `C:\Users\user\code\Cadence-spb-sipi-toolbox\reports\via_copper_consistency\config_all_raw.csv`
 
 Treat `stackup_input.csv` as simplified engineering input, not final signoff
 truth. If a later original stackup becomes available, rerun stackup conversion
@@ -49,7 +49,7 @@ planning artifact instead of manually inspecting every route:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\summarize_via_copper_patterns.py `
-  C:\Users\z3312\code\Cadence-spb-sipi-toolbox\reports\via_copper_consistency\config_all_raw.csv
+  C:\Users\user\code\Cadence-spb-sipi-toolbox\reports\via_copper_consistency\config_all_raw.csv
 ```
 
 The planner must produce an explicit planning artifact before any solve job:
@@ -216,7 +216,7 @@ model, the workflow may start after the model-review gate.
 For the current real case, an existing AEDT project is available at:
 
 ```text
-C:\Users\z3312\code\Cadence-spb-sipi-toolbox\brd\DEMO-BOARD-01\DEMO-BOARD-01.aedt
+C:\Users\user\code\Cadence-spb-sipi-toolbox\brd\DEMO-BOARD-01\DEMO-BOARD-01.aedt
 ```
 
 This entry point skips BRD import/cutout for the first closed-loop validation

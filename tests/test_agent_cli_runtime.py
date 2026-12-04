@@ -61,7 +61,7 @@ def test_runtime_with_workers_uses_ssh_runner_from_profile(tmp_path):
         simulation_runner="ssh_remote",
         ssh_host="192.168.1.100",
         ssh_user="user",
-        ssh_identity_file=r"C:\Users\z3312\.ssh\id_ed25519",
+        ssh_identity_file=r"C:\Users\user\.ssh\id_ed25519",
         ssh_remote_root=r"D:\aedt-agent-runs",
         ssh_python="python",
         ssh_repo_root=r"D:\ansys-agent",
