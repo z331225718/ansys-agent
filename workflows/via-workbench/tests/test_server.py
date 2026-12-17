@@ -50,6 +50,54 @@ class ServerTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_version_and_cache_keys_are_independent_of_task_records(self):
+        status, headers, raw = self.request("/api/version")
+        self.assertEqual(status, 200)
+        self.assertIn("no-store", headers["Cache-Control"])
+        info = json.loads(raw)
+        self.assertEqual(set(info), {"disk", "running", "ui"})
+        self.assertEqual(info["running"], info["disk"])
+        self.assertEqual(set(info["disk"]), {"version", "backend", "plugin"})
+        self.assertRegex(info["ui"], r"^[0-9a-f]{12}$")
+        self.assertRegex(info["disk"]["version"], r"^\d+\.\d+\.\d+$")
+        for key in ("backend", "plugin"):
+            self.assertRegex(info["disk"][key], r"^[0-9a-f]{12}$")
+        for route in ("/", "/index.html?v=old"):
+            status, headers, page = self.request(route)
+            self.assertEqual(status, 200)
+            self.assertIn("no-store", headers["Cache-Control"])
+            self.assertNotIn(b"__VIA_", page)
+            self.assertIn(f'data-release="{info["running"]["version"]}"'.encode(), page)
+            for asset, (name, _) in serve.ASSETS.items():
+                if name.endswith((".js", ".css")):
+                    query = f'{name}?v={info["ui"]}'
+                    self.assertIn(query.encode(), page)
+                    status, headers, data = self.request("/"+query)
+                    self.assertEqual(status, 200)
+                    self.assertIn("no-store", headers["Cache-Control"])
+                    self.assertEqual(data, (serve.WEB / name).read_bytes())
+        self.workbench.state.assert_not_called()
+
+    def test_version_distinguishes_service_restart_from_page_reload(self):
+        before = json.loads(self.request("/api/version")[2])
+        replacement = dict(before["disk"], backend="0123456789ab")
+        with patch.object(serve, "disk_build", return_value=replacement):
+            info = json.loads(self.request("/api/version")[2])
+            self.assertEqual(info, dict(before, disk=replacement))
+        with patch.object(serve, "ui_stamp", return_value="ffeeddccbbaa"):
+            info = json.loads(self.request("/api/version")[2])
+            self.assertEqual(info, dict(before, ui="ffeeddccbbaa"))
+            self.assertIn(b'app.js?v=ffeeddccbbaa', self.request("/")[2])
+
+    def test_build_fingerprint_normalizes_windows_line_endings(self):
+        path = self.workbench.root / "sample.js"
+        path.write_bytes(b"demo\r\n")
+        initial = serve.fingerprint([path])
+        path.write_bytes(b"demo\n")
+        self.assertEqual(serve.fingerprint([path]), initial)
+        path.write_bytes(b"changed\n")
+        self.assertNotEqual(serve.fingerprint([path]), initial)
+
     def test_picker_does_not_write_tasks_or_block_workbench(self):
         def choose():
             self.assertFalse(self.server.lock.locked())

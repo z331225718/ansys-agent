@@ -16,6 +16,7 @@ import uuid
 import board_jobs
 import boards
 import configs
+import fast_model
 import model_inputs
 import task_removal
 from project_paths import resolve_project, storage_available, storage_root
@@ -406,7 +407,14 @@ class Workbench:
                 and STEP_IDS[0][len(task["steps"])] in plan["readyKeys"]):
             prefix = "返工中。" if task.get("returned") else ""
             dag["detail"] = prefix + ("建模参数已齐全。" if plan["ready"] else "当前步骤的参数已齐全。") + "请交给助手执行并回读，或继续填写其他步骤。"
-        return dict(revision=db["revision"], task=task, config=c, modelPlan=plan, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
+        native = fast_model.plan(task, plan)
+        if plan and (step := fast_model.progress(folder)):
+            native = dict(available=False, running=True, reason=step)
+            dag.update(headline="快速建模 · " + step, detail="正在处理独立副本，重开核验通过后统一登记。请勿重复启动。")
+        elif native["available"]:
+            dag["detail"] = "快速建模已就绪。交给助手可一次完成叠层到 Validate，随后等待审模。"
+        return dict(revision=db["revision"], task=task, config=c, modelPlan=plan,
+                    nativePlan=native, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
                     canPickProjectPath=sys.platform == "win32",
                     dag=dag,
                     board=board, boards=list(db["boards"].values()),
@@ -559,6 +567,17 @@ class Workbench:
         if op == "direction":
             t["direction"] = text(b,"detail","调整方向")
             log(t,"调整方向",t["direction"])
+        elif op == "builtModel" and phase == 0:
+            eligibility = fast_model.plan(t, model_inputs.plan(t, folder))
+            require(eligibility["available"], eligibility["reason"])
+            result, report = fast_model.report_for(t, folder, b)
+            for detail in result["details"]:
+                self.change(t, dict(detail=detail, modelInputHash=b["modelInputHash"],
+                                    model=str(report.parent / "Initial.aedt"), version="Build-" + b["run"],
+                                    validated=result["validated"]), "step")
+            t.update(verification="native", local=True, sha256=result["sha256"],
+                     checks=[dict(label="建模回读", value=str(report))])
+            log(t, "快速建模回读", str(report))
         elif op == "step" and phase==0:
             i = len(t["steps"])
             detail = evidence(b,"detail","实际结果与证据")
@@ -589,6 +608,8 @@ class Workbench:
         elif op == "approve" and phase==1:
             require(type(b.get("cycleId")) is int and all(b.get(k) == t[k] for k in ("version", "model", "cycleId")),
                     "送审工程或版本已变化，请刷新后重新核对")
+            if t.get("verification") == "native":
+                check_source(t, model)
             t.update(phase=2, signed=t["version"])
             log(t, "签收 "+t["version"], f"人工审模通过 · {t['model']}")
         elif op == "return" and phase in (0, 1, 2, 3, 4):

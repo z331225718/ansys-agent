@@ -9,10 +9,10 @@
   <copper mode="keep"/>
   <!-- BGA 尺寸用 µm。reference 填实际参考地网名。 -->
   <component kind="bga" d1Um="450" dmaxUm="550" heightUm="400" reference="GND"/>
-  <!-- 合成双线线宽，pitchMil 为中心距，frequencyGHz 为合成频率。 -->
-  <trace mode="synthesize" impedanceOhm="100" reference="L4,L6"
-         pitchMil="10" frequencyGHz="14" trim="auto"/>
+  <!-- 仅当原线宽已核实且切边规整时沿用。需要合成时改为 synthesize，
+       补充 pitchMil（中心距）和 frequencyGHz，交给助手逐步处理。 -->
+  <trace mode="existing" impedanceOhm="100" reference="L4,L6" trim="keep"/>
   <!-- 自定义 Setup 和 Sweep。扫频步长用 MHz，其余频率用 GHz。仅设置和 Validate。 -->
   <setup mode="custom" setupName="Setup1" sweepName="Sweep1"
-         startGHz="0.1" stopGHz="40" stepMHz="50" adaptiveGHz="5,14,28,40"/>
+         startGHz="0.1" stopGHz="40" stepMHz="50" adaptiveGHz="5,40"/>
 </viaModel>

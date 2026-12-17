@@ -94,6 +94,8 @@ def summary(state):
         "model", "version", "design", "signed", "verification", "returned", "steps", "checks", "trial",
         "direction", "cycleId", "intent", "adjustment", "frozenHash", "directory", "stale", "used", "observation", "submission", "frozen", "frozenValues"
     )})
+    if phase == 0 and state.get("nativePlan"):
+        info["nativePlan"] = state["nativePlan"]
     if state.get("modelPlan"):
         info.update({k: t.get(k) for k in ("modelInputs", "modelInputsSha256", "stackupFile", "modelInputHash")})
         info["modelPlan"] = {k: state["modelPlan"][k] for k in
@@ -135,6 +137,10 @@ def summary(state):
         info["next"] = state["trialSteps"][len(t["trial"])]
     if t.get("storageError"):
         info["next"] = "请恢复项目目录后刷新，暂停模型操作。"
+    if info.get("nativePlan", {}).get("running"):
+        info["configHint"] = "快速建模进行中，请等待回执，禁止重复启动或逐步登记。"
+    elif info.get("nativePlan", {}).get("available"):
+        info["configHint"] = "使用 via_workbench_build 一次完成建模、回读及 Validate，随后等待人工审模。禁止求解。"
     return info
 
 

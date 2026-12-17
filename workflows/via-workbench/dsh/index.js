@@ -1,4 +1,5 @@
 // DSH host. Only the installation manifest selects Python, the project and data directory.
+import {createHash} from "node:crypto";
 import {spawn} from "node:child_process";
 import {readFileSync} from "node:fs";
 import {request} from "node:http";
@@ -8,8 +9,15 @@ import {createInterface} from "node:readline";
 export const name = "via-workbench";
 export const inject = [];
 const API = "/api/hfss-via";
+// Hash the copy in the running DSH profile, which can lag behind service.json's source tree.
+const hostVersion = JSON.parse(readFileSync(new URL("./package.json",import.meta.url),"utf8")).version;
+const digest = createHash("sha256");
+for (const file of ["index.js","client.js","package.json"]) {
+  digest.update(readFileSync(new URL("./"+file,import.meta.url),"utf8").replaceAll("\r\n","\n")).update("\0");
+}
+const hostFingerprint = digest.digest("hex").slice(0,12);
 const assets = new Set(["/", "/index.html", "/style.css", "/app.js", "/dag.css", "/dag.js",
-  "/model-inputs.js", "/model-inputs.css", "/geometry.js", "/geometry.css", "/boards.js", "/boards.css", "/api/template", "/api/state"]);
+  "/model-inputs.js", "/model-inputs.css", "/geometry.js", "/geometry.css", "/boards.js", "/boards.css", "/api/template", "/api/state", "/api/version"]);
 const actions = new Set(["note", "step", "prepare", "submit", "record", "abort"]);
 const limit = 6 * 1024 * 1024;
 
@@ -36,12 +44,50 @@ function localRequest(port, path, data, signal) {
   });
 }
 
+// A fixed entry point and service-owned interpreter/port keep tool arguments out of the shell.
+function launchBuild(python,cwd,port,{id,revision,modelInputHash}) {
+  const args=["-B","-X","utf8","-u","fast_model.py","--port",String(port),
+    "--id",id,"--hash",modelInputHash,"--revision",String(revision)];
+  return new Promise((resolve,reject)=>{
+    const child=spawn(python,args,{cwd,windowsHide:true,shell:false,stdio:["ignore","pipe","ignore"]});
+    let tail="",expired=false;
+    const timer=setTimeout(()=>{
+      expired=true;
+      child.kill(); // Only our Python child, never AEDT or other process trees.
+      child.stdout.destroy();
+    },15*60*1000);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data",chunk=>{tail=(tail+chunk).slice(-65536)});
+    child.stdout.once("error",()=>{tail=""});
+    child.once("error",()=>{
+      clearTimeout(timer);
+      reject(new Error("快速建模进程启动或停止异常，请先核对本机任务，勿重复启动"));
+    });
+    child.once("close",code=>{
+      clearTimeout(timer);
+      if(expired)return reject(new Error("快速建模超过 15 分钟，已停止本次 Python 进程。请核对工作台与 AEDT，勿重复启动"));
+      const last=tail.trimEnd().split("\n").at(-1);
+      try{
+        if(!last.startsWith("VIA_RESULT "))throw new Error();
+        const result=JSON.parse(last.slice("VIA_RESULT ".length));
+        if(result?.ok===false && typeof result.error==="string")return resolve(result);
+        if(code!==0||result?.ok!==true||result.validated!==true||result.id!==id||
+          !Number.isSafeInteger(result.revision)||result.revision<=revision||
+          typeof result.model!=="string"||!result.model.toLowerCase().endsWith(".aedt"))throw new Error();
+        resolve(result);
+      }catch{
+        reject(new Error("未收到与目标匹配的快速建模回执，请先用 via_workbench_status 核对记录和工程，勿重复启动"));
+      }
+    });
+  });
+}
+
 export function service(spec) {
   let child, opening, port, closed = false;
+  const cwd = join(spec.root, "workflows", "via-workbench");
   function start() {
     if (closed) return Promise.reject(new Error("插件已卸载"));
     if (opening) return opening;
-    const cwd = join(spec.root, "workflows", "via-workbench");
     const p = spawn(spec.python, ["-B","-X","utf8","-u","serve.py","--dsh","--root",spec.dataDir,
       "--port",String(spec.port), ...(spec.projectRoot ? ["--project-root",spec.projectRoot] : [])],
       {cwd, stdio:["pipe","pipe","pipe"], windowsHide:true, shell:false});
@@ -80,7 +126,10 @@ export function service(spec) {
     if (response.status!==200) throw new Error("读取工作台任务失败");
     return JSON.parse(response.body);
   }
-  return {start,call,summary,get running(){return Boolean(port)},close(){
+  async function build(args){
+    return launchBuild(spec.python,cwd,await start(),args);
+  }
+  return {start,call,summary,build,get running(){return Boolean(port)},close(){
     closed=true;
     child?.stdin.end(); // EOF shuts down this child even on host exit.
   }};
@@ -106,11 +155,11 @@ export function handler(local) {
       const post=req.method==="POST";
       if (path===API+"/status" && req.method==="GET") {
         const s=local.running ? await local.summary() : null;
-        return reply(res,200,{running:local.running,summary:s && {dag:s.dag,stage:s.stage,revision:s.revision}});
+        return reply(res,200,{running:local.running,hostVersion,summary:s && {dag:s.dag,stage:s.stage,revision:s.revision}});
       }
       if (path===API+"/start" && post && req.headers["x-via-workbench"]==="1") {
         const s=await local.summary();
-        return reply(res,200,{running:true,summary:{dag:s.dag,stage:s.stage,revision:s.revision}});
+        return reply(res,200,{running:true,hostVersion,summary:{dag:s.dag,stage:s.stage,revision:s.revision}});
       }
       const sub=path.startsWith(API+"/ui/")?path.slice((API+"/ui").length):"";
       let data;
@@ -133,6 +182,9 @@ export function handler(local) {
       }
       if(!local.running)return reply(res,503,{error:"请重新打开过孔工作台"});
       const out=await local.call(sub,data);
+      if(sub==="/api/version"&&out.status===200){
+        return reply(res,200,{...JSON.parse(out.body),hostVersion,hostFingerprint});
+      }
       const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
         "Content-Security-Policy":"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"};
       for(const key of ["content-type","content-disposition"])if(out.headers[key])headers[key]=out.headers[key];
@@ -149,15 +201,53 @@ const output = {schema:{type:"string"}, render:(_args,value)=>[{type:"text",text
 
 export function registerTools(ctx,local) {
   const seen = new WeakMap();
-  function acknowledge(exec,s) {
-    if(exec.agent)seen.set(exec.agent,{id:s.id,revision:s.revision});
+  let building=false;
+  function acknowledge(exec,s,statusRead=false) {
+    const buildHash=statusRead&&!building&&s.nativePlan?.available===true ? s.modelInputHash : undefined;
+    if(exec.agent)seen.set(exec.agent,{id:s.id,revision:s.revision,buildHash});
     return JSON.stringify(s);
   }
   ctx.tools.register({
-    name:"via_workbench_status",description:"仅在用户要求跟进 HFSS 过孔工作台时读取当前源板、目标、裁剪状态、DAG、可比轮次、出发版、派发记录 intent、在途提交 submission 和配置。建模用 modelInputs、stackupFile 和 modelPlan，config 仅供后续优化，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
+    name:"via_workbench_status",description:"仅在用户要求跟进 HFSS 过孔工作台时读取当前源板、目标、裁剪状态、DAG、可比轮次、出发版、派发记录 intent、在途提交 submission 和配置。建模用 modelInputs、stackupFile 和 modelPlan，nativePlan.available 为真时可用 via_workbench_build 一次生成初始模型。config 仅供后续优化，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
     parameters:{type:"object",properties:{},additionalProperties:false},output,
     isConcurrencySafe:()=>true,
-    async execute(_args,exec){return acknowledge(exec,await local.summary(exec.signal))}
+    async execute(_args,exec){return acknowledge(exec,await local.summary(exec.signal),true)}
+  });
+  ctx.tools.register({
+    name:"via_workbench_build",
+    description:"仅在用户要求建立过孔初始模型时使用。先用 via_workbench_status 核对活动目标和 nativePlan.available，按读到的 id、revision、modelInputHash 调用一次。仅生成副本并 Validate，不求解，不代替审模。自动登记回读，结束后核对状态，异常时禁止重复启动。",
+    parameters:{type:"object",properties:{
+      id:{type:"string"},revision:{type:"integer",minimum:0},modelInputHash:{type:"string"}
+    },required:["id","revision","modelInputHash"],additionalProperties:false},
+    output,isConcurrencySafe:()=>false,
+    async execute(args,exec){
+      if(building)throw new Error("快速建模正在进行，请勿重复启动");
+      const prior=seen.get(exec.agent);
+      if(!prior?.buildHash||prior.id!==args?.id||prior.revision!==args.revision||
+        prior.buildHash!==args.modelInputHash||!Number.isSafeInteger(args.revision)||args.revision<0||
+        !/^[0-9a-f]{14}$/.test(args.id)||!/^[0-9a-f]{64}$/.test(args.modelInputHash))
+        throw new Error("请先在同一会话用 via_workbench_status 核对可建模的目标、版本和参数摘要");
+      building=true;
+      try{
+        const current=await local.summary(exec.signal);
+        if(seen.get(exec.agent)!==prior)throw new Error("会话记录已更新，请重新核对");
+        seen.delete(exec.agent);
+        if(current.id!==prior.id||current.revision!==prior.revision||current.modelInputHash!==prior.buildHash||
+          current.mode!=="active"||current.dag?.current!=="model"||current.nativePlan?.available!==true)
+          throw new Error("目标、版本、建模参数或就绪状态已变化，请重新读取 via_workbench_status");
+        exec.signal?.throwIfAborted();
+        // A cancelled chat must not interrupt native file writes after launch.
+        const result=await local.build({id:prior.id,revision:prior.revision,modelInputHash:prior.buildHash});
+        let after;
+        try{after=await local.summary()}
+        catch{return JSON.stringify({...result,warning:"工作台回读失败，请重新读取状态，勿重复启动"})}
+        const state={id:after.id,revision:after.revision,mode:after.mode,currentStep:after.dag?.currentStep};
+        if(result.ok&&(after.id!==result.id||after.revision!==result.revision||
+           after.model!==result.model||after.dag?.current!=="review"))
+          return JSON.stringify({...result,state,warning:"回执与当前任务状态不同，请核对原任务，勿重复启动"});
+        return JSON.stringify({...result,state});
+      }finally{building=false}
+    }
   });
   ctx.tools.register({
     name:"via_workbench_update",
@@ -170,6 +260,7 @@ export function registerTools(ctx,local) {
       if (!prior?.id || !actions.has(event?.action) || event.id!==prior.id || event.revision!==prior.revision)
         throw new Error("请先在同一会话读取当前任务，仅可登记 note、step、prepare、submit、abort 或 record");
       const s=await local.summary(exec.signal);
+      if(building)throw new Error("快速建模正在进行，暂不可登记其他结果");
       if(seen.get(exec.agent)!==prior)throw new Error("会话记录已更新，请重新核对");
       seen.delete(exec.agent);
       if(s.id!==prior.id || s.revision!==prior.revision || s.mode!=="active" || s.dag?.status==="archived")

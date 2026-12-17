@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 import math
+import re
 import sys
 import threading
 import webbrowser
@@ -15,7 +17,8 @@ import configs
 from workflow import Workbench
 
 
-WEB = Path(__file__).resolve().parent / "web"
+ROOT = Path(__file__).resolve().parent
+WEB = ROOT / "web"
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/index.html": ("index.html", "text/html"),
@@ -33,6 +36,28 @@ ASSETS = {
 MAX_BODY = 6 * 1024 * 1024
 XML = "application/xml; charset=utf-8"
 JSON = "application/json; charset=utf-8"
+
+
+def fingerprint(files):
+    """Compare an unpacked release and a Windows checkout without exposing local paths."""
+    digest = sha256()
+    for file in files:
+        digest.update(file.read_bytes().replace(b"\r\n", b"\n"))
+        digest.update(b"\0")
+    return digest.hexdigest()[:12]
+
+
+def ui_stamp():
+    return fingerprint(WEB / name for name in sorted({asset[0] for asset in ASSETS.values()}))
+
+
+def disk_build():
+    plugin = ROOT / "dsh"
+    version = json.loads((plugin / "package.json").read_bytes())["version"]
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-.][\w.-]+)?", version):
+        raise ValueError("工作台版本格式错误")
+    return dict(version=version, backend=fingerprint(sorted(ROOT.glob("*.py"))),
+                plugin=fingerprint(plugin / name for name in ("index.js", "client.js", "package.json")))
 
 
 @contextmanager
@@ -95,6 +120,7 @@ class WorkbenchServer(ThreadingHTTPServer):
     workbench: Workbench
 
     def __init__(self, port: int):
+        self.build = disk_build()
         self.lock = threading.Lock()
         self.picker = threading.Lock()
         super().__init__(("127.0.0.1", port), Handler)
@@ -199,6 +225,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "POST":
             if path == "/api/action":
                 return self._action()
+        elif path == "/api/version":
+            # No task reads, paths or environment variables in the diagnostic payload.
+            info = dict(running=self.server.build, disk=disk_build(), ui=ui_stamp())
+            return self._send(200, json.dumps(info).encode(), JSON)
         elif path == "/api/state":
             return self._state()
         elif path == "/api/summary":
@@ -207,7 +237,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, configs.template_path().read_bytes(), XML, download=True)
         elif path in ASSETS:
             filename, mime = ASSETS[path]
-            return self._send(200, (WEB / filename).read_bytes(), mime + "; charset=utf-8")
+            data = (WEB / filename).read_bytes()
+            if filename == "index.html" and b"__VIA_UI__" in data:
+                data = data.replace(b"__VIA_UI__", ui_stamp().encode())
+                data = data.replace(b"__VIA_RELEASE__", self.server.build["version"].encode())
+            return self._send(200, data, mime + "; charset=utf-8")
         self._error(404, "找不到请求的资源")
 
     def _handle_request(self):

@@ -197,7 +197,10 @@ def run(args):
             service["projectRoot"] = str(project)
         elif not getattr(args, "clear_project_root", False) and previous.get("projectRoot"):
             service["projectRoot"] = previous["projectRoot"]
-        result.update(service=service)
+        result.update(service=service, sourceVersion=json.loads(after["package.json"]).get("version"))
+        if args.command == "check":
+            result.update(installedVersion=json.loads(before["package.json"]).get("version"),
+                          installedRoot=previous.get("root"), installedPython=previous.get("python"))
         after["service.json"] = encode(service)
         if not installed:
             deps[NAME] = DEP

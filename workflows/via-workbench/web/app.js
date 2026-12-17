@@ -69,10 +69,78 @@ async function request(action=null,fields={},success=''){
   }finally{busy=false}
 }
 const currentNode=()=>db.dag.nodes.find(n=>n.id===db.dag.current);
-const verification=()=>t.verification==='digest'?'已核对文件摘要':t.verification==='manual'?'人工登记':'核验来源未记录';
+const verification=()=>t.verification==='native'?'已重开回读并通过 Validate':t.verification==='digest'?'已核对文件摘要':t.verification==='manual'?'人工登记':'核验来源未记录';
+// Build checks are independent of project state. A refresh never happens automatically.
+const uiMeta=$('meta[name="via-ui"]');
+const releaseValue=v=>/^\d+\.\d+\.\d+(?:[-.][\w.-]+)?$/.test(v||'')?v:'未知';
+const uiRelease=releaseValue(uiMeta?.dataset.release),uiFingerprint=uiMeta?.content;
+const shellRelease=releaseValue(new URLSearchParams(location.search).get('shell'));
+let buildInfo,buildWarning='',checkingVersion;
+function versionIssue(info){
+  const restart=inDSH?'请完全退出并重新打开 DSH。':'请重启独立工作台服务。';
+  if(!info?.disk||!info?.running)return '无法读取版本信息。请核对工作台服务和安装版本。';
+  if(info.running.backend!==info.disk.backend||info.running.version!==info.disk.version)
+    return '工作台服务仍在运行更新前的代码。'+restart;
+  if(inDSH&&(info.hostFingerprint!==info.disk.plugin||info.hostVersion!==info.disk.version))
+    return 'DSH 插件和工作台目录的版本不一致。请从目标版本目录重新安装到当前 DSH 配置并重启。';
+  if(inDSH&&shellRelease!==info.hostVersion)
+    return 'DSH 页面和插件版本不一致。'+restart;
+  if(uiFingerprint!==info.ui||uiRelease!==info.running.version)
+    return '已打开的页面和当前服务资源不同。请保存表单后重新加载页面。';
+  return ''
+}
+function inspectBuild(){
+  if(checkingVersion)return checkingVersion;
+  checkingVersion=(async()=>{
+    try{
+      const res=await fetch('api/version',{cache:'no-store'});
+      buildInfo=res.ok?await res.json():null;
+      buildWarning=res.status===404?(inDSH?'DSH 插件或服务版本较旧。请从新版工作台目录重新安装插件并重启 DSH。':'当前服务不提供版本检查。请确认已更新并重启独立工作台服务。'):versionIssue(buildInfo)
+    }catch{buildInfo=null;buildWarning=versionIssue(null)}
+    finally{checkingVersion=null}
+    const message=$('#build-warning');
+    if(message){message.textContent=buildWarning;message.hidden=!buildWarning}
+    $('#build-tag')?.classList.toggle('mismatch',!!buildWarning)
+  })();
+  return checkingVersion
+}
+function versionText(){
+  const stamp=s=>/^[0-9a-f]{12}$/.test(s||'')?s:'未知';
+  const running=buildInfo?.running,disk=buildInfo?.disk;
+  const rows=[
+    '过孔优化工作台 · '+(inDSH?'DSH 插件':'独立模式'),
+    '视口尺寸  '+innerWidth+' × '+innerHeight+' px',
+    '当前页面  '+uiRelease+' / '+stamp(uiFingerprint),
+    '服务资源  '+stamp(buildInfo?.ui),
+    '运行服务  '+releaseValue(running?.version)+' / '+stamp(running?.backend),
+    '磁盘代码  '+releaseValue(disk?.version)+' / '+stamp(disk?.backend)
+  ];
+  if(inDSH)rows.push('DSH 页面  '+shellRelease,
+    '运行插件  '+releaseValue(buildInfo?.hostVersion)+' / '+stamp(buildInfo?.hostFingerprint),
+    '插件源文件  '+stamp(disk?.plugin));
+  return rows.join('\n')
+}
+async function versionDialog(){
+  box('工作台版本','<p id="version-result">正在核对页面和服务…</p>');
+  const result=$('#version-result');
+  await inspectBuild();
+  if(!result.isConnected||!modal.open)return;
+  result.textContent=buildWarning||'当前页面与服务匹配。请对照另一台机器的版本和指纹。若均相同，请检查窗口宽度及所在任务步骤。';
+  result.insertAdjacentHTML('afterend',
+    `<textarea id="version-data" aria-label="工作台版本信息" rows="${inDSH?9:6}" readonly>${esc(versionText())}</textarea>
+    <div class="actions">${btn('version-copy','复制版本信息','list','primary')}${hasModelEdits()?'':btn('version-reload','重新加载页面','sync')}</div>
+    <p id="version-copy-status" role="status">仅包含运行模式、窗口尺寸、版本和指纹，不含本机路径或任务数据。</p>`)
+}
+async function copyVersion(){
+  const el=$('#version-data'),result=$('#version-copy-status');
+  el.select();
+  try{await navigator.clipboard.writeText(el.value);result.textContent='版本信息已复制。'}
+  catch{result.textContent='请按 Ctrl+C 复制选中的版本信息。'}
+}
 function frame(){
-  const top=`<header><div class="brand"><i>${icon('logo')}</i><b>过孔优化工作台</b><span>HFSS 3D Layout</span></div>
-    <div class="actions"><span class="local"><i></i>本机工作区</span>${t||db.board?btn('boards-home','项目首页','logo'):btn('reload','刷新','sync')}</div></header>`;
+  const top=`<header><div class="brand"><i>${icon('logo')}</i><b>过孔优化工作台</b><button id="build-tag" class="${buildWarning?'mismatch':''}" type="button" title="核对页面和服务版本" aria-label="工作台版本 ${esc(uiRelease)}" data-action="version">v${esc(uiRelease)}</button><span>HFSS 3D Layout</span></div>
+    <div class="actions"><span class="local"><i></i>本机工作区</span>${t||db.board?btn('boards-home','项目首页','logo'):btn('reload','刷新','sync')}</div></header>
+    <div id="build-warning" role="alert" ${buildWarning?'':'hidden'}>${esc(buildWarning)}</div>`;
   if(!t)return top+boards.home();
   const sidebar=`<div class="layout"><aside>
     <div class="eyebrow">当前任务</div><div class="selectbox"><select aria-label="切换任务" id="tasks">${db.tasks.map(x=>`<option value="${esc(x.id)}" ${x.id===t.id?'selected':''}>${esc(boards.taskLabel(x))}</option>`).join('')}</select>${icon('down')}</div>
@@ -354,6 +422,13 @@ function confirmDeletion(){
 }
 function hasModelEdits(){return !!$('#mi-fields')?.dataset.dirty}
 function click(op,button){
+  if(op==='version')return versionDialog();
+  if(op==='version-copy')return copyVersion();
+  if(op==='version-reload'&&!hasModelEdits()){
+    const fresh=new URL(location.href);
+    fresh.searchParams.set('reload',String(Date.now()));
+    return location.replace(fresh.href)
+  }
   if(op.startsWith('mi-'))return modelInputs.click(op,button);
   if(hasModelEdits()&&!['close','history','details','menu','export'].includes(op)&&!op.startsWith('stage'))
     return notify('请先保存本项或放弃修改，再继续操作。');
@@ -383,20 +458,31 @@ function click(op,button){
   }
   if(op==='handoff'){
     const skill=t.phase<2?'hfss-via-opt-initial-modeling':'hfss-via-optimization';
-    const read=inDSH?'先调用 via_workbench_status 核对当前任务和版本。仅在授权后用 via_workbench_update 同步真实证据。':`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
+    const initial=t.phase===0&&t.mode==='active'&&db.dag.current==='model';
+    if(db.nativePlan?.running)return notify('快速建模进行中 · '+db.nativePlan.reason+'，请勿重复启动');
+    const fast=initial&&db.nativePlan?.available===true&&t.modelInputHash;
+    const read=inDSH?'先调用 via_workbench_status 核对当前任务和版本。'+(fast?'':'仅在授权后用 via_workbench_update 同步真实证据。'):`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
     const lead=`请用 ${skill} 跟进本机过孔工作台任务 ${t.id}。当前节点为 ${db.dag.currentStep}。\n${boards.handoff()}${read}任务编号不匹配时请停止。`;
     const optimization=`核对审模周期、派发记录（intent）、最佳版、最近试调版、下一步出发版（resumeVersion）、观察期和在途作业，以最新状态为准。若存在派发计划，请先核实外部作业，禁止重复派发。\n配置优先使用用户指定文件，否则只在授权范围内依次检查任务目录和初始工程同目录的 config.xml。只询问缺项。请先报告进度，暂不修改模型或发起求解。`;
     let instruction=optimization;
     if(t.mode!=='active'||t.phase===5)instruction='只核对状态，暂停、接手或归档的任务不得继续执行。';
     else if(t.phase===1)instruction='请给出已生成的 .aedt 路径和 Validate 回读，等待我在工作台审模。请勿代为确认或求解。';
+    else if(fast){
+      const target={id:t.id,revision:db.revision,modelInputHash:t.modelInputHash};
+      const run=inDSH?`只调用一次 via_workbench_build，参数为 ${JSON.stringify(target)}。`:
+        `在 workflows/via-workbench 目录仅运行一次 python fast_model.py --port ${location.port} --id ${t.id} --hash ${t.modelInputHash} --revision ${db.revision}。`;
+      instruction=`请在本任务副本建立初始模型。确认 nativePlan.available 为真，且状态中的 id、revision 和 modelInputHash 与下列参数完全一致，否则停止并提示变化。\n${run}\n工具会自动建模和登记证据，请勿重复逐项搭建或登记。完成后重新读取状态，给出 .aedt 路径、Validate 结果和报告，等待我审模。异常或超时请先核对状态，禁止重复启动。不要代替审模或启动求解。`;
+    }
     else if(t.phase===0){
       const plan=db.modelPlan,key=db.dag.currentStep.split('.')[1];
       instruction=(!plan.readyKeys.includes(key)||!t.modelInputHash||t.boardId&&!t.steps.length)?
         '先核对裁剪状态和 modelPlan。仅提示实际缺少的建模参数，等我确认后再执行。请勿修改模型或求解。':
         `请按我已保存的建模参数继续完成当前和后续就绪步骤。核对本任务 modelInputHash 为 ${t.modelInputHash}，与最新状态不符时停止。读取 modelInputs 和 stackupFile，核实叠层附件的路径和摘要。只在该目标 modeling 目录内的工作副本建模。逐步复查 modelPlan、当前节点和版本，只在真实回读后用 step 携带当前 modelInputHash 和 detail 同步结果。遇到缺项或参数冲突时暂停并告知我。最终保存 .aedt，完成端口核对与 Validate 后提交 version、model、validated 和证据，等我审模。禁止启动求解。`;
     }
-    const prompt=lead+instruction;
-    return box('交给 '+agentName,`<p>${canDraft?'将指令追加到当前对话草稿，保留已有文字。':'复制指令到 '+agentName+' 对话。'}工作台不会自动发送。</p><textarea id="handoff" readonly rows="6">${esc(prompt)}</textarea><div class="actions">${canDraft?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+agentName,'list',canDraft?'':'primary')}</div>`)
+    const prompt=lead+'\n'+instruction;
+    const readiness=fast?tag('快速建模已就绪 · 仅到 Validate','green'):
+      initial&&db.nativePlan?.reason?`<p>快速建模暂不可用。${esc(db.nativePlan.reason)}</p>`:'';
+    return box('交给 '+agentName,`${readiness}<p>${canDraft?'将指令追加到当前对话草稿，保留已有文字。':'复制指令到 '+agentName+' 对话。'}工作台不会自动发送。</p><textarea id="handoff" readonly rows="6">${esc(prompt)}</textarea><div class="actions">${canDraft?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+agentName,'list',canDraft?'':'primary')}</div>`)
   }
   if(op==='draft'&&canDraft)return window.parent.postMessage({type:'hfss-via-draft',text:$('#handoff').value},location.origin);
   if(op==='copy'){
@@ -504,7 +590,7 @@ async function watch(){
     if(!response.ok)throw Error();
     const fresh=await response.json();
     if(busy||modal.open||hasModelEdits()||db.revision!==revision)return;
-    if(disconnected||revision!==fresh.revision||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
+    if(disconnected||revision!==fresh.revision||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
       db=fresh;t=db.task;c=db.config;disconnected=false;render();
       notify('已同步本机工作记录');
     }
@@ -517,5 +603,7 @@ if(canDraft)window.addEventListener('message',e=>{
   if(e.data.ok)modal.close();
   notify(e.data.ok?'已追加到当前草稿，请核对后发送。':'当前对话不支持追加，请复制指令。');
 });
+inspectBuild();
+setInterval(()=>{if(!document.hidden)inspectBuild()},30000);
 setInterval(watch,5000);
 request();

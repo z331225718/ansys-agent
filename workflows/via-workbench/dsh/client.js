@@ -7,6 +7,7 @@ window.__ModuleLoader__.load({
     const id = "via-workbench";
     const title = "过孔优化";
     const api = "/api/hfss-via";
+    const shellVersion = "1.2.4";
 
     function ViaIcon() {
       return h("svg", {
@@ -91,7 +92,7 @@ window.__ModuleLoader__.load({
       const dag = status?.summary?.dag;
       if (!status?.running) {
         return h("div", { style: { padding: 24, lineHeight: 1.7, overflowWrap: "anywhere" } },
-          h("strong", null, title),
+          h("strong", null, title + " · v" + shellVersion),
           h("p", { role: "status" }, status?.error || "正在连接本机工作台…"),
           status?.error && h("button", { type: "button", style: actionStyle, onClick: retry }, "重试"));
       }
@@ -107,9 +108,12 @@ window.__ModuleLoader__.load({
         title: dag?.detail || "", style: { flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }
       }, dag?.headline || "本机工作台"),
       h("button", { type: "button", style: actionStyle, onClick: retry }, "重新连接")),
+      status.hostVersion!==shellVersion&&h("div", {
+        role: "alert", style: { padding: "6px 12px", fontSize: 12, color: "#805200", background: "#fff5dd" }
+      }, "DSH 页面和插件版本不一致，请完全退出 DSH 后重新打开。"),
       h("iframe", {
         key: sessionKey, ref: frame, title: "过孔优化工作台",
-        src: api + "/ui/?agent=dsh" + (appendDraft ? "&draft=1" : ""),
+        src: api + "/ui/?agent=dsh&shell=" + shellVersion + "&retry=" + attempt + (appendDraft ? "&draft=1" : ""),
         style: { border: 0, width: "100%", minHeight: 0, flex: 1, background: "#f3f6f8" }
       }));
     }

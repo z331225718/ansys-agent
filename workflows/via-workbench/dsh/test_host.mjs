@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -111,6 +111,89 @@ test("DSH tools share the active DAG and require a matching read in the same age
   await assert.rejects(update(await read(),"step"),/暂停/);
 });
 
+test("build requires an up-to-date read and does not duplicate a native run", async () => {
+  const registry = new Map();
+  const exec = {agent:{}}, other = {agent:{}};
+  const args = {id:"123456789abcde",revision:4,modelInputHash:"a".repeat(64)};
+  const ready = {...args,mode:"active",dag:{current:"model"},nativePlan:{available:true}};
+  let current=ready, calls=0, started, complete;
+  const running = new Promise(resolve=>{started=resolve});
+  const release = new Promise(resolve=>{complete=resolve});
+  registerTools({tools:{register(tool){registry.set(tool.name,tool)}}}, {
+    async summary(){return current},
+    async build(actual){
+      assert.deepEqual(actual,args);
+      calls++;
+      started();
+      await release;
+      current={...ready,revision:10,model:"case.aedt",dag:{current:"review",currentStep:"review.approve"}};
+      return {id:current.id,revision:10,ok:true,model:current.model,validated:true};
+    }
+  });
+  const read = () => registry.get("via_workbench_status").execute({},exec);
+  const build = (arg=args,session=exec) => registry.get("via_workbench_build").execute(arg,session);
+  await assert.rejects(build(),/先在同一会话/);
+  await read();
+  await assert.rejects(build(args,other),/先在同一会话/);
+  for(const patch of [{id:"other"},{revision:3},{modelInputHash:"bad"}]){
+    await assert.rejects(build({...args,...patch}),/先在同一会话/);
+  }
+  for(const patch of [{id:"other"},{revision:5},{modelInputHash:"b".repeat(64)},{mode:"manual"},
+                      {mode:"paused"},{dag:{current:"review"}},{nativePlan:{available:false}}]){
+    current=ready;
+    await read();
+    current={...ready,...patch};
+    await assert.rejects(build(),/已变化/);
+  }
+  await read();
+  await assert.rejects(build(),/先在同一会话/);
+  assert.equal(calls,0);
+  current=ready;
+  await read();
+  const result=build();
+  await running;
+  await assert.rejects(build(args,other),/正在进行/);
+  complete();
+  const receipt=JSON.parse(await result);
+  assert.equal(receipt.ok,true);
+  assert.equal(receipt.state.currentStep,"review.approve");
+  assert.equal(receipt.state.revision,10);
+  assert.equal(receipt.warning,undefined);
+  await assert.rejects(build(),/先在同一会话/);
+  assert.equal(calls,1);
+});
+
+test("native subprocess uses the service port and only accepts the final matching receipt",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"via test "));
+  const dir=join(root,"workflows","via-workbench");
+  const local=service({root,python:process.env.VIA_PYTHON||"python",dataDir:root,port:0});
+  t.after(async()=>{
+    local.close();
+    for(let i=0;i<60 && local.running;i++)await sleep(50);
+    await rm(root,{recursive:true,force:true,maxRetries:4});
+  });
+  await mkdir(dir,{recursive:true});
+  // These stubs never open an AEDT session, a real workbench or a socket.
+  await writeFile(join(dir,"serve.py"),'import sys\nprint(\'{"service":"via-workbench","port":49617}\',flush=True)\nsys.stdin.read()\n');
+  await writeFile(join(dir,"fast_model.py"),[
+    "import json, sys",
+    "args=dict(zip(sys.argv[1::2], sys.argv[2::2]))",
+    "assert args['--port']=='49617' and args['--hash']=='9'*64",
+    "rev=int(args['--revision'])",
+    "result=dict(ok=True, model='case.aedt', validated=True, revision=rev+1, id=args['--id'])",
+    "if rev==2: result.update(ok=False, error='原生校验失败')",
+    "if rev==3: result['id']='other'",
+    "print('log')",
+    "print('VIA_RESULT '+json.dumps(result,ensure_ascii=False))",
+    "if rev==4: print('trailing output')",
+    "if rev in (2,5): sys.exit(1)"
+  ].join("\n"));
+  const run=revision=>local.build({id:"123456789abcde",modelInputHash:"9".repeat(64),revision});
+  assert.equal((await run(1)).validated,true);
+  assert.equal((await run(2)).error,"原生校验失败");
+  for(const rev of [3,4,5])await assert.rejects(run(rev),/建模回执/);
+});
+
 test("a successful update cannot acknowledge another selection or a concurrent revision", async () => {
   const registry = new Map();
   const exec = {agent:{}};
@@ -166,6 +249,17 @@ test("loopback panel filters routes and embeds only same-origin UI", async t => 
   assert.equal(ui.status,200);
   assert.match(ui.headers["Content-Security-Policy"],/frame-ancestors 'self'/);
   assert.match(ui.body.toString(),/dag.js/);
+  const diagnostic = await send("/ui/api/version");
+  assert.equal(diagnostic.status,200);
+  assert.equal(diagnostic.headers["Cache-Control"],"no-store");
+  const info = JSON.parse(diagnostic.body);
+  assert.equal(info.hostVersion,info.running.version);
+  assert.equal(info.hostFingerprint,info.disk.plugin);
+  assert.equal(JSON.parse((await send("/status")).body).hostVersion,info.hostVersion);
+  assert.ok(ui.body.toString().includes("app.js?v="+info.ui));
+  const client = await readFile(new URL("./client.js",import.meta.url),"utf8");
+  assert.ok(client.includes('const shellVersion = "'+info.hostVersion+'"'));
+  assert.equal((await send("/ui/app.js?v="+info.ui)).status,200);
   assert.equal((await send("/ui/dag.css")).status,200);
   assert.equal((await send("/ui/boards.css")).status,200);
   assert.equal((await send("/ui/model-inputs.js")).status,200);

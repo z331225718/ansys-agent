@@ -6,6 +6,8 @@ from zipfile import ZipFile, ZIP_DEFLATED
 HERE = Path(__file__).resolve().parent
 WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.md .gitignore evidence.py scoring.py start.cmd serve.py workflow.py sync.py configs.py bundle.py
     task_removal.py tests/test_task_removal.py
+    fast_model.py fast_edb.py fast_ports.py fast_setup.py
+    tests/test_fast_model.py tests/test_fast_edb.py tests/test_fast_ports.py tests/test_fast_setup.py
     model_inputs.py model-inputs.example.xml web/model-inputs.js web/model-inputs.css
     tests/test_model_inputs.py tests/test_model_flow.py
     boards.py project_paths.py board_jobs.py board_native.py web/boards.js web/boards.css

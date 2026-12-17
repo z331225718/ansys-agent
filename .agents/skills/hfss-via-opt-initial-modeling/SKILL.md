@@ -57,6 +57,8 @@ description: 在 HFSS 3D Layout 中为高速差分过孔优化建立初始模型
 
 动手前按需查看[建模接口](references/建模接口.md)，区分历史回读和只核对过 SDK 的调用示例。使用 DSH 工作台时，先调用 `via_workbench_status` 核对当前任务、版本、DAG 节点、暂停状态和授权。工程师接手或暂停时停止推进。
 
+**优先使用已安装的快速建模工具。** 工程师要求完整初始模型时，先查看 `via_workbench_status`。若 `nativePlan.running` 为真，等待当前回执。若 `nativePlan.available` 为真且与用户授权范围一致，核对 P/N、器件区域、输入和回读要求后，只调用一次 `via_workbench_build`，参数为同一会话中刚读到的 `id`、`revision`、`modelInputHash`。返回后再读状态，核实 `review.approve`、工程路径、报告和 Validate。工具已统一登记六步，不要另写建模脚本或重复发 `step`。独立版使用交接草稿中的 `fast_model.py` 命令。异常、超时或版本变化时先核对当前任务、工程和报告，切勿自动重跑。仅要求预检、部分步骤、已有局部模型或不满足自动条件时，按下列分步流程办理。
+
 1. **读本步输入。** 按实际建模进度定位当前项。依次为 `cut`、`stackup`、`drill`、`copper`、`component`、`trace`、`setup`。核对 `modelInputs` 与 `modelPlan.xmlPath` 对应的建模配置，和优化用的 `config.xml` 分开。叠层以 `stackupFile.path` 指向的实物文件为准，核实文件名、摘要和板次，不能凭配置中的文件名跨目录取文件。
 2. **只补缺项。** `modelPlan.readyKeys` 表示哪些组资料齐全，`modelPlan.ready` 表示所需输入是否齐全，`modelPlan.nextKey` 是首个缺项组。已录入参数时，按 `modelPlan.issues` 对当前组的提示补齐后再执行。后续组缺项不妨碍当前已就绪的步骤。不要跳过当前步骤或要求补填已完成的步骤。主钻和背钻刀径用 mm，残桩和走线中心距用 mil，焊球尺寸用 µm。孔径 `na` 仅表示该类孔不适用。
 3. **实际回读后再登记。** 保存表单、导入 `model-inputs.xml`、上传叠层都不增加完成步数。用原生接口核实结果后再调用 `via_workbench_update`。有建模输入时，建模 `step` 须附本次执行所依据的 `modelInputHash`。任务、修订号或摘要变化时重读状态，核对受影响结果再登记，不能只换摘要重试。无建模输入的旧任务可直接登记已有原生回读。没有证据时报告缺口，不用输入值代填结果。

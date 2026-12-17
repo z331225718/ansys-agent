@@ -29,7 +29,7 @@ class InstallationTests(unittest.TestCase):
         self.root = self.home / "repo"
         self.source = self.root / "workflows/via-workbench/dsh"
         self.source.mkdir(parents=True)
-        self.source.joinpath("package.json").write_bytes(install.encode({"name": install.NAME}))
+        self.source.joinpath("package.json").write_bytes(install.encode({"name": install.NAME, "version": "1.1.0"}))
         self.source.joinpath("cordis.patch.yml").write_bytes(
             b'- insert:\n    - id: via-workbench\n      dir: __SKILL_DIR__\n')
         self.source.joinpath("index.js").write_bytes(b"host")
@@ -96,7 +96,11 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse(self.call_installer("check")["current"])
         self.call_installer("install")
         (self.source / "index.js").write_bytes(b"new")
-        self.assertFalse(self.call_installer("check")["current"])
+        (self.source / "package.json").write_bytes(install.encode({"name": install.NAME, "version": "1.2.0"}))
+        check = self.call_installer("check")
+        self.assertFalse(check["current"])
+        self.assertEqual((check["sourceVersion"], check["installedVersion"]), ("1.2.0", "1.1.0"))
+        self.assertEqual(check["installedRoot"], str(self.root))
         self.call_installer("install")
         self.assertEqual((self.link / "index.js").read_bytes(), b"new")
         pkg = json.loads(self.package.read_bytes())

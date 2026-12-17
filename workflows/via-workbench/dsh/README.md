@@ -53,15 +53,16 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 > 请调用 via_workbench_status，告诉我当前任务在哪个 DAG 节点、缺哪些资料。暂不改模型，不求解。
 
-插件注册 [初始建模](../../../.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) 与 [过孔优化](../../../.agents/skills/hfss-via-optimization/SKILL.md) 两项 Skill。1.2.3 可[按步骤填建模参数](../README.md#填写建模参数)，或修改[示例](../model-inputs.example.xml)后另存为 `model-inputs.xml`，点「导入建模配置」。点「导入叠层 XML」另选对应板厂文件。审模后再用独立的[优化配置](../../../.agents/skills/hfss-via-optimization/config.example.xml) `config.xml`。
+插件注册 [初始建模](../../../.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) 与 [过孔优化](../../../.agents/skills/hfss-via-optimization/SKILL.md) 两项 Skill。1.2.4 可[按步骤填建模参数](../README.md#填写建模参数)，或修改[示例](../model-inputs.example.xml)后另存为 `model-inputs.xml`，点「导入建模配置」。点「导入叠层 XML」另选对应板厂文件。审模后再用独立的[优化配置](../../../.agents/skills/hfss-via-optimization/config.example.xml) `config.xml`。
 
-例如，已上传叠层且准备好孔径和背钻参数时，可在「交给 DSH」里发送以下指令。
+例如，只想做到背钻时，可在「交给 DSH」里发送以下指令。
 
 > 先核对任务和已保存的参数。在副本上核实叠层、信号与地孔主钻、背钻层和残桩，缺项先问我。按授权执行，逐步重开回读并登记实际结果，做到孔径与背钻这一步就停，不求解。
 
 | DSH 原生工具 | 使用方式 |
 |---|---|
 | `via_workbench_status` | 读取当前任务的 `id`、`revision`、`dag.currentStep`、配置、出发版、保留版、最近可比结果、在途作业和余下观察轮数。空记录库只返回任务列表和版本号。 |
+| `via_workbench_build` | 用户要求完成初始建模且 `nativePlan.available` 为真时，在同一会话传入状态中的 `id`、`revision`、`modelInputHash`。一次调用，核对返回的 `model`、`report` 和 DAG。只到 Validate。遇到异常先重读状态。 |
 | `via_workbench_update` | 同一 Agent 先读取，核对授权和工程证据，再把含 `id`、`revision`、`action` 等字段的 JSON **字符串**传给 `event`。可登记 `note`、`step`、`prepare`、`submit`、`abort`、`record`。详见[事件字段](../README.md#工作台与-codex-共用记录)。 |
 
 助手以当前建模步骤为准，读取 `modelInputs` 与 `stackupFile`，按 `modelPlan.issues` 核对缺项。已填写参数时，登记建模 `step` 必须附状态返回的 `modelInputHash`。输入就绪只表示资料齐全。实际进度以原生回读记录为准。旧任务无建模输入时仍可登记已有回读。
@@ -72,7 +73,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 试调时登记实铜净变化、层、尺寸、最小间距、上限、Validate 和回读证据。换会话先核对审模周期、保留版与出发版。通过「原判定与重评」核对历史依据。
 
-任务变更、暂停、接手或归档后工具会拒绝旧写入。审模、返工、配置确认、退回和删除任务均由工程师在工作台操作，助手不得代办。工具只同步记录，不连接 AEDT，也不会发起仿真。DSH 会话所用模型可以收到工具返回的工程路径、网络名和记录，请按项目要求选择模型及会话。
+任务变更、暂停、接手或归档后工具会拒绝旧写入。审模、返工、配置确认、退回和删除任务均由工程师在工作台操作，助手不得代办。只有快速建模工具会打开后台 AEDT 副本。三个工具都不会发起求解。DSH 会话所用模型可以收到工具返回的工程路径、网络名和记录，请按项目要求选择模型及会话。
 
 **[上一步与删除任务](../README.md#返回上一步或删除任务)**　「上一步」「下一步」可切换建模表单。确认退回已完成步骤后从该步重做，保留原参数和历史，AEDT 工程不自动回滚。源板任务退回第 1 步后重新选框。审模、尚未建立基线的优化配置和未派发的试调子步骤也可返回，既有仿真记录和已用预算不变。
 
@@ -91,6 +92,29 @@ dsh --profile web --host 127.0.0.1
 ```
 
 插件限本机回环地址使用。工作台在首次打开面板或调用原生工具时启动，DSH 退出后子进程随之关闭。无需另启 `start.cmd`。
+
+## 跨机器核对版本
+
+在两台机器上点「过孔优化工作台」旁的版本号，点「复制版本信息」对比。复制内容不含工程名和路径。
+
+| 现象 | 操作 |
+|---|---|
+| 只有已打开的页面与服务资源不同 | 先保存表单，点「重新加载页面」。 |
+| 运行服务与磁盘版本不同 | 完全退出 DSH 再启动。独立版重启启动窗口中的 Python 服务。 |
+| 插件与磁盘版本不同、没有版本按钮或没有建模工具 | 先核对实际 profile 和安装器输出，再从目标版本重新安装插件。 |
+| 两边各自一致但版本或指纹不同 | 两台机器安装来源不同。在同一分支或同一分发包上更新。 |
+| 页面、服务与插件全部一致 | 对比窗口尺寸、左栏或右侧栏、当前项目、任务和 DAG 节点。不同机器的任务记录独立。 |
+
+插件安装时复制 DSH 入口与脚本，另外记下源码路径。Git 更新后在原分支根目录执行以下命令，使用配好 PyAEDT 和 PyEDB 的解释器。Web 版改用 `--profile web`。
+
+```powershell
+git pull --ff-only
+python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
+python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop
+python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
+```
+
+第一次检查便于定位差异。`installedRoot` 和 `installedPython` 是已安装的实际路径，`service` 是本次安装器的目标配置。安装后确认 `sourceVersion` 与 `installedVersion` 相同、`current` 为真，重新启动 DSH。无需删除 `.dsh` 或清空工作台记录。随后按[快速建模](../README.md#快速建模)操作。
 
 ## 更新、卸载与排查
 

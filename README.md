@@ -2,7 +2,7 @@
 
 本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已审模型可直接继续。
 
-**1.2.3**　[按步骤填写建模参数](workflows/via-workbench/README.md#填写建模参数)，也可修改[建模示例](workflows/via-workbench/model-inputs.example.xml)后另存为 `model-inputs.xml` 导入。板厂叠层 XML 单独上传。保存参数后可交给 DSH 在副本上执行，实际完成进度以原生回读记录为准。
+**1.2.4**　[一次建模至 Validate](workflows/via-workbench/README.md#快速建模)，[核对两台机器的工作台版本](workflows/via-workbench/dsh/README.md#跨机器核对版本)。[按步骤填写建模参数](workflows/via-workbench/README.md#填写建模参数)，也可修改[建模示例](workflows/via-workbench/model-inputs.example.xml)后另存为 `model-inputs.xml` 导入。板厂叠层 XML 单独上传。保存参数后可交给 DSH 在副本上执行，实际完成进度以原生回读记录为准。
 
 首次导入源板或登记局部、已审工程时，填写项目名和[本机绝对项目目录](workflows/via-workbench/README.md#先指定项目目录)，例如 `D:\SI\BoardA`。同一项目沿用该目录，源板和任务文件分别存入其下的 `boards/` 和 `tasks/`。旧项目保留原位置和记录，不自动迁移。
 
@@ -47,7 +47,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
 
 本分支将项目级 Skill 放在 [`.agents/skills/hfss-via-opt-initial-modeling/`](.agents/skills/hfss-via-opt-initial-modeling/SKILL.md)。在此检出目录中使用，或把整个 `hfss-via-opt-initial-modeling` 文件夹复制到目标项目的 `.agents/skills/` 中。保留参考文件和目录层级。
 
-实际操作工程需要可用的 AEDT、官方 PyAEDT-MCP、PyAEDT 和 PyEDB。工程、叠层 XML、制造钻表和项目脚本由使用者按任务提供。请将本地板图和生成的工程保存在发布目录之外。
+快速建模使用本机的 AEDT、PyAEDT 和 PyEDB。分步核查时也可使用官方 PyAEDT-MCP。工程、叠层 XML、制造钻表和项目脚本由使用者按任务提供。请将本地板图和生成的工程保存在发布目录之外。
 
 ### 示例请求
 
