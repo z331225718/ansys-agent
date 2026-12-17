@@ -10,13 +10,15 @@
 
 ### 示例请求
 
+> 用 $hfss-via-opt-initial-modeling 从板图建立 SERDES0_P 和 SERDES0_N 的过孔优化初始模型。这对信号从 U1 的 BGA 接到 J1 连接器。本次只切 J1 端，先给这个区域的候选裁剪框，做到 Validate 即停。
+
 > 用 $hfss-via-opt-initial-modeling 为这对差分过孔建立优化用的初始模型。沿用已有工程的裁剪范围，在副本上核对主钻孔径、背钻、焊球和两端端口。缺少的制造参数先问我。保存后重开回读并 Validate，到这里停下，不求解。
 
 ## 建模与审模
 
 | 任务 | 查阅 |
 |---|---|
-| 确认裁剪范围、XML、主钻和背钻、封装尺寸 | [Skill 入口](.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) |
+| 确认 P/N 网络、目标器件端、裁剪范围、XML、主钻和背钻、封装尺寸 | [Skill 入口](.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) |
 | 建模、创建端口、配对并校验 | [七步建模指南](.agents/skills/hfss-via-opt-initial-modeling/初始建模.md) |
 | 检查共享定义、写入孔径、逐孔复核 | [PyEDB 与 AEDT API](.agents/skills/hfss-via-opt-initial-modeling/references/主钻孔径-API.md) |
 | 核对网格、自适应和扫频 | [SerDes 设置示例](.agents/skills/hfss-via-opt-initial-modeling/SerDes仿真设置脚本说明.md) |
