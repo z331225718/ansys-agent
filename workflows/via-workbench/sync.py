@@ -75,7 +75,7 @@ def summary(state):
     board = state.get("board")
     if board:
         info["board"] = {k: board.get(k) for k in (
-            "id", "project", "name", "filename", "size", "sha256", "status", "error",
+            "id", "project", "projectPath", "name", "filename", "size", "sha256", "status", "error",
             "aedb", "design", "netCount", "pinCount", "bounds")}
     if not t:
         if board and dag:
@@ -90,7 +90,7 @@ def summary(state):
     phase = t["phase"]
     info["tasks"] = [{k: t[k] for k in ("id", "name", "phase", "mode", "version")}]
     info.update({k: t.get(k) for k in (
-        "id", "name", "mode", "refdes", "interface", "p", "n", "pins", "route",
+        "id", "name", "project", "projectPath", "storageError", "mode", "refdes", "interface", "p", "n", "pins", "route",
         "model", "version", "design", "signed", "verification", "returned", "steps", "checks", "trial",
         "direction", "cycleId", "intent", "adjustment", "frozenHash", "directory", "stale", "used", "observation", "submission", "frozen", "frozenValues"
     )})
@@ -126,6 +126,8 @@ def summary(state):
         info["next"] = state["modeling"][len(t["steps"])]
     elif phase == 4:
         info["next"] = state["trialSteps"][len(t["trial"])]
+    if t.get("storageError"):
+        info["next"] = "请恢复项目目录后刷新，暂停模型操作。"
     return info
 
 

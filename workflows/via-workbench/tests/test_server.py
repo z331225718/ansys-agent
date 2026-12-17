@@ -50,6 +50,19 @@ class ServerTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_picker_does_not_write_tasks_or_block_workbench(self):
+        def choose():
+            self.assertFalse(self.server.lock.locked())
+            self.assertEqual(self.request("/api/state")[0], 200)
+            self.assertEqual(self.request("/api/action", body)[0], 409)
+            return "D:/测试/项目"
+        body = json.dumps({"action": "pickProjectPath"})
+        with patch.object(serve, "pick_project_path", side_effect=choose):
+            self.assertEqual(json.loads(self.request("/api/action", body)[2]), {"projectPath": "D:/测试/项目"})
+        with patch.object(serve, "pick_project_path", return_value=""):
+            self.assertEqual(json.loads(self.request("/api/action", body)[2]), {"projectPath": ""})
+        self.workbench.act.assert_not_called()
+
     def test_read_and_act_use_same_workbench_and_forward_entire_request(self):
         self.assertEqual(self.host, "127.0.0.1")
         status, headers, data = self.request("/api/state")

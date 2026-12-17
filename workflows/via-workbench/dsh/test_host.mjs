@@ -9,7 +9,9 @@ import {handler, registerTools, service} from "./index.js";
 
 async function fixture(t, copies=1) {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
-  const dataDir = await mkdtemp(join(tmpdir(), "via-workbench-"));
+  const scratch = await mkdtemp(join(tmpdir(), "via-workbench-"));
+  const dataDir = join(scratch,"records");
+  t.project = {project:"测试",projectPath:join(scratch,"project")};
   const hosts = Array.from({length:copies}, () =>
     service({root, dataDir, python:process.env.VIA_PYTHON || "python", port:0}));
   t.after(async () => {
@@ -19,7 +21,7 @@ async function fixture(t, copies=1) {
       assert.equal(local.running, false);
       await assert.rejects(local.start(), /插件已卸载/);
     }
-    await rm(dataDir, {recursive:true, force:true, maxRetries:4});
+    await rm(scratch, {recursive:true, force:true, maxRetries:4});
   });
   return copies===1 ? hosts[0] : hosts;
 }
@@ -27,7 +29,7 @@ async function fixture(t, copies=1) {
 test("two hosts cannot publish the same revision twice", async t => {
   const hosts = await fixture(t,2);
   await Promise.all(hosts.map(host=>host.start()));
-  const body = Buffer.from(JSON.stringify({action:"new",revision:0,name:"示例",interface:"BGA",refdes:"U1",p:"P",n:"N"}));
+  const body = Buffer.from(JSON.stringify({action:"new",...t.project,revision:0,name:"示例",interface:"BGA",refdes:"U1",p:"P",n:"N"}));
   const results = await Promise.all(hosts.map(host=>host.call("/api/action",body)));
   assert.deepEqual(results.map(r=>r.status).sort(),[200,400]);
   const [a,b] = await Promise.all(hosts.map(host=>host.summary()));
@@ -40,7 +42,7 @@ test("two hosts share chunk offsets without publishing a partial board", async t
   const post = (host, fields) => host.call("/api/action",Buffer.from(JSON.stringify({revision:0,...fields})));
   await Promise.all(hosts.map(host=>host.start()));
   const chunk = Buffer.alloc(3*1024*1024, 65);
-  const first = await post(hosts[0],{action:"boardBegin",project:"测试",name:"V1",
+  const first = await post(hosts[0],{action:"boardBegin",...t.project,name:"V1",
     filename:"example.BRD",size:chunk.length+1});
   assert.equal(first.status,200);
   const {uploadId,revision} = JSON.parse(first.body);
@@ -68,13 +70,13 @@ test("DSH tools share the active DAG and require a matching read in the same age
   const empty = await read();
   assert.equal(empty.tasks.length,0);
   const created = await local.call("/api/action", Buffer.from(JSON.stringify({
-    action:"new", revision:empty.revision, name:"示例", interface:"BGA", refdes:"U1", p:"P", n:"N"
+    action:"new",...t.project, revision:empty.revision, name:"示例", interface:"BGA", refdes:"U1", p:"P", n:"N"
   })));
   assert.equal(created.status,200,created.body.toString());
   const s = await read();
   assert.equal(s.dag.currentStep,"model.cut");
   await assert.rejects(update(s,"step",{agent:{}}),/先在同一会话/);
-  for (const action of ["approve","boardReview","freeze","return","new","pause","resume","finish","select","upload","run","open",
+  for (const action of ["approve","pickProjectPath","boardReview","freeze","return","new","pause","resume","finish","select","upload","run","open",
                         "boardBegin","boardChunk","boardFinish","boardRetry","boardTarget","boardCut","boardBox"]) {
     await assert.rejects(update(s,action),/仅可登记/);
   }
@@ -156,7 +158,7 @@ test("loopback panel filters routes and embeds only same-origin UI", async t => 
   assert.equal((await send("/ui/api/action","POST",{...headers,origin:"https://other.test"})).status,403);
   assert.equal((await send("/ui/api/action","OPTIONS",headers)).status,404);
   const forwarded = await send("/ui/api/action","POST",headers,"127.0.0.1",{
-    action:"new",revision:0,name:"桌面转发",interface:"BGA",refdes:"U1",p:"P",n:"N"
+    action:"new",...t.project,revision:0,name:"桌面转发",interface:"BGA",refdes:"U1",p:"P",n:"N"
   });
   assert.equal(forwarded.status,200);
   assert.equal(JSON.parse(forwarded.body).dag.currentStep,"model.cut");

@@ -16,6 +16,7 @@ import uuid
 import board_jobs
 import boards
 import configs
+from project_paths import resolve_project, storage_available, storage_root
 from dag import board_progress, project
 from evidence import evidence, require, text
 from scoring import record, regrade, valid_observation
@@ -59,7 +60,8 @@ def create(body, context=False):
         if approved:
             check_source(t, Path(t["model"]))
         t["verification"] = "digest" if approved else "manual"
-        log(t, "导入已审模型", "已核对本地签收记录和文件摘要" if approved else evidence(body, "evidence", "签收依据"))
+        log(t, "导入已审模型", "已核对本地签收记录和文件摘要" if approved else
+            evidence(body, "evidence", "审模备注", optional=True) or f"登记已有审模版本 {t['version']}")
     else:
         log(t, "建立任务", t["refdes"] + " · " + t["interface"] + " · 单个器件区域")
     return t
@@ -72,6 +74,8 @@ def create_target(board, index, body):
     task = create(dict(fields, design=index["design"], pins=f"{selected['pPin']} / {selected['nPin']}"))
     task.update(boardId=board["id"], project=board["project"], sourceFilename=board["filename"],
                 sourceSha256=board["sha256"], cut=None, cutHistory=[], **selected)
+    if board.get("projectPath"):
+        task["projectPath"] = board["projectPath"]
     return task
 
 
@@ -298,9 +302,43 @@ class Workbench:
             migrate_task(task)
         return db
 
+    def advance_cut(self, db, task):
+        """只自动登记原生回读。人工审模针对最后生成的 AEDT 工程。"""
+        cut = task.get("cut")
+        if (not cut or task["phase"] != 0 or task["mode"] != "active"
+                or not task.get("boardId") or cut.get("status") != "ready"
+                or not storage_available(self.root, task)):
+            return False
+        first = not task["steps"]
+        if not first and not boards.just_cut(task):
+            return False  # 保留历史人工复核记录，不干预已在后续步骤的工作副本。
+        try:
+            board = db["boards"][task["boardId"]]
+            boards.check_readback(task, board, board_jobs.cut_request(self.root, task))
+        except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+            cut.update(status="failed", verified=False, error=f"裁剪回读不匹配，{exc}。请核对并重新裁剪。")
+        else:
+            if board_jobs.check_copy(self.root, task, reviewing=first):
+                if not first:
+                    return False
+                cut.update(autoVerified=True, verifiedAt=now())
+                task["model"] = cut["aedb"]
+                detail = f"自动回读 {cut['jobId']} · {cut['evidence']}"
+                task["steps"].append(detail)
+                log(task, MODELING[0], detail)
+                return True
+        if not first:
+            task.update(steps=[], model="")
+            cut["autoVerified"] = False
+        log(task, "裁剪回读失败", cut["error"])
+        return True
+
     def refreshed(self):
         db = self.read()
-        if board_jobs.refresh(self.root, db):
+        changed = board_jobs.refresh(self.root, db)
+        for task in db["tasks"].values():
+            changed |= self.advance_cut(db, task)
+        if changed:
             db["revision"] += 1
             self.write(db)
         return db
@@ -313,7 +351,20 @@ class Workbench:
     def locations(self, t):
         model = (Path(t["model"]) if t.get("local") and t["model"]
                  else project_model(t.get("model"), self.project_root) if t.get("signed") else None)
-        return self.root / "tasks" / t["id"], model
+        root = storage_root(self.root, t)
+        folder = root / "tasks" / t["id"]
+        require(folder.is_relative_to(root) and folder.resolve() == folder, "任务目录不可用，请检查路径和链接")
+        return folder, model
+
+    def add_task(self, db, task):
+        if task.get("projectPath"):
+            directory, _ = self.locations(task)
+            try:
+                (directory / "modeling").mkdir(parents=True, exist_ok=False)
+            except OSError as exc:
+                raise ValueError(f"无法在项目目录创建任务，{exc}") from exc
+        db["tasks"][task["id"]] = task
+        db["current"] = task["id"]
 
     def state(self):
         db = self.refreshed()
@@ -321,16 +372,23 @@ class Workbench:
         board = db["boards"].get(db["boardId"])
         c = {}
         if task:
-            folder, model = self.locations(task)
-            c = configs.inspect_config(folder, model)
-            task["directory"] = str(folder)
-            task["projectConfigAllowed"] = model is not None
+            try:
+                folder, model = self.locations(task)
+            except (ValueError, OSError, RuntimeError) as exc:
+                task.update(directory="", projectConfigAllowed=False, storageError=str(exc))
+                c = dict(ready=False, source="missing", preview=False, filename="", path="", values={},
+                         errors={"项目目录": [str(exc)]}, hash="", snapshot="", changed=[], impacts=[])
+            else:
+                c = configs.inspect_config(folder, model)
+                task["directory"] = str(folder)
+                task["projectConfigAllowed"] = model is not None
             task["stale"] = bool(task["frozen"] and (not c["ready"] or c["snapshot"] != task["frozen"]))
         return dict(revision=db["revision"], task=task, config=c, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
+                    canPickProjectPath=sys.platform == "win32",
                     dag=project(task, c, PHASES, MODELING, TRIAL) if task else board_progress(board),
                     board=board, boards=list(db["boards"].values()),
                     tasks=[{k:t.get(k) for k in ("id","name","phase","mode","version","boardId",
-                                                 "p","n","refdes","interface")}
+                                                 "p","n","refdes","interface","project","projectPath")}
                            for t in db["tasks"].values()])
 
     def act(self, body):
@@ -342,10 +400,6 @@ class Workbench:
         if op in ("boardChunk", "boardOffset", "boardFinish"):
             require(0 <= body["revision"] <= db["revision"], "上传修订号无效")
         else:
-            if op == "boardReview" and body.get("id") == db["current"] and db["current"]:
-                cut = db["tasks"][db["current"]].get("cut") or {}
-                if cut.get("status") == "failed" and body.get("jobId") == cut.get("jobId"):
-                    raise ValueError((cut.get("error") or "裁剪失败，请重试。") + " 请关闭弹窗并刷新。")
             require(db["revision"] == body["revision"], "记录已更新，请刷新后重试")
         if op in ("boardOpen", "boardHome"):
             board_id = None
@@ -361,20 +415,6 @@ class Workbench:
                 return result
         elif op == "boardBox":
             self.edit_region(db, body)
-        elif op == "boardReview":
-            task = db["tasks"].get(db["current"])
-            require(task and task.get("boardId"), "请重新选择当前目标")
-            boards.check_binding(task, self.selected_board(db, body))
-            review = boards.review(task, body)
-            cut = task["cut"]
-            if not board_jobs.check_copy(self.root, task, reviewing=True):
-                db["revision"] += 1
-                self.write(db)
-                raise ValueError(cut["error"] + " 请关闭弹窗并刷新。")
-            cut["review"] = dict(review, time=now())
-            task["model"] = cut["aedb"]
-            task["steps"].append(review["detail"])
-            log(task, MODELING[0], f'{review["reviewer"]} 复核作业 {cut["jobId"]} · {review["detail"]}')
         elif op in ("boardSearch", "boardPins", "boardTarget"):
             board = self.selected_board(db, body)
             require(board["status"] == "ready", "请等待源板导入和索引回读成功")
@@ -383,12 +423,14 @@ class Workbench:
                 query = boards.search if op == "boardSearch" else boards.pair
                 return dict(revision=db["revision"], **query(index, body))
             t = create_target(board, index, body)
-            db["tasks"][t["id"]] = t
-            db["current"] = t["id"]
+            self.add_task(db, t)
         elif op == "new":
             t = create(body)
-            db["tasks"][t["id"]] = t
-            db.update(current=t["id"], boardId=None)
+            t["project"] = text(body, "project", "项目名称")
+            require(len(t["project"]) <= 120, "项目名称最长 120 字")
+            t["projectPath"] = resolve_project(self.root, db, t["project"], body.get("projectPath"))
+            self.add_task(db, t)
+            db["boardId"] = None
         elif op == "select":
             target = text(body,"id","任务")
             require(target in db["tasks"], "找不到这个任务")
@@ -419,7 +461,7 @@ class Workbench:
         bbox = boards.check_edit(task, board, index, body)
         if body["action"] == "boardBox":
             boards.reset_cut(task)
-            task["bbox"] = bbox
+            task.update(steps=[], model="", bbox=bbox)
             log(task, "调整裁剪框", f"{bbox} mm")
 
     def change(self,t,b,op):
@@ -445,19 +487,23 @@ class Workbench:
         elif op == "step" and phase==0:
             i = len(t["steps"])
             detail = evidence(b,"detail","实际结果与证据")
-            require(i != 0 or not t.get("boardId"), "请由工程师在工作台登记局部裁剪的人工复核")
+            require(i != 0 or not t.get("boardId"), "请先完成局部裁剪并等待自动回读")
             if i==6:
                 require(b.get("validated") is True,"核实配对和 Validate 结果再提交审模")
                 require(evidence(b,"version","送审版本") != t.get("returned"), "返工后请给出新的送审版本号")
-                t.update(model=evidence(b,"model","模型位置"), version=b["version"].strip(),
+                aedt = evidence(b, "model", "模型位置")
+                require(Path(aedt).suffix.lower() == ".aedt", "请先保存最终 .aedt 工程并填写其文件位置")
+                t.update(model=aedt, version=b["version"].strip(),
                          verification="manual", local=False, sha256={})
             t["steps"].append(detail)
             log(t,MODELING[i],detail)
             if i==6:
                 t["phase"]=1
         elif op == "approve" and phase==1:
-            t.update(phase=2,signed=t["version"])
-            log(t,"签收 "+t["version"],evidence(b,"detail","签收依据"))
+            require(type(b.get("cycleId")) is int and all(b.get(k) == t[k] for k in ("version", "model", "cycleId")),
+                    "送审工程或版本已变化，请刷新后重新核对")
+            t.update(phase=2, signed=t["version"])
+            log(t, "签收 "+t["version"], f"人工审模通过 · {t['model']}")
         elif op == "return" and phase in (1,2,3,4):
             require(not t["submission"] and len(t["trial"]) != 4, "请先收尾已提交试调或登记中断，再退回建模")
             i = b.get("step")

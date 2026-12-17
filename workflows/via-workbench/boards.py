@@ -98,12 +98,18 @@ def check_binding(task, board):
             "请核实当前目标所属的源板及版次")
 
 
+def just_cut(task):
+    cut = task.get("cut") or {}
+    return len(task["steps"]) == 1 and cut.get("autoVerified") and task["model"] == cut.get("aedb")
+
+
 def check_edit(task, board, index, body):
     check_binding(task, board)
-    require(task["mode"] == "active" and task["phase"] == 0 and not task["steps"],
+    editing = body["action"] == "boardBox"
+    recrop = editing and just_cut(task)
+    require(task["mode"] == "active" and task["phase"] == 0 and (not task["steps"] or recrop),
             "请在当前目标的局部裁剪步骤操作，暂停或接手期间请先恢复工作")
     status = (task.get("cut") or {}).get("status")
-    editing = body["action"] == "boardBox"
     require(status in (None, "failed") or (status == "ready" and editing),
             "当前裁剪正在执行或已回读，请先核对结果")
     bbox = body.get("bbox") if editing else task["bbox"]
@@ -119,20 +125,18 @@ def reset_cut(task):
         task["cut"] = None
 
 
-def review(task, body):
-    """核对工程师看到的目标、板次和裁剪版本，禁止把旧表单用于新副本。"""
-    require(task.get("boardId") and task["mode"] == "active" and task["phase"] == 0 and not task["steps"],
-            "请在当前目标的局部裁剪步骤登记人工复核")
-    cut = task.get("cut") or {}
-    require(cut.get("status") == "ready" and cut.get("verified") is True and cut.get("evidence")
-            and cut.get("boardId") == task["boardId"] and cut.get("bbox") == task["bbox"]
-            and cut.get("aedb") and re.fullmatch(r"[\w-]+", cut.get("jobId", "")),
-            "请先执行当前区域的裁剪并核实原生回读结果")
-    require(body.get("id") == task["id"] and body.get("boardId") == task["boardId"]
-            and body.get("jobId") == cut["jobId"] and cut.get("aedbSha256")
-            and body.get("aedbSha256") == cut["aedbSha256"],
-            "目标、板次、裁剪作业或摘要不匹配，请刷新后重新复核")
-    require(body.get("cutReviewed") is True, "请人工复核切边、扇出、共同平行段和回流铜并勾选确认")
-    return dict(taskId=task["id"], boardId=task["boardId"], jobId=cut["jobId"],
-                aedbSha256=cut["aedbSha256"], reviewer=evidence(body, "reviewer", "复核人"),
-                detail=evidence(body, "detail", "复核结果与证据"))
+def check_readback(task, board, request):
+    """裁剪回读必须对应当前板次、同一次导入和选定的两只引脚。"""
+    check_binding(task, board)
+    cut = task["cut"]
+    require(cut.get("verified") is True and isinstance(cut.get("evidence"), str)
+            and cut["evidence"].strip() and cut.get("aedbSha256")
+            and cut.get("boardId") == task["boardId"] and cut.get("bbox") == task["bbox"],
+            "缺少当前裁剪区域的回读证据")
+    target = {k: task[k] for k in ("p", "n", "refdes", "pPin", "nPin", "interface", "bbox")}
+    require(request.get("kind") == "cut" and request.get("target") == target
+            and request.get("id") == board["id"] and request.get("sha256") == board["sha256"]
+            and request.get("importId") == board["jobId"] and request.get("aedb") == board["aedb"]
+            and request.get("aedbSha256") == board["aedbSha256"]
+            and board.get("projectPath") == task.get("projectPath"),
+            "裁剪作业与当前目标、引脚或源板版本不匹配")

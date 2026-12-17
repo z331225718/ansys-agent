@@ -228,7 +228,7 @@ def _verify(db, target, box, before):
         f"PyEDB 已重开 {after['design']}，矩形 {box} mm，全网裁剪，"
         f"局部 {len(counts)} 网共 {sum(counts.values())} 个铜图元。"
         f"{target['refdes']} 的 {target['pPin']} ({p}) 和 {target['nPin']} ({n}) "
-        f"位置与层一致，P/N 铜图元分别为 {counts[p]}、{counts[n]}。切边、扇出和回流待人工复核。"
+        f"位置与层一致，P/N 铜图元分别为 {counts[p]}、{counts[n]}。切边、扇出和回流在最终 AEDT 审模时核对。"
     )
     return {"verified": True, "evidence": evidence, "bounds": after["bounds"], "copperCounts": counts}
 

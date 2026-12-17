@@ -53,10 +53,13 @@ class BoardJobs(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
-        code = self.root / "fixture"
+        base = Path(temp.name).resolve()
+        self.root = base / "workspace"
+        self.root.mkdir()
+        self.project = base / "测试项目"
+        code = base / "fixture"
         code.mkdir()
-        for name in ("board_jobs.py", "evidence.py"):
+        for name in ("board_jobs.py", "evidence.py", "project_paths.py"):
             shutil.copyfile(HERE / name, code / name)
         self.native = code / "board_native.py"
         self.native.write_text(NATIVE, encoding="utf-8")
@@ -81,7 +84,8 @@ class BoardJobs(unittest.TestCase):
         return jobs.action(self.root, self.db, dict(action=action, **kwargs))
 
     def begin(self, size, filename="封装.MCM"):
-        response = self.act("boardBegin", project="项目", name="V1", filename=filename, size=size)
+        response = self.act("boardBegin", project="项目", projectPath=str(self.project),
+                            name="V1", filename=filename, size=size)
         self.assertEqual(response["revision"], 9)
         return response["uploadId"]
 
@@ -98,6 +102,35 @@ class BoardJobs(unittest.TestCase):
         self.assertEqual(self.children[-1].wait(timeout=12), code)
         self.assertTrue(jobs.refresh(self.root, self.db))
         self.assertFalse(jobs.refresh(self.root, self.db))
+
+    def test_resume_legacy_upload_without_a_project_path(self):
+        key = "0123456789abcdef"
+        folder = self.root / "boards" / key
+        folder.mkdir(parents=True)
+        meta = dict(project="旧项目", name="V0", filename="example.brd", size=4,
+                    origin=dict(boardId=None, current=None))
+        (folder / "upload.json").write_text(json.dumps(meta), encoding="utf-8")
+        (folder / "source.brd").write_bytes(b"te")
+        self.assertEqual(self.act("boardOffset", uploadId=key)["offset"], 2)
+        self.chunk(key, 2, b"st")
+        self.act("boardFinish", uploadId=key)
+        self.collect()
+        board = self.db["boards"][key]
+        self.assertEqual(board["status"], "ready", board["error"])
+        self.assertEqual(Path(board["source"]), folder / "source.brd")
+        self.assertTrue(Path(board["aedb"]).is_relative_to(folder))
+
+    def test_project_change_during_upload_cannot_redirect_import(self):
+        key = self.begin(4, "example.brd")
+        self.chunk(key, 0, b"test")
+        other = self.project.parent / "另一个项目"
+        self.db["tasks"]["T"] = dict(project="项目", projectPath=str(other))
+        with self.assertRaises(ValueError):
+            self.act("boardFinish", uploadId=key)
+        self.assertFalse(self.children)
+        self.assertFalse(self.db["boards"])
+        self.assertFalse(other.exists())
+        self.assertEqual((self.project / "boards" / key / "source.brd").read_bytes(), b"test")
 
     def test_filename_size_offset_encoding_and_replay(self):
         for name in ("x.zip", "../x.brd", r"c:\abc.mcm", "x.brd:stream.mcm", "x.brd.", None):
@@ -136,9 +169,12 @@ class BoardJobs(unittest.TestCase):
         self.assertEqual(board["status"], "ready", board["error"])
         self.assertEqual(board["sha256"], hashlib.sha256(raw+b"b").hexdigest())
         self.assertEqual((board["netCount"], board["pinCount"]), (2, 1))
+        self.assertEqual(board["projectPath"], str(self.project))
+        self.assertEqual(Path(board["source"]).parent, self.project / "boards" / key)
+        self.assertTrue(Path(board["aedb"]).is_relative_to(self.project / "boards" / key))
         self.assertEqual(Path(board["source"]).suffix, ".mcm")
         self.assertEqual(jobs.load_index(self.root, board)["design"], "test")
-        index = self.root / "boards" / key / board["jobId"] / "index.json"
+        index = self.project / "boards" / key / board["jobId"] / "index.json"
         index.write_text("{}", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "索引已变化"):
             jobs.load_index(self.root, board)
@@ -207,6 +243,7 @@ class BoardJobs(unittest.TestCase):
         board = self.upload(b"test")
         self.collect()
         task = dict(id="T", boardId=board["id"], sourceSha256=board["sha256"], mode="active",
+                    project=board["project"], projectPath=board["projectPath"],
                     steps=[], phase=0, p="P", n="N", refdes="U1", pPin="A", nPin="B",
                     interface="BGA", bbox=[1,1,3,3])
         self.db.update(current="T", tasks={"T":task})
@@ -232,7 +269,7 @@ class BoardJobs(unittest.TestCase):
         self.assertEqual(ready["status"], "ready", ready["error"])
         self.assertTrue(ready["verified"])
         self.assertEqual(ready["aedbSha256"], hashlib.sha256(b"fixture").hexdigest())
-        self.assertTrue(Path(ready["aedb"]).is_relative_to(self.root / "tasks" / "T" / "cuts"))
+        self.assertTrue(Path(ready["aedb"]).is_relative_to(self.project / "tasks" / "T" / "cuts"))
         self.assertEqual(len(task["cutHistory"]), 3)
         self.assertEqual(definition.read_bytes(), b"fixture")
         self.assertEqual(source.read_bytes(), b"test")

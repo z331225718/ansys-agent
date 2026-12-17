@@ -26,7 +26,8 @@ class WorkflowTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.wb = workflow.Workbench(self.root / "数据")
-        self.info = dict(name="测试任务", refdes="U1", interface="BGA", p="TX_P", n="TX_N",
+        self.info = dict(project="测试", projectPath=str(self.root / "项目 A"),
+                         name="测试任务", refdes="U1", interface="BGA", p="TX_P", n="TX_N",
                          route="L7", pins="A1 / A2", design="测试设计",
                          model=str(self.root / "R1.aedt"), version="R1")
         self.values = {
@@ -69,6 +70,11 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.act(action, **fields)
         self.assertEqual(self.wb.read(), before, "被拒绝的操作不应修改任务或修订号")
+
+    def approve(self, **changes):
+        task = self.task
+        binding = {key: task[key] for key in ("version", "model", "cycleId")}
+        return self.act("approve", **dict(binding, **changes))
 
     def reviewed(self):
         return self.act("new", **self.info, reviewed=True, evidence="工程师签收")
@@ -143,7 +149,7 @@ class WorkflowTests(unittest.TestCase):
         for i in range(6):
             self.act("step", detail=f"回读记录 {i}")
         self.act("step", validated=True, detail="已核实校验结果", model=self.info["model"], version="R2")
-        signed = self.act("approve", detail="工程师人工签收")
+        signed = self.approve()
         self.assertFalse(signed["projectConfigAllowed"])
         self.assertEqual(self.freeze()["phase"], 3)
 
@@ -171,9 +177,13 @@ class WorkflowTests(unittest.TestCase):
         submission = dict(detail="校验通过", validated=True, model=self.info["model"], version="R1")
         self.reject("step", **dict(submission, validated=False))
         self.reject("step", **dict(submission, model=""))
+        self.reject("step", **dict(submission, model="cut.aedb"))
         task = self.act("step", **submission)
         self.assertEqual((task["phase"], len(task["steps"])), (1, 7))
         self.reject("approve", detail="")
+        for wrong in [dict(model="wrong.aedt"), dict(version="V0"), dict(cycleId=True), dict(cycleId=2)]:
+            with self.assertRaises(ValueError):
+                self.approve(**wrong)
         for bad in (-1, 7, True):
             self.reject("return", step=bad, detail="返工")
         task = self.act("return", step=5, detail="端口需调整")
@@ -182,15 +192,18 @@ class WorkflowTests(unittest.TestCase):
         self.reject("step", **submission)
         submission.update(version="R2", model=str(self.root / "R2.aedt"))
         self.act("step", **submission)
-        signed = self.act("approve", detail="同意签收")
+        signed = self.approve()
         self.assertEqual((signed["phase"], signed["signed"]), (2, "R2"))
         self.act("return", step=6, detail="更换求解设置")
         self.reject("step", **submission)
         self.act("step", **dict(submission, version="R3", model=str(self.root / "R3.aedt")))
-        self.assertEqual(self.act("approve", detail="重新签收")["signed"], "R3")
+        self.assertEqual(self.approve()["signed"], "R3")
 
     def test_review_import_and_manual_handoff(self):
-        self.reject("new", **self.info, reviewed=True, evidence=" ")
+        self.reject("new", **dict(self.info, projectPath=""), reviewed=True)
+        task = self.act("new", **self.info, reviewed=True)
+        self.assertEqual(task["signed"], "R1")
+        self.assertTrue((Path(task["directory"]) / "modeling").is_dir())
         self.reject("new", **dict(self.info, version=""), reviewed=True, evidence="已审模")
         self.reviewed()
         self.assertEqual(self.act("pause")["mode"], "paused")
@@ -414,7 +427,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((review["cycleId"], review["direction"]), (1, "检查旧版 L2"))
         self.assertEqual((review["model"], review["sha256"]), (original["model"], original["sha256"]))
         self.act("step", version="R2", detail="重开核对端口参考", validated=True, model="R2.aedt")
-        self.act("approve", detail="签收新模型")
+        self.approve()
         self.freeze()
         new = self.act("record", **self.result("R0", main=-13))
         self.assertEqual([r["cycleId"] for r in new["rounds"]], [1, 2])
@@ -553,7 +566,7 @@ class WorkflowTests(unittest.TestCase):
         self.freeze()
         self.act("return", step=6, detail="核对端口")
         self.act("step", version="R2", detail="核对端口和配对", validated=True, model="R2.aedt")
-        self.act("approve", detail="新签收")
+        self.approve()
         self.freeze()
         self.act("record", **self.result("R1"))
         self.candidate("R3", main=-14, flatter=True)

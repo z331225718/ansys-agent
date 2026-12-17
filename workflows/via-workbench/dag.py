@@ -37,7 +37,7 @@ def _cut_position(task):
         detail = cut.get("error") or "未取得有效裁剪结果。"
         return "blocked", "裁剪失败", detail + " 请核对源板与范围，修正后重试。"
     if cut.get("status") == "ready" and cut.get("verified") and cut.get("evidence"):
-        return "waiting", "复核局部裁剪", "已回读局部副本。请人工核对切边、扇出和回流，登记复核依据。"
+        return "waiting", "校验裁剪副本", "已完成原生回读，恢复工作并核实项目目录后自动进入叠层。"
     return "ready", "确认范围并裁剪", "请核对毫米坐标、共同平行段和回流范围，在工作台明确执行裁剪。"
 
 
@@ -147,7 +147,7 @@ def _edges(nodes, imported, stop):
 def project(task, config, phases, modeling, trial):
     if not task:
         return None
-    substeps = (modeling, ("签收或返工",), ("导入 XML", "核对参数", "确认配置"),
+    substeps = (modeling, ("审模通过或返工",), ("导入 XML", "核对参数", "确认配置"),
                 ("登记基线",), trial, ("交付归档",))
     focus = task["phase"]
     if (task["stale"] and not task.get("submission") and not task.get("intent")
@@ -159,10 +159,12 @@ def project(task, config, phases, modeling, trial):
         step = len(task["steps"])
         status = "ready"
         detail = "请按检查项登记本步结果和证据。"
+        if step == 1 and (task.get("cut") or {}).get("autoVerified"):
+            detail = "局部副本已自动回读。请在任务的 modeling 目录建立工作副本，核对叠层 XML。"
         if task.get("returned"):
             detail = f"{task['returned']} 已退回返工。请复核受影响的步骤，使用新版号送审。"
     elif focus == 1:
-        status, detail = "waiting", f"等待工程师签收 {task['version']} 或指定返工步骤。"
+        status, detail = "waiting", f"请打开 {task['version']} 的 AEDT 工程，检查切边、扇出、回流及端口。点击「审模通过」或退回返工。"
     elif focus == 2:
         if task["trial"]:
             number = task["used"] + 1

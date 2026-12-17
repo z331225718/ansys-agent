@@ -16,8 +16,15 @@ const limit = 6 * 1024 * 1024;
 function localRequest(port, path, data, signal) {
   return new Promise((resolve, reject) => {
     const headers = data ? {"content-type":"application/json", "content-length":data.length} : {};
+    // 只给人操作的目录选择器延长等待，其他工作台请求仍快速超时。
+    let timeout = 15000;
+    if (data && data.length < 2048) {
+      try {
+        if (JSON.parse(data.toString()).action === "pickProjectPath") timeout = 310000;
+      } catch { /* 由服务端返回参数错误 */ }
+    }
     const req = request({host:"127.0.0.1", port, path, headers, method:data?"POST":"GET",
-      signal, agent:false, timeout:15000}, res => {
+      signal, agent:false, timeout}, res => {
       const chunks = [];
       res.on("data", chunk => chunks.push(chunk));
       res.on("error",reject);
@@ -154,7 +161,7 @@ export function registerTools(ctx,local) {
   });
   ctx.tools.register({
     name:"via_workbench_update",
-    description:"在用户授权的过孔任务登记真实证据，不操作 AEDT。先用 via_workbench_status 核对。event 为 JSON 字符串，包含 id、revision、action。仅支持 note、step、prepare、submit、abort、record。复核裁剪、审模、配置确认由工程师完成。试调回读 step 除 detail 外要求 kind（antiPad 或 nfp）、layer、beforeMil、afterMil、limitMil、gapMil、netChanged、validated、readback。同半径跑道加桥用 bridge=true。授权后派发前先 prepare(version,detail)，核实外部状态，禁止重派。实际提交后用 submit(intentId,version,jobId,detail) 绑定回执。基线不扣预算。无派发回执时只有核实未发出才能 abort(notSubmitted=true,detail)。已有基线可直接 record。",
+    description:"在用户授权的过孔任务登记真实证据，不操作 AEDT。先用 via_workbench_status 核对。event 为 JSON 字符串，包含 id、revision、action。仅支持 note、step、prepare、submit、abort、record。裁剪自动回读，模型副本保存在本任务 directory 下的 modeling 目录。第七步须提交 .aedt 文件位置及版本、Validate 证据。最后审模和配置确认由工程师完成。试调回读 step 除 detail 外要求 kind（antiPad 或 nfp）、layer、beforeMil、afterMil、limitMil、gapMil、netChanged、validated、readback。同半径跑道加桥用 bridge=true。授权后派发前先 prepare(version,detail)，核实外部状态，禁止重派。实际提交后用 submit(intentId,version,jobId,detail) 绑定回执。基线不扣预算。无派发回执时只有核实未发出才能 abort(notSubmitted=true,detail)。已有基线可直接 record。",
     parameters:{type:"object",properties:{event:{type:"string",description:"工作台事件 JSON 字符串，不能含命令。"}},required:["event"],additionalProperties:false},
     output,isConcurrencySafe:()=>false,
     async execute(args,exec) {

@@ -56,6 +56,37 @@ def _finite_number(text: str) -> float:
     return number
 
 
+def pick_project_path():
+    """独立进程承载 Windows 目录对话框，避免占用工作台锁或跨线程共享 Tk。"""
+    if sys.platform != "win32":
+        raise ValueError("请直接填写项目的本机绝对路径")
+    import subprocess
+
+    try:
+        chosen = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), "--pick-folder"],
+            stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=300,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+        return chosen.stdout.decode("utf-8").strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("目录选择器不可用或已超时，请直接填写项目路径") from exc
+
+
+def _folder_dialog():
+    import tkinter as tk
+    from tkinter import filedialog
+
+    window = tk.Tk()
+    window.withdraw()
+    try:
+        window.attributes("-topmost", True)
+        path = filedialog.askdirectory(parent=window, title="选择本项目的独立目录", mustexist=True)
+        if path:
+            print(Path(path))
+    finally:
+        window.destroy()
+
+
 class WorkbenchServer(ThreadingHTTPServer):
     # On Windows, SO_REUSEADDR could let two processes bind the same port.
     allow_reuse_address = False
@@ -63,6 +94,7 @@ class WorkbenchServer(ThreadingHTTPServer):
 
     def __init__(self, port: int):
         self.lock = threading.Lock()
+        self.picker = threading.Lock()
         super().__init__(("127.0.0.1", port), Handler)
 
 
@@ -146,6 +178,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "请求内容必须为有效的 UTF-8 JSON")
         if not isinstance(body, dict) or not isinstance(body.get("action"), str) or not body["action"].strip():
             return self._error(400, "请在请求中提供操作名称 action")
+        if body["action"] == "pickProjectPath":
+            if not self.server.picker.acquire(blocking=False):
+                return self._error(409, "请先关闭已打开的目录选择器")
+            try:
+                path = pick_project_path()
+                return self._send(200, json.dumps({"projectPath": path}).encode(), JSON)
+            except ValueError as exc:
+                return self._error(400, str(exc))
+            finally:
+                self.server.picker.release()
         self._state(body)
 
     def _dispatch(self):
@@ -219,4 +261,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--pick-folder"]:
+        _folder_dialog()
+    else:
+        main()

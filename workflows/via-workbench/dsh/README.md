@@ -20,11 +20,15 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop
 python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
 ```
 
-4. 看到 `installed`、`linked`、`current` 都为 `true` 后启动桌面版。在左栏打开 **过孔优化**。在聊天界面也可选 **打开右侧边栏 → 过孔优化**。进入「项目与源板」，选择「导入源板」或已有板次，然后「新建优化目标」。从任务页点「项目首页」可返回。已有局部工程或已签收模型可直接继续。详见[从源板开始](../README.md#从源板开始)。
+4. 看到 `installed`、`linked`、`current` 都为 `true` 后启动桌面版。在左栏打开 **过孔优化**。在聊天界面也可选 **打开右侧边栏 → 过孔优化**。进入「项目与源板」，选择「导入源板」或已有板次，然后「新建优化目标」。从任务页点「项目首页」可返回。已有局部工程或已审模型可直接继续。详见[从源板开始](../README.md#从源板开始)。
+
+## 项目文件放在哪里
+
+从 1.2.2 起，首次导入板图、登记局部工程或已审模型时，先填写项目名和本机绝对项目目录（`projectPath`）。选择空间充足的目录，例如 `D:\SI\BoardA`，同一项目自动复用。工作台直接在这里创建 `boards/` 和 `tasks/`，存放板图、AEDB、索引、作业及配置。建议把外部 AEDT 建模副本放在 `tasks/<id>/modeling/`，避免在 `.dsh` 中建模。
 
 ## 继续现有任务
 
-默认记录目录是 `~/.dsh/hfss-via-workbench/desktop`。已使用独立版时，先退出旧版服务。确认原记录目录含 `workbench.json` 和已有的 `tasks` 子目录，备份后用 `--data-dir` 指向该目录。以下示例适用于在同一份分发包中双击 `start.cmd` 创建的任务。
+桌面版全局记录目录（`service.dataDir`）默认为 `~/.dsh/hfss-via-workbench/desktop`，保留 `workbench.json`、少量路径映射和旧项目。升级不自动移动旧数据，原来占用的磁盘空间仍会保留。已使用独立版时，先退出旧版服务。确认原记录目录含 `workbench.json`，备份该目录、各项目目录及外部工程，再用 `--data-dir` 指向原记录目录。以下示例适用于在同一份分发包中双击 `start.cmd` 创建的任务。
 
 ```powershell
 $records = (Resolve-Path .\workflows\via-workbench\.via-workbench).Path
@@ -35,7 +39,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 ## 可选的工程目录授权
 
-默认由工程师手动选择优化 XML。若希望对签收工程自动检查同目录的 `config.xml`，可在安装或升级时指定一个可信的本机项目目录，并在工作台填写其中的工程绝对路径。请勿指定整个磁盘。已导入的任务 XML 优先。授权会在更新时沿用。需要撤回时单独执行第二条命令并重启 DSH。
+默认由工程师手动选择优化 XML。安装参数 `--project-root` 仅授权工作台在可信范围内检查已审工程同目录的 `config.xml`，项目存储位置仍由 `projectPath` 指定。启用时在工作台填写授权目录内的工程绝对路径。请勿指定整个磁盘。已导入的任务 XML 优先。授权会在更新时沿用。需要撤回时单独执行第二条命令并重启 DSH。
 
 ```powershell
 python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop --project-root "D:\Projects\BoardA"
@@ -56,7 +60,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 | `via_workbench_status` | 读取当前任务的 `id`、`revision`、`dag.currentStep`、配置、出发版、保留版、最近可比结果、在途作业和余下观察轮数。空记录库只返回任务列表和版本号。 |
 | `via_workbench_update` | 同一 Agent 先读取，核对授权和工程证据，再把含 `id`、`revision`、`action` 等字段的 JSON **字符串**传给 `event`。可登记 `note`、`step`、`prepare`、`submit`、`abort`、`record`。详见[事件字段](../README.md#工作台与-codex-共用记录)。 |
 
-复核局部裁剪时，由工程师在工作台核对副本，填写复核人和证据。助手不能用普通步骤代签。旧版本升级前先在原版登记已发出的外部作业，备份数据目录。
+裁剪重开回读和摘要校验通过后自动完成第 1 步，直接进入叠层。刚裁完可点「调整裁剪范围」，重新确认范围后再裁。第 7 步登记最终 `.aedt` 路径、版本和 Validate 通过证据后才交人工审模。工程师打开该版本检查，点击「审模通过」即可，无需填写姓名或签字。已审模型可直接登记进入配置预检，无需签收依据。确认配置和求解授权仍分别办理。旧版本升级前先在原版登记已发出的外部作业，备份数据目录。
 
 已验证的历史基线可直接登记。新作业先点「准备新基线」或「登记派发计划」，记录授权、版本和依据。恢复会话时先核对计划、实际队列和回执。确已发出才点「登记已提交」，填写外部编号和依据。基线不扣试调预算，试调在绑定回执时扣一轮。撤回计划需核实未发出。取数、重评和中断均不重复扣。工作台不代为提交或取消外部作业。
 

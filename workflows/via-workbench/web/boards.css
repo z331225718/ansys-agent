@@ -27,6 +27,13 @@ header .btn:hover{color:white}
 .source-line .ico,.source-origin button:first-child,.source-detail summary{color:var(--accent)}
 .source-line .ico:first-child{width:25px;height:25px}
 .source-foot{margin-top:18px;text-align:center}
+.project-field{display:flex;align-items:end;gap:8px}
+.project-field label{min-width:0;flex:1;grid-template-columns:minmax(0,1fr)}
+.project-field .btn{min-height:38px}
+.project-field .btn[hidden]{display:none}
+.project-path p{margin-top:4px;font-size:12px}
+.board-home .head{min-height:58px;height:auto;padding-block:10px}
+.board-home .head .tag{flex-shrink:0}
 .source-stats{display:grid;grid-template-columns:2fr repeat(3,1fr);gap:16px;margin:0 0 16px}
 .source-stats dt{color:var(--muted);font-size:12px}
 .source-stats dd{margin:4px 0 0;font-size:19px;font-weight:600}

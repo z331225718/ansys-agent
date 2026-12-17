@@ -17,6 +17,7 @@ import traceback
 import uuid
 
 from evidence import require, text
+from project_paths import resolve_project, storage_available, storage_root
 
 
 CHUNK = 3 * 1024 * 1024
@@ -38,6 +39,10 @@ def _local(root, *parts):
 
 def _board(root, key):
     return _local(root, "boards", _id(key))
+
+
+def _route(root, key):
+    return _local(root, "upload-routes", _id(key) + ".json")
 
 
 def _cut(root, key, job):
@@ -76,12 +81,17 @@ def _begin(root, db, body):
             "请选择单个本机 .brd 或 .mcm 文件，只需文件名")
     size = body.get("size")
     require(type(size) is int and 0 < size <= MAX_BOARD, "请选择非空且不超过 8 GiB 的源文件")
+    fields["projectPath"] = resolve_project(root, db, fields["project"], body.get("projectPath"))
     key = uuid.uuid4().hex[:16]
-    folder = _board(root, key)
+    folder = _board(Path(fields["projectPath"]), key)
     folder.mkdir(parents=True)
     _source(folder, filename).touch(exist_ok=False)
     _write(folder / "upload.json", dict(fields, filename=filename, size=size,
                                         origin=dict(boardId=db.get("boardId"), current=db.get("current"))))
+    # 分块请求只需上传编号。只在记录目录保存小型路由，服务重启仍可续传。
+    route = _route(root, key)
+    route.parent.mkdir(exist_ok=True)
+    _write(route, fields)
     return key
 
 
@@ -89,10 +99,19 @@ def _receive(root, db, body):
     key = _id(body.get("uploadId"))
     # On Windows two differently cased IDs would otherwise name the same upload.
     require(re.fullmatch(r"[0-9a-f]{16}", key), "上传编号无效")
-    folder = _board(root, key)
+    route = _route(root, key)
+    # 兼容旧版已开始但还未提交的上传。
+    fields = {}
+    if route.is_file():
+        fields = json.loads(route.read_bytes())
+        require(isinstance(fields, dict) and all(isinstance(fields.get(k), str) and fields[k]
+                for k in ("project", "projectPath", "name")), "上传目录记录不完整，请重新上传")
+    folder = _board(storage_root(root, fields), key)
     info = _local(folder, "upload.json")
     require(key not in db["boards"] and info.is_file(), "上传编号无效或已经接收")
     meta = json.loads(info.read_bytes())
+    require(isinstance(meta, dict) and meta.get("projectPath") == fields.get("projectPath")
+            and all(meta.get(k) == v for k, v in fields.items()), "上传项目目录或板次已变化，请重新上传")
     origin = meta.pop("origin", None)
     source = _source(folder, meta["filename"])
     stat = source.stat()
@@ -113,6 +132,9 @@ def _receive(root, db, body):
             stream.write(raw)
         return {"revision": db["revision"], "offset": end}
     require(stat.st_size == meta["size"], "文件尚未完整接收")
+    if fields:
+        # 上传过程中另一窗口可能已注册同名项目或占用同一目录。
+        resolve_project(root, db, fields["project"], fields["projectPath"])
     board = dict(meta, id=key, source=str(source), sha256="", aedb="", netCount=0, pinCount=0,
                  design="", layers=[], bounds=[])
     db["boards"][key] = board
@@ -143,7 +165,7 @@ def _request(board):
 
 
 def _import(root, board):
-    folder = _board(root, board["id"])
+    folder = _board(storage_root(root, board), board["id"])
     board.update(status="importing")
     _start(folder / uuid.uuid4().hex[:16], dict(_request(board), kind="import"), board)
 
@@ -157,11 +179,13 @@ def _start_cut(root, db, board, body):
     require(task["mode"] == "active" and task["phase"] == 0 and not task["steps"], "请返回局部裁剪阶段")
     old = task.get("cut")
     require(not old or old["status"] == "failed", "已发起裁剪，请勿重复操作")
+    project_root = storage_root(root, board)
+    require(storage_root(root, task) == project_root, "目标和源板的项目目录不一致")
     target = {k: task[k] for k in ("p", "n", "refdes", "pPin", "nPin", "interface", "bbox")}
     request = dict(_request(board), kind="cut", target=target, aedb=board["aedb"],
                    importId=board["jobId"], aedbSha256=board["aedbSha256"])
     cut = dict(status="running", verified=False, evidence="", aedb="", bbox=target["bbox"], boardId=board["id"])
-    _start(_cut(root, tid, uuid.uuid4().hex[:16]), request, cut)
+    _start(_cut(project_root, tid, uuid.uuid4().hex[:16]), request, cut)
     if old:
         task.setdefault("cutHistory", []).append(old)
     task["cut"] = cut
@@ -198,12 +222,23 @@ def _parse_index(data):
 
 def load_index(root: Path, board: dict) -> dict:
     try:
-        folder = _board(root, board["id"])
+        folder = _board(storage_root(root, board), board["id"])
         data = _local(folder, _id(board.get("jobId")), "index.json").read_bytes()
         require(hashlib.sha256(data).hexdigest() == board.get("indexSha256"), "源板索引已变化，请重新导入")
         return _parse_index(data)
     except OSError as exc:
         raise ValueError(f"读取源板索引失败，{exc}") from exc
+
+
+def cut_request(root: Path, task: dict) -> dict:
+    """从该任务的当前裁剪作业中回读发起时的目标，不接受客户端指定的文件名。"""
+    try:
+        job = _cut(storage_root(root, task), task["id"], task["cut"]["jobId"])
+        request = json.loads(_local(job, "request.json").read_bytes())
+        require(isinstance(request, dict) and request.get("kind") == "cut", "裁剪作业请求无效")
+        return request
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+        raise ValueError(f"无法回读裁剪作业请求，{exc}") from exc
 
 
 def _aedb(job, value):
@@ -285,9 +320,10 @@ def _worker(job):
         _write(job / "result.json", result)
 
 
-def _poll(root, record, task_id=None):
+def _poll(root, record, task=None):
     try:
-        job = (_cut(root, task_id, record["jobId"]) if task_id is not None
+        root = storage_root(root, task if task is not None else record)
+        job = (_cut(root, task["id"], record["jobId"]) if task is not None
                else _local(_board(root, record["id"]), _id(record["jobId"])))
         with _local(job, "lease").open("a+b") as lease:
             try:
@@ -329,7 +365,7 @@ def _preview_digest(path, fingerprint):
 def check_copy(root, task, *, reviewing=False):
     cut = task["cut"]
     try:
-        model = _aedb(_cut(root, task["id"], cut["jobId"]), cut["aedb"])
+        model = _aedb(_cut(storage_root(root, task), task["id"], cut["jobId"]), cut["aedb"])
         path = model / "edb.def"
         if reviewing:
             digest = _sha(path)
@@ -348,16 +384,24 @@ def check_copy(root, task, *, reviewing=False):
 def refresh(root: Path, db: dict) -> bool:
     changed = False
     for board in db.get("boards", {}).values():
-        if board.get("status") == "importing":
+        if board.get("status") == "importing" and storage_available(root, board):
             changed |= _poll(root, board)
     for task in db.get("tasks", {}).values():
         cut = task.get("cut")
-        if cut and cut["status"] == "running":
-            changed |= _poll(root, cut, task["id"])
-        if cut and cut["status"] == "ready" and task["phase"] == 0 and not task["steps"]:
+        if not cut or cut["status"] not in ("running", "ready"):
+            continue
+        if cut["status"] == "ready" and (task["phase"] != 0 or task["steps"]):
+            continue
+        if not storage_available(root, task):
+            continue
+        if cut["status"] == "running":
+            changed |= _poll(root, cut, task)
+        if cut["status"] == "ready" and task["phase"] == 0 and not task["steps"]:
             changed |= not check_copy(root, task)
     return changed
 
 
 if __name__ == "__main__":
-    _worker(Path(sys.argv[1]).resolve(strict=True))
+    job = Path(sys.argv[1])
+    require(job.resolve(strict=True) == job, "作业目录包含链接或已改变")
+    _worker(job)

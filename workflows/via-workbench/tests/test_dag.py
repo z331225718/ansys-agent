@@ -21,8 +21,9 @@ class DagTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.wb = workflow.Workbench(Path(tmp.name))
-        self.info = dict(name="测试", p="P", n="N", refdes="U1", interface="BGA",
+        self.wb = workflow.Workbench(Path(tmp.name) / "记录")
+        self.info = dict(project="项目", projectPath=str(Path(tmp.name) / "独立项目"),
+                         name="测试", p="P", n="N", refdes="U1", interface="BGA",
                          model="example.aedt", version="V0", evidence="已签收")
 
     def do(self, action, **fields):
@@ -211,7 +212,7 @@ class DagTests(unittest.TestCase):
         self.assertEqual(wb.state()["config"]["source"], "model")
         self.assertTrue(wb.state()["config"]["ready"])
         self.assertTrue(self.wb.state()["config"]["preview"])
-        self.assertFalse(workflow.Workbench(self.wb.root, project_root=folder.parent / "tasks").state()["task"]["projectConfigAllowed"])
+        self.assertFalse(workflow.Workbench(self.wb.root, project_root=Path(self.info["projectPath"]) / "tasks").state()["task"]["projectConfigAllowed"])
         self.upload()
         self.assertEqual(wb.state()["config"]["source"], "uploaded")
         self.assertEqual((folder / "config.xml").read_bytes(), data)

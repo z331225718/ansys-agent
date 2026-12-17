@@ -5,12 +5,12 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
 WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.md .gitignore evidence.py scoring.py start.cmd serve.py workflow.py sync.py configs.py bundle.py
-    boards.py board_jobs.py board_native.py web/boards.js web/boards.css
+    boards.py project_paths.py board_jobs.py board_native.py web/boards.js web/boards.css
     web/index.html web/app.js web/style.css web/geometry.js web/geometry.css
     dag.py web/dag.js web/dag.css
     dsh/README.md dsh/package.json dsh/cordis.patch.yml dsh/client.js dsh/index.js
     dsh/install.py dsh/test_install.py dsh/test_host.mjs
-    tests/test_boards.py tests/test_board_jobs.py tests/test_board_native.py
+    tests/test_boards.py tests/test_project_paths.py tests/test_board_jobs.py tests/test_board_native.py
     tests/test_handoff.py tests/test_scoring.py tests/test_server.py tests/test_workflow.py tests/test_configs.py tests/test_dag.py""".split()
 SKILLS = {
     "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
@@ -28,7 +28,7 @@ WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
 **独立模式** 在 Windows 上双击根目录的 start.cmd。已经有其他工作台使用 8770 端口时，在本目录的 PowerShell 中运行 `.\\start.cmd --port 8771`。
 
-从首页导入 BRD/MCM 或打开已有源板，在同一板次下按真实 P/N、器件和引脚建立多个独立目标。确认范围后，工作台在本机生成局部 AEDB。核对切边、扇出、回流后，由工程师登记本次裁剪复核再继续建模。已有局部或已签收模型可直接继续。工作台不启动求解。
+首次创建项目时指定独立的本机项目目录，后续板次复用此目录。从首页导入 BRD/MCM 或打开已有源板，在同一板次下按真实 P/N、器件和引脚建立多个独立目标。确认范围后，工作台在本机生成局部 AEDB。自动回读通过后直接进入叠层。最终生成 .aedt 并 Validate 后，打开模型检查切边、扇出、回流和端口，点「审模通过」即可。已有局部或已签收模型可直接继续。工作台不启动求解。
 
 - [导入和裁剪说明](workflows/via-workbench/BOARD-NATIVE.md)
 - [稳定性与建模验收计划](workflows/via-workbench/PLAN-1.3.md)
@@ -41,7 +41,7 @@ WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
 使用普通文本编辑器填写优化配置，按 UTF-8 另存为 `config.xml` 再导入。预检只需 Python 标准库，无需 Office。叠层 XML 请另行保留。
 
-独立模式的记录存放在 `workflows/via-workbench/.via-workbench`。DSH 默认将记录保存在对应 profile 的独立数据目录。对外分享请使用未使用过的原始分发包。
+独立模式的记录存放在 `workflows/via-workbench/.via-workbench`。DSH 默认将记录保存在对应 profile 的独立数据目录。新项目的源板、整板及局部副本、任务配置存入所选项目目录下的 boards/ 和 tasks/。旧数据不自动搬迁。对外分享请使用未使用过的原始分发包。
 """
 
 

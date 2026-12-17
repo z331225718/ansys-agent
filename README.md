@@ -1,10 +1,14 @@
 # HFSS 3D Layout 过孔优化工作台
 
-本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已签收模型可直接继续。
+本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已审模型可直接继续。
+
+**1.2.2**　首次导入源板或登记局部、已审工程时，填写项目名和[本机绝对项目目录](workflows/via-workbench/README.md#先指定项目目录)，例如 `D:\SI\BoardA`。同一项目沿用该目录，源板和任务文件分别存入其下的 `boards/` 和 `tasks/`。旧项目保留原位置和记录，不自动迁移。
+
+裁剪重开回读和摘要校验通过后直接进入叠层，刚裁完仍可调框重裁。第七步登记最终 `.aedt`、版本和 Validate 通过证据后才交人工审模。工程师打开模型核对，点击一次即可通过，无需姓名或签字。已审模型可直接登记，无需填写签收依据。
 
 [工程约定与验收](workflows/via-workbench/ENGINEERING.md) 记录了两项 Skill 和 DSH 共同遵循的调整规则、分段选版次序与交接场景。原生调用可查[建模接口](.agents/skills/hfss-via-opt-initial-modeling/references/建模接口.md)和[优化接口](.agents/skills/hfss-via-optimization/references/优化接口.md)。
 
-[1.2.1 工作台修复与 1.3 建模验收](workflows/via-workbench/PLAN-1.3.md)的[本机验证范围](workflows/via-workbench/ENGINEERING.md#本轮验收边界)包括真实 BRD 裁剪、独立建模、重开与 Validate。未运行求解。升级前请先登记旧版已提交的作业，再备份记录目录。
+此前[建模验收](workflows/via-workbench/PLAN-1.3.md)的[本机验证范围](workflows/via-workbench/ENGINEERING.md#本轮验收边界)包括真实 BRD 裁剪、独立建模、重开与 Validate。未运行求解。升级前请先登记旧版已提交的作业，再备份全局记录目录、项目目录和外部工程。
 
 ## 在 DeepSeek Harness 中使用
 
@@ -22,7 +26,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
 ## 独立启动工作台
 
 1. 完整检出本分支，保留 `.agents/skills`。日常记录和配置预检只需要 Python 3.10 或更新版本和浏览器。在 Windows 上双击根目录的 [start.cmd](start.cmd)。默认地址为 [本机工作台](http://127.0.0.1:8770/)，端口占用时可在 PowerShell 运行 `.\start.cmd --port 8771`。
-2. 选择「导入源板」、已有板次、「从局部工程开始」或「已有签收模型」。建模使用独立的叠层 XML。审模通过后，按[优化配置模板](.agents/skills/hfss-via-optimization/config.example.xml)填写优化约束，以 UTF-8 保存为 `config.xml` 并导入。
+2. 选择导入源板、已有板次、局部工程或已审模型入口。建模使用独立的叠层 XML。审模通过后，按[优化配置模板](.agents/skills/hfss-via-optimization/config.example.xml)填写优化约束，以 UTF-8 保存为 `config.xml` 并导入。
 3. 用 Codex 打开仓库根目录，选择工作台的「交给 Codex」复制任务指令。工作台提供预检、记录和逐轮对比。确认配置不会修改模型或提交求解。
 
 | 入口 | 用途 |
@@ -57,6 +61,6 @@ python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
 | 建模、创建端口、配对并校验 | [七步建模指南](.agents/skills/hfss-via-opt-initial-modeling/初始建模.md) |
 | 检查共享定义、写入孔径、逐孔复核 | [PyEDB 与 AEDT API](.agents/skills/hfss-via-opt-initial-modeling/references/主钻孔径-API.md) |
 | 核对网格、自适应和扫频 | [SerDes 设置示例](.agents/skills/hfss-via-opt-initial-modeling/SerDes仿真设置脚本说明.md) |
-| 记录证据、人工签收与返工 | [工作记录模板](.agents/skills/hfss-via-opt-initial-modeling/记录模板.md) · [协作流程](.agents/skills/hfss-via-opt-initial-modeling/WORKFLOW.md) |
+| 记录证据、人工审模与返工 | [工作记录模板](.agents/skills/hfss-via-opt-initial-modeling/记录模板.md) · [协作流程](.agents/skills/hfss-via-opt-initial-modeling/WORKFLOW.md) |
 
-**范围**　示例参数只用于确认，信号机械孔与地机械孔要分别核对主钻直径。工程师签收当前版本后，后续基线求解和优化仍需对应授权。本分支不包含求解结果或仿真工程。
+**范围**　示例参数只用于确认，信号机械孔与地机械孔要分别核对主钻直径。工程师确认当前模型后，后续基线求解和优化仍需对应授权。本分支不包含求解结果或仿真工程。
