@@ -2,7 +2,22 @@
 
 本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已审模型可直接继续。
 
-**1.2.5**　初始模型默认使用[内置 112G SerDes 设置](workflows/via-workbench/README.md#求解设置)，无需填写 Setup、Sweep 或提供脚本。支持[一次建模至 Validate](workflows/via-workbench/README.md#快速建模)，[核对两台机器的工作台版本](workflows/via-workbench/dsh/README.md#跨机器核对版本)。[按步骤填写建模参数](workflows/via-workbench/README.md#填写建模参数)，也可修改[建模示例](workflows/via-workbench/model-inputs.example.xml)后另存为 `model-inputs.xml` 导入。板厂叠层 XML 单独上传。保存参数后可交给 DSH 在副本上执行，实际完成进度以原生回读记录为准。
+**1.2.6**　导入或建模遇到本机目录只读时，可按项目配置 [Windows 原生作业目录](workflows/via-workbench/README.md#windows-原生作业目录)。
+
+[观看 U21 初始建模教程（MP4，4 分 08 秒）](docs/tutorials/U21-DSH-Tutorial.mp4) · [中文字幕（SRT）](docs/tutorials/U21-DSH-Tutorial.srt)
+
+教程使用 v1.2.5 界面，演示从 BRD 导入到重开工程并通过 Validate 的完整操作。片中使用的本机目录修复已纳入 1.2.6。视频含画面字幕和章节，无音轨。复现时请使用自己的板次、引脚、裁剪范围和工作台新生成的任务指令。
+
+| 时间 | 步骤 |
+| --- | --- |
+| 00:00 | 导入源板并检查索引 |
+| 00:40 | 选择差分对、器件端和裁剪范围 |
+| 01:39 | 导入建模配置与叠层 XML |
+| 02:16 | 将任务交给 DSH |
+| 02:52 | 复核启动异常并继续原任务 |
+| 03:17 | 核对原生回读，停在人工审模 |
+
+初始模型默认使用[内置 112G SerDes 设置](workflows/via-workbench/README.md#求解设置)，无需填写 Setup、Sweep 或提供脚本。支持[一次建模至 Validate](workflows/via-workbench/README.md#快速建模)，[核对两台机器的工作台版本](workflows/via-workbench/dsh/README.md#跨机器核对版本)。[按步骤填写建模参数](workflows/via-workbench/README.md#填写建模参数)，也可修改[建模示例](workflows/via-workbench/model-inputs.example.xml)后另存为 `model-inputs.xml` 导入。板厂叠层 XML 单独上传。保存参数后可交给 DSH 在副本上执行，实际完成进度以原生回读记录为准。
 
 首次导入源板或登记局部、已审工程时，填写项目名和[本机绝对项目目录](workflows/via-workbench/README.md#先指定项目目录)，例如 `D:\SI\BoardA`。同一项目沿用该目录，源板和任务文件分别存入其下的 `boards/` 和 `tasks/`。旧项目保留原位置和记录，不自动迁移。
 

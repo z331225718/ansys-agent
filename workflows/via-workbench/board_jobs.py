@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -251,10 +252,54 @@ def _aedb(job, value):
     return path
 
 
+def prepare_native_runtime(project: Path, *, desktop=False) -> Path | None:
+    """仅由独立的 Windows 原生子进程在导入 Ansys 前调用。"""
+    config = Path(__file__).with_name("native-runtime.local.json")
+    if sys.platform != "win32" or not config.is_file():
+        return None
+    settings = json.loads(config.read_bytes())
+    projects = settings.get("projects") if isinstance(settings, dict) else None
+    require(isinstance(projects, list) and all(isinstance(p, str) and Path(p).is_absolute()
+                                             for p in projects),
+            "native-runtime.local.json 的 projects 应为项目绝对路径列表")
+    if project not in map(Path, projects):
+        return None
+
+    value = settings.get("runtime")
+    require(isinstance(value, str) and not re.search(r"['\x00-\x1f]", value),
+            "请指定不含单引号或控制字符的 runtime 目录")
+    root = Path(value)
+    require(root.is_absolute() and root.parent != root and not value.startswith(("//", "\\\\"))
+            and root.resolve() == root and not root.is_relative_to(project)
+            and not project.is_relative_to(root), "runtime 须为独立于项目的本机绝对目录，不能使用盘根、共享路径或链接")
+    if desktop:
+        host = os.environ.get("COMPUTERNAME", "").lower()
+        require(re.fullmatch(r"[a-z0-9_.-]+", host), "无法确定本机 AEDT 配置文件名")
+
+    root.mkdir(parents=True, exist_ok=True)
+    runtime = Path(tempfile.mkdtemp(prefix="job-", dir=root))
+    roaming = runtime / "Roaming"
+    (roaming / "Ansys").mkdir(parents=True)
+    env = dict(APPDATA=str(roaming), TEMP=str(runtime), TMP=str(runtime), TMPDIR=str(runtime))
+    if desktop:
+        # AEDT 2026.1 在启动 gRPC 前读取自己的临时目录，单独设置 TEMP 不够。
+        profile = runtime / "private"
+        config_dir = profile / "Documents/Ansoft/ElectronicsDesktop2026.1/config"
+        config_dir.mkdir(parents=True)
+        (config_dir / (host + ".cfg")).write_text(
+            "$begin 'Config'\n\ttempdirectory='" + runtime.as_posix() + "'\n$end 'Config'\n",
+            encoding="utf-8")
+        env.update(USERPROFILE=str(profile), HOME=str(profile))
+    os.environ.update(env)
+    tempfile.tempdir = None
+    return runtime
+
+
 def _run(job, request, result):
     """仅在子进程中加载 PyEDB、读写整板和处理大索引。"""
     importing = request["kind"] == "import"
     root = job.parents[2 if importing else 3]
+    prepare_native_runtime(root)
     folder = _board(root, request["id"])
     source = _source(folder, request["filename"])
     digest = _sha(source)

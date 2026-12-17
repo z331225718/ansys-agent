@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -47,6 +48,64 @@ def cut_board(aedb, output, target):
     assert target["p"] == "P" and target["n"] == "N"
     return dict(aedb=database(output), evidence="回读 U1", verified=target["bbox"][0] == 0)
 '''
+
+
+class NativeRuntime(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        self.project = base / "项目"
+        self.project.mkdir()
+        self.runtime = base / "runtime"
+        self.config = base / "native-runtime.local.json"
+        for guard in (patch.object(jobs, "__file__", str(base / "board_jobs.py")),
+                      patch.object(sys, "platform", "win32"),
+                      patch.dict(os.environ, COMPUTERNAME="TEST-NODE", USERPROFILE="original"),
+                      patch.object(tempfile, "tempdir", tempfile.tempdir)):
+            guard.start()
+            self.addCleanup(guard.stop)
+
+    def configure(self, root):
+        settings = dict(projects=[str(self.project)], runtime=str(root))
+        self.config.write_text(json.dumps(settings), encoding="utf-8-sig")
+
+    def test_runtime_is_opt_in_for_exact_windows_projects(self):
+        before = dict(os.environ)
+        self.assertIsNone(jobs.prepare_native_runtime(self.project))
+        self.configure(self.runtime)
+        self.assertIsNone(jobs.prepare_native_runtime(self.project / "nested"))
+        with patch.object(sys, "platform", "linux"):
+            self.assertIsNone(jobs.prepare_native_runtime(self.project))
+        self.assertEqual(before, dict(os.environ))
+        self.assertFalse(self.runtime.exists())
+
+    def test_board_and_desktop_jobs_have_separate_private_directories(self):
+        self.configure(self.runtime)
+        board = jobs.prepare_native_runtime(self.project)
+        self.assertTrue((Path(os.environ["APPDATA"]) / "Ansys").is_dir())
+        self.assertEqual(Path(os.environ["APPDATA"]).parent, board)
+        self.assertEqual(os.environ["USERPROFILE"], "original")
+        desktop = jobs.prepare_native_runtime(self.project, desktop=True)
+        self.assertNotEqual(board, desktop)
+        for name in ("TEMP", "TMP", "TMPDIR"):
+            self.assertEqual(Path(os.environ[name]), desktop)
+        profile = Path(os.environ["USERPROFILE"])
+        self.assertEqual(profile, desktop / "private")
+        self.assertEqual(Path(os.environ["HOME"]), profile)
+        cfg = profile / "Documents/Ansoft/ElectronicsDesktop2026.1/config/test-node.cfg"
+        self.assertIn("tempdirectory='" + desktop.as_posix() + "'", cfg.read_text(encoding="utf-8"))
+
+    def test_invalid_roots_fail_before_environment_changes(self):
+        before = dict(os.environ)
+        for root in ("relative", self.project.anchor, self.project, self.project / "nested",
+                     self.project.parent, self.runtime / "bad'path"):
+            with self.subTest(root=root):
+                self.configure(root)
+                with self.assertRaises(ValueError):
+                    jobs.prepare_native_runtime(self.project, desktop=True)
+        self.assertEqual(before, dict(os.environ))
+        self.assertFalse(self.runtime.exists())
 
 
 class BoardJobs(unittest.TestCase):

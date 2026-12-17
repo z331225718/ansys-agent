@@ -118,10 +118,15 @@ def workspace(folder):
 
 
 def build(t, out, mark):
+    from board_jobs import prepare_native_runtime
+    runtime = prepare_native_runtime(out.parents[3], desktop=True)
     import fast_edb
     import fast_ports
     import fast_setup
     from ansys.aedt.core import Hfss3dLayout
+    if runtime:
+        from ansys.aedt.core import settings
+        settings.aedt_log_file = str(runtime / "desktop.log")
 
     source, xml = sources(t, out.parent.parent)
     project = out / "Initial.aedt"

@@ -53,7 +53,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 > 请调用 via_workbench_status，告诉我当前任务在哪个 DAG 节点、缺哪些资料。暂不改模型，不求解。
 
-插件注册 [初始建模](../../../.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) 与 [过孔优化](../../../.agents/skills/hfss-via-optimization/SKILL.md) 两项 Skill。1.2.5 新建模型默认应用[112G SerDes 预设](../README.md#求解设置)，无需填写求解参数或提供脚本。其他项可[按步骤填建模参数](../README.md#填写建模参数)，或修改[示例](../model-inputs.example.xml)后另存为 `model-inputs.xml`，点「导入建模配置」。点「导入叠层 XML」另选对应板厂文件。审模后再用独立的[优化配置](../../../.agents/skills/hfss-via-optimization/config.example.xml) `config.xml`。
+插件注册 [初始建模](../../../.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) 与 [过孔优化](../../../.agents/skills/hfss-via-optimization/SKILL.md) 两项 Skill。1.2.6 支持按项目配置 [Windows 原生作业目录](../README.md#windows-原生作业目录)。新建模型默认应用[112G SerDes 预设](../README.md#求解设置)，无需填写求解参数或提供脚本。其他项可[按步骤填建模参数](../README.md#填写建模参数)，或修改[示例](../model-inputs.example.xml)后另存为 `model-inputs.xml`，点「导入建模配置」。点「导入叠层 XML」另选对应板厂文件。审模后再用独立的[优化配置](../../../.agents/skills/hfss-via-optimization/config.example.xml) `config.xml`。
 
 例如，只想做到背钻时，可在「交给 DSH」里发送以下指令。
 
