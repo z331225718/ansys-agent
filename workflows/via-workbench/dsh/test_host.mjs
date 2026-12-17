@@ -76,7 +76,7 @@ test("DSH tools share the active DAG and require a matching read in the same age
   const s = await read();
   assert.equal(s.dag.currentStep,"model.cut");
   await assert.rejects(update(s,"step",{agent:{}}),/先在同一会话/);
-  for (const action of ["approve","pickProjectPath","boardReview","freeze","return","new","pause","resume","finish","select","upload","run","open",
+  for (const action of ["back","deleteTask","editTarget","modelInputs","stackupUpload","modelImport","approve","pickProjectPath","boardReview","freeze","return","new","pause","resume","finish","select","upload","run","open",
                         "boardBegin","boardChunk","boardFinish","boardRetry","boardTarget","boardCut","boardBox"]) {
     await assert.rejects(update(s,action),/仅可登记/);
   }
@@ -87,11 +87,27 @@ test("DSH tools share the active DAG and require a matching read in the same age
   assert.equal(after.dag.currentStep,"model.stackup");
   const ui = JSON.parse((await local.call("/api/state")).body);
   assert.equal(ui.dag.currentStep,after.dag.currentStep);
+  const attachment = await local.call("/api/action",Buffer.from(JSON.stringify({
+    action:"stackupUpload",id:after.id,revision:after.revision,filename:"layers.xml",
+    data:Buffer.from('<Stackup><Layers><Layer Name="L2"/></Layers></Stackup>').toString('base64')
+  })));
+  assert.equal(attachment.status,200);
+  const ready = await read();
+  assert.equal(ready.modelInputs.stackup.file,"layers.xml");
+  assert.ok(ready.modelPlan.readyKeys.includes("stackup"));
+  assert.ok(!("xml" in ready.modelPlan));
+  await assert.rejects(update(ready,"step"),/建模参数/);
+  const version = await read();
+  const moved = JSON.parse(await registry.get("via_workbench_update").execute({event:JSON.stringify({
+    id:version.id,revision:version.revision,action:"step",detail:"合成叠层结果",
+    modelInputHash:version.modelInputHash
+  })}, exec));
+  assert.equal(moved.dag.currentStep,"model.drill");
   const paused = await local.call("/api/action",Buffer.from(JSON.stringify({
-    action:"pause",id:after.id,revision:after.revision
+    action:"pause",id:moved.id,revision:moved.revision
   })));
   assert.equal(paused.status,200,paused.body.toString());
-  await assert.rejects(update(after,"note"),/暂停/);
+  await assert.rejects(update(moved,"note"),/暂停/);
   await assert.rejects(update(await read(),"step"),/暂停/);
 });
 
@@ -152,6 +168,8 @@ test("loopback panel filters routes and embeds only same-origin UI", async t => 
   assert.match(ui.body.toString(),/dag.js/);
   assert.equal((await send("/ui/dag.css")).status,200);
   assert.equal((await send("/ui/boards.css")).status,200);
+  assert.equal((await send("/ui/model-inputs.js")).status,200);
+  assert.equal((await send("/ui/model-inputs.css")).status,200);
   assert.equal((await send("/ui/boards.js")).status,200);
   assert.equal((await send("/ui/api/summary")).status,404);
   const headers = {host:"127.0.0.1:7890","x-via-workbench":"1","content-type":"application/json"};

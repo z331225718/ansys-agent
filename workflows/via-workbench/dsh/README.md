@@ -53,12 +53,18 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 > 请调用 via_workbench_status，告诉我当前任务在哪个 DAG 节点、缺哪些资料。暂不改模型，不求解。
 
-插件注册 [初始建模](../../../.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) 与 [过孔优化](../../../.agents/skills/hfss-via-optimization/SKILL.md) 两项 Skill。签收后使用独立的 [优化配置 XML](../../../.agents/skills/hfss-via-optimization/config.example.xml)。板厂叠层 XML 仍用于建模。
+插件注册 [初始建模](../../../.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) 与 [过孔优化](../../../.agents/skills/hfss-via-optimization/SKILL.md) 两项 Skill。1.2.3 可[按步骤填建模参数](../README.md#填写建模参数)，或修改[示例](../model-inputs.example.xml)后另存为 `model-inputs.xml`，点「导入建模配置」。点「导入叠层 XML」另选对应板厂文件。审模后再用独立的[优化配置](../../../.agents/skills/hfss-via-optimization/config.example.xml) `config.xml`。
+
+例如，已上传叠层且准备好孔径和背钻参数时，可在「交给 DSH」里发送以下指令。
+
+> 先核对任务和已保存的参数。在副本上核实叠层、信号与地孔主钻、背钻层和残桩，缺项先问我。按授权执行，逐步重开回读并登记实际结果，做到孔径与背钻这一步就停，不求解。
 
 | DSH 原生工具 | 使用方式 |
 |---|---|
 | `via_workbench_status` | 读取当前任务的 `id`、`revision`、`dag.currentStep`、配置、出发版、保留版、最近可比结果、在途作业和余下观察轮数。空记录库只返回任务列表和版本号。 |
 | `via_workbench_update` | 同一 Agent 先读取，核对授权和工程证据，再把含 `id`、`revision`、`action` 等字段的 JSON **字符串**传给 `event`。可登记 `note`、`step`、`prepare`、`submit`、`abort`、`record`。详见[事件字段](../README.md#工作台与-codex-共用记录)。 |
+
+助手以当前建模步骤为准，读取 `modelInputs` 与 `stackupFile`，按 `modelPlan.issues` 核对缺项。已填写参数时，登记建模 `step` 必须附状态返回的 `modelInputHash`。输入就绪只表示资料齐全。实际进度以原生回读记录为准。旧任务无建模输入时仍可登记已有回读。
 
 裁剪重开回读和摘要校验通过后自动完成第 1 步，直接进入叠层。刚裁完可点「调整裁剪范围」，重新确认范围后再裁。第 7 步登记最终 `.aedt` 路径、版本和 Validate 通过证据后才交人工审模。工程师打开该版本检查，点击「审模通过」即可，无需填写姓名或签字。已审模型可直接登记进入配置预检，无需签收依据。确认配置和求解授权仍分别办理。旧版本升级前先在原版登记已发出的外部作业，备份数据目录。
 
@@ -66,7 +72,11 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 试调时登记实铜净变化、层、尺寸、最小间距、上限、Validate 和回读证据。换会话先核对审模周期、保留版与出发版。通过「原判定与重评」核对历史依据。
 
-任务变更、暂停、接手或归档后工具会拒绝旧写入。签收、返工、配置确认等由工程师在工作台完成。工具只同步记录，不连接 AEDT，也不会发起仿真。DSH 会话所用模型可以收到工具返回的工程路径、网络名和记录，请按项目要求选择模型及会话。
+任务变更、暂停、接手或归档后工具会拒绝旧写入。审模、返工、配置确认、退回和删除任务均由工程师在工作台操作，助手不得代办。工具只同步记录，不连接 AEDT，也不会发起仿真。DSH 会话所用模型可以收到工具返回的工程路径、网络名和记录，请按项目要求选择模型及会话。
+
+**[上一步与删除任务](../README.md#返回上一步或删除任务)**　「上一步」「下一步」可切换建模表单。确认退回已完成步骤后从该步重做，保留原参数和历史，AEDT 工程不自动回滚。源板任务退回第 1 步后重新选框。审模、尚未建立基线的优化配置和未派发的试调子步骤也可返回，既有仿真记录和已用预算不变。
+
+任务内点「更多 → 删除任务」，已归档任务也可删除。在途作业须先收尾。默认只删记录，勾选「同时删除本任务目录」还会清理专属 `tasks/<id>/`。共用源板和目录外原件保留。**删除不可撤销**，请先备份。
 
 ## Web 版
 

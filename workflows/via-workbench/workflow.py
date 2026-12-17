@@ -16,8 +16,10 @@ import uuid
 import board_jobs
 import boards
 import configs
+import model_inputs
+import task_removal
 from project_paths import resolve_project, storage_available, storage_root
-from dag import board_progress, project
+from dag import board_progress, project, STEP_IDS
 from evidence import evidence, require, text
 from scoring import record, regrade, valid_observation
 
@@ -278,6 +280,14 @@ def confirm(t, c):
     log(t, "确认配置 " + t["frozen"][:8], "已记录当前配置文件，未启动求解")
 
 
+def _input_hash(task):
+    """同一份输入在其他板、不同裁剪或返工周期不能用来回填旧结果。"""
+    target = [task.get(k) for k in ("boardId", "p", "n", "refdes", "pPin", "nPin", "interface", "bbox")]
+    identity = [task["id"], task["cycleId"], target, (task.get("cut") or {}).get("jobId"),
+                task["modelInputsSha256"], task["modelInputs"], task.get("stackupFile")]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 class Workbench:
     def __init__(self, root: Path, context: Path | None = None, *, project_root: Path | None = None):
         self.project_root = project_root.resolve() if project_root else None
@@ -344,6 +354,9 @@ class Workbench:
         return db
 
     def write(self, db):
+        for task in db["tasks"].values():
+            if task.get("modelInputsSha256"):
+                task["modelInputHash"] = _input_hash(task)
         with tempfile.NamedTemporaryFile(dir=self.root,delete=False) as f:
             f.write(json.dumps(db,ensure_ascii=False,indent=2,allow_nan=False).encode("utf-8"))
         Path(f.name).replace(self.file)
@@ -361,6 +374,7 @@ class Workbench:
             directory, _ = self.locations(task)
             try:
                 (directory / "modeling").mkdir(parents=True, exist_ok=False)
+                task_removal.bind(task, directory)
             except OSError as exc:
                 raise ValueError(f"无法在项目目录创建任务，{exc}") from exc
         db["tasks"][task["id"]] = task
@@ -371,6 +385,7 @@ class Workbench:
         task = db["tasks"].get(db["current"])
         board = db["boards"].get(db["boardId"])
         c = {}
+        plan = None
         if task:
             try:
                 folder, model = self.locations(task)
@@ -382,10 +397,18 @@ class Workbench:
                 c = configs.inspect_config(folder, model)
                 task["directory"] = str(folder)
                 task["projectConfigAllowed"] = model is not None
+                if task["phase"] == 0:
+                    plan = model_inputs.plan(task, folder)
             task["stale"] = bool(task["frozen"] and (not c["ready"] or c["snapshot"] != task["frozen"]))
-        return dict(revision=db["revision"], task=task, config=c, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
+        dag = project(task, c, PHASES, MODELING, TRIAL) if task else board_progress(board)
+        if (plan and task.get("modelInputHash") and task["mode"] == "active"
+                and (task["steps"] or not task.get("boardId"))
+                and STEP_IDS[0][len(task["steps"])] in plan["readyKeys"]):
+            prefix = "返工中。" if task.get("returned") else ""
+            dag["detail"] = prefix + ("建模参数已齐全。" if plan["ready"] else "当前步骤的参数已齐全。") + "请交给助手执行并回读，或继续填写其他步骤。"
+        return dict(revision=db["revision"], task=task, config=c, modelPlan=plan, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
                     canPickProjectPath=sys.platform == "win32",
-                    dag=project(task, c, PHASES, MODELING, TRIAL) if task else board_progress(board),
+                    dag=dag,
                     board=board, boards=list(db["boards"].values()),
                     tasks=[{k:t.get(k) for k in ("id","name","phase","mode","version","boardId",
                                                  "p","n","refdes","interface","project","projectPath")}
@@ -415,6 +438,21 @@ class Workbench:
                 return result
         elif op == "boardBox":
             self.edit_region(db, body)
+        elif op == "editTarget":
+            board = self.selected_board(db, body)
+            task = db["tasks"].get(db["current"])
+            require(task and task["id"] == body.get("id"), "请重新选择当前目标")
+            boards.check_binding(task, board)
+            require(task["mode"] == "active" and task["phase"] == 0 and not task["steps"]
+                    and not task["rounds"] and not task["intent"] and not task["submission"]
+                    and (task.get("cut") or {}).get("status") in (None, "failed"),
+                    "只可修改待裁剪且尚无仿真结果的目标")
+            updated = create_target(board, board_jobs.load_index(self.root, board), body)
+            boards.reset_cut(task)
+            keys = ("name", "p", "n", "refdes", "pPin", "nPin", "interface", "route", "pins", "bbox",
+                    "anchorPins", "otherPins")
+            log(task, "修改优化目标", f"原目标 {task['refdes']} · {task['p']} / {task['n']}，请重新核对参数与裁剪范围")
+            task.update({key: updated[key] for key in keys})
         elif op in ("boardSearch", "boardPins", "boardTarget"):
             board = self.selected_board(db, body)
             require(board["status"] == "ready", "请等待源板导入和索引回读成功")
@@ -442,6 +480,17 @@ class Workbench:
             if task.get("boardId"):
                 require(task["boardId"] == db["boardId"] == body.get("boardId", db["boardId"]),
                         "任务和源板不一致，请重新选择任务")
+            if op == "deleteTask":
+                ticket = task_removal.remove(self.root, db, task, body)
+                try:
+                    db["revision"] += 1
+                    self.write(db)
+                except Exception:
+                    if ticket:
+                        task_removal.rollback(ticket)
+                    raise
+                warning = task_removal.finish(ticket) if ticket else None
+                return dict(self.state(), removalWarning=warning)
             self.change(task, body, op)
         db["revision"] += 1
         self.write(db)
@@ -481,6 +530,32 @@ class Workbench:
         pending = t["intent"] or t["submission"]
         if pending:
             require(op in ("step", "submit", "record", "abort"), "请先核对并收尾在途作业，不可覆盖或绕过派发记录")
+        if op == "back":
+            require((t.get("cut") or {}).get("status") != "running", "裁剪进行中，请等待回读")
+            if phase in (0, 1):
+                previous = len(t["steps"]) - 1 if phase == 0 else 6
+                target = b.get("step", previous)
+                require(type(target) is int and 0 <= target <= previous, "只能退回已完成的步骤")
+                op, b = "return", dict(step=target, detail="回到已完成的步骤修改参数并重新核对")
+            elif phase == 2:
+                require(t.get("signed") and not t["trial"], "请先核对审模版本和当前试调")
+                log(t, "返回审模", f"撤回 {t['signed']} 的审模确认，保留原工程和配置")
+                t.update(phase=1, signed="")
+                return
+            elif phase == 3:
+                log(t, "返回优化配置", "撤回配置确认 " + t["frozen"][:8] + "，保留已上传的文件")
+                t.update(phase=2, frozen="", frozenHash="", frozenValues={}, policy={})
+                return
+            else:
+                require(phase == 4 and 0 < len(t["trial"]) <= 3, "只能退回尚未派发的试调步骤")
+                t["trial"].pop()
+                t["adjustment"] = None
+                log(t, "返回试调", "重新核对" + TRIAL[len(t["trial"])] + "，原模型和已用预算保持不变")
+                return
+        if op in ("modelInputs", "modelImport", "stackupUpload"):
+            detail = model_inputs.apply(t, folder, b)
+            log(t, "保存建模参数", detail)
+            return
         if op == "direction":
             t["direction"] = text(b,"detail","调整方向")
             log(t,"调整方向",t["direction"])
@@ -488,6 +563,16 @@ class Workbench:
             i = len(t["steps"])
             detail = evidence(b,"detail","实际结果与证据")
             require(i != 0 or not t.get("boardId"), "请先完成局部裁剪并等待自动回读")
+            if t.get("modelInputHash"):
+                require(b.get("modelInputHash") == t["modelInputHash"] == _input_hash(t),
+                        "建模参数或任务版本有变化，请重新读取并按当前参数核对")
+                key = STEP_IDS[0][i]
+                issues = model_inputs.plan(t, folder)["issues"][key]
+                require(not issues, "请先补齐当前建模参数。" + "；".join(issues))
+                if i == 0:
+                    local = t["modelInputs"].get("cut", {})
+                    t["model"] = local.get("model") or t["model"]
+                    t["route"] = local.get("route") or t.get("route", "")
             if i==6:
                 require(b.get("validated") is True,"核实配对和 Validate 结果再提交审模")
                 require(evidence(b,"version","送审版本") != t.get("returned"), "返工后请给出新的送审版本号")
@@ -497,6 +582,8 @@ class Workbench:
                          verification="manual", local=False, sha256={})
             t["steps"].append(detail)
             log(t,MODELING[i],detail)
+            if t.get("modelInputHash"):
+                t["history"][-1]["modelInputHash"] = t["modelInputHash"]
             if i==6:
                 t["phase"]=1
         elif op == "approve" and phase==1:
@@ -504,23 +591,26 @@ class Workbench:
                     "送审工程或版本已变化，请刷新后重新核对")
             t.update(phase=2, signed=t["version"])
             log(t, "签收 "+t["version"], f"人工审模通过 · {t['model']}")
-        elif op == "return" and phase in (1,2,3,4):
+        elif op == "return" and phase in (0, 1, 2, 3, 4):
             require(not t["submission"] and len(t["trial"]) != 4, "请先收尾已提交试调或登记中断，再退回建模")
             i = b.get("step")
-            require(type(i) is int and 0<=i<7,"请选择返工步骤")
+            require(type(i) is int and 0<=i<7 and (phase != 0 or i < len(t["steps"])),"请选择已完成的返工步骤")
             reason = evidence(b, "detail", "返工原因")
             log(t,"退回 "+MODELING[i],reason)
             t["reviewHistory"].append(dict(
                 cycleId=t["cycleId"], version=t["version"], model=t["model"], signed=t.get("signed"),
                 sha256=t.get("sha256", {}), verification=t.get("verification"), direction=t["direction"],
                 frozen=t["frozen"], frozenHash=t["frozenHash"], steps=t["steps"], adjustment=t["adjustment"],
-                time=now(), reason=reason, step=i))
+                modelInputs=t.get("modelInputs", {}), stackupFile=t.get("stackupFile"),
+                modelInputHash=t.get("modelInputHash"), time=now(), reason=reason, step=i))
             if i == 0 and t.get("boardId"):
                 boards.reset_cut(t)
                 t["model"] = ""
             if t["trial"]:
                 log(t,"中断当前试调"," / ".join(t["trial"]))
-            t.update(phase=0, returned=t["version"], steps=(t["steps"] or ["沿用此前签收记录"]*7)[:i], frozen="",signed="",
+            if i == 1 and t.get("boardId") and (t.get("cut") or {}).get("autoVerified"):
+                t["model"] = t["cut"]["aedb"]
+            t.update(phase=0, returned=t["version"] if phase else t.get("returned", ""), steps=(t["steps"] or ["沿用此前签收记录"]*7)[:i], frozen="",signed="",
                      best=None, trial=[],observation=None, layers=[],checks=[],sha256={},local=False,
                      cycleId=t["cycleId"]+1, direction="", adjustment=None, frozenHash="",
                      roundStart=len(t["rounds"]), resumeVersion=None, frozenValues={}, policy={}, verification=None)

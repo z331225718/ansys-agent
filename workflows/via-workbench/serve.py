@@ -25,6 +25,8 @@ ASSETS = {
     "/style.css": ("style.css", "text/css"),
     "/geometry.js": ("geometry.js", "text/javascript"),
     "/geometry.css": ("geometry.css", "text/css"),
+    "/model-inputs.js": ("model-inputs.js", "text/javascript"),
+    "/model-inputs.css": ("model-inputs.css", "text/css"),
     "/boards.js": ("boards.js", "text/javascript"),
     "/boards.css": ("boards.css", "text/css"),
 }

@@ -345,7 +345,7 @@ const boards=(()=>{
         ${cutDetails(t.cut)}
         ${pair('任务目录',t.directory)}
         ${ready&&!active?'<p>恢复工作后自动核验裁剪副本。</p>':editable?'<p>从整板 AEDB 生成独立副本。原生回读通过后自动进入叠层检查。</p>':''}
-        ${editable?`<div class="actions pad">${btn('boards-cut',recut?'按原框重新裁剪':status?'重试裁剪':'确认裁剪范围','board','primary')}</div>`:''}
+        ${editable?`<div class="actions pad">${t.rounds.length?'':btn('boards-edit-target','上一步','arrow')}${btn('boards-cut',recut?'按原框重新裁剪':status?'重试裁剪':'确认裁剪范围','board','primary')}</div>`:''}
         <details class="source-detail"><summary>源板与裁剪记录</summary>${source(db.board)}
           ${(t.cutHistory||[]).map(item=>pair('历史裁剪框',formatBox(item.bbox))+cutDetails(item)+(item.error?pair('异常',item.error):'')).join('')}</details>
       </div></section></div>`
@@ -358,19 +358,19 @@ const boards=(()=>{
     const opposite={P:'N',N:'P',p:'n',n:'p','+':'-'}[net[i]];
     return net.slice(0,i)+opposite+net.slice(i+1)
   }
-  function targetDialog(){
+  function targetDialog(edit=false){
     const boardId=db.board.id,revision=db.revision;
-    box('新建优化目标',`<div class="source-wizard">
+    box(edit?'修改优化目标':'新建优化目标',`${edit?'<p>在原任务中重新选择差分对、器件端和范围。请核对保留的建模参数是否仍适用。</p>':''}<div class="source-wizard">
       <div class="source-stack">
         <p>${esc(headline())}</p>
         <label>搜索网络<input id="board-query" type="search" autocomplete="off" placeholder="输入部分网名"></label>
         <div id="nets" class="source-nets"></div>
         <div id="chosen"></div><div id="suggestion"></div><div id="ends" class="source-stack"></div>
       </div>
-      <div id="preview-box" class="source-plot"></div></div>`,'创建目标','boards-target');
+      <div id="preview-box" class="source-plot"></div></div>`,edit?'保存目标':'创建目标',edit?'boards-edit-target':'boards-target');
     const form=$('#form'),query=$('#board-query'),results=$('#nets'),ends=$('#ends'),plot=$('#preview-box');
     const submit=form.querySelector('[type=submit]'),hint=$('#suggestion');
-    let searchId=0,pairId=0,delay,p='',n='';
+    let searchId=0,pairId=0,delay,p=edit?t.p:'',n=edit?t.n:'';
     const reset=()=>{
       submit.disabled=true;
       plot.innerHTML='<div class="source-empty">'+icon('board')+'<strong>局部预览</strong><p>选择一对真实网络、共同器件端和引脚，生成初始裁剪框。</p></div>'
@@ -446,6 +446,10 @@ const boards=(()=>{
         };
         $('#pins').innerHTML=pinSelect('P 引脚','pPin',pPins)+pinSelect('N 引脚','nPin',nPins)+
           field('目标名称','name','',true,'text',p+' · '+ref)+field('出线层（选填）','route','',false);
+        const same=edit&&p===t.p&&n===t.n&&ref===t.refdes;
+        if(same){
+          for(const key of ['pPin','nPin','route','name'])form.elements.namedItem(key).value=t[key]||''
+        }
         const draw=()=>{
           const selected=(pins,key)=>pins.find(pin=>pin.refdes===ref&&pin.pin===form.elements.namedItem(key).value);
           const a=selected(pPins,'pPin'),b=selected(nPins,'nPin');
@@ -455,11 +459,16 @@ const boards=(()=>{
           }
           const remaining=(pins,anchor,net)=>pins.filter(pin=>pin!==anchor).map(pin=>({...pin,net}));
           const data={pins:[a,b],other:[...remaining(pPins,a,p),...remaining(nPins,b,n)],bounds,p,n,paths,vias,previewTruncated};
-          const initial=candidate(data,1);
+          const initial=same&&a.pin===t.pPin&&b.pin===t.nPin?t.bbox:candidate(data,1);
           plot.innerHTML=mapPanel(data,initial,true);bindMap(plot,data,initial,true)
         };
         for(const el of $('#pins').querySelectorAll('select'))el.onchange=draw;
         draw()
+      };
+      if(edit){
+        form.elements.namedItem('interface').value=t.interface;
+        refdes.value=t.refdes;
+        if(refdes.value)refdes.onchange()
       }
     }
     choose();search(++searchId);query.focus()
@@ -471,6 +480,7 @@ const boards=(()=>{
     if(op==='boards-import')return importDialog();
     if(op==='boards-retry')return request('boardRetry',{boardId:db.board.id});
     if(op==='boards-target')return targetDialog();
+    if(op==='boards-edit-target')return targetDialog(true);
     if(op==='boards-box'){
       const notice=t.cut?.status==='ready'?'<p class="banner">保存新范围后将返回裁剪步骤。当前副本保留在裁剪记录中，请按新范围重新执行裁剪。</p>':'';
       box('调整裁剪范围',notice+`<div class="source-plot">${mapPanel(taskData(),t.bbox,true)}</div>`,'保存范围',op);
@@ -489,9 +499,9 @@ const boards=(()=>{
     if(op==='boards-cut')return request('boardCut',{boardId});
     const bbox=[0,1,2,3].map(i=>form.elements.namedItem('edge'+i).valueAsNumber);
     if(op==='boards-box')return request('boardBox',{boardId,bbox});
-    if(op==='boards-target'){
+    if(op==='boards-target'||op==='boards-edit-target'){
       const {name,p,n,refdes,interface:side,pPin,nPin,route}=fields;
-      return request('boardTarget',{boardId,name,p,n,refdes,interface:side,pPin,nPin,route,bbox})
+      return request(op==='boards-edit-target'?'editTarget':'boardTarget',{boardId,name,p,n,refdes,interface:side,pPin,nPin,route,bbox})
     }
   }
   function bind(){

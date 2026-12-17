@@ -2,7 +2,9 @@
 
 本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已审模型可直接继续。
 
-**1.2.2**　首次导入源板或登记局部、已审工程时，填写项目名和[本机绝对项目目录](workflows/via-workbench/README.md#先指定项目目录)，例如 `D:\SI\BoardA`。同一项目沿用该目录，源板和任务文件分别存入其下的 `boards/` 和 `tasks/`。旧项目保留原位置和记录，不自动迁移。
+**1.2.3**　[按步骤填写建模参数](workflows/via-workbench/README.md#填写建模参数)，也可修改[建模示例](workflows/via-workbench/model-inputs.example.xml)后另存为 `model-inputs.xml` 导入。板厂叠层 XML 单独上传。保存参数后可交给 DSH 在副本上执行，实际完成进度以原生回读记录为准。
+
+首次导入源板或登记局部、已审工程时，填写项目名和[本机绝对项目目录](workflows/via-workbench/README.md#先指定项目目录)，例如 `D:\SI\BoardA`。同一项目沿用该目录，源板和任务文件分别存入其下的 `boards/` 和 `tasks/`。旧项目保留原位置和记录，不自动迁移。
 
 裁剪重开回读和摘要校验通过后直接进入叠层，刚裁完仍可调框重裁。第七步登记最终 `.aedt`、版本和 Validate 通过证据后才交人工审模。工程师打开模型核对，点击一次即可通过，无需姓名或签字。已审模型可直接登记，无需填写签收依据。
 

@@ -1,0 +1,74 @@
+/* Initial modeling editor. Layout is based on its host pane, including DSH. */
+#mi-root{container-type:inline-size;overflow-wrap:anywhere}
+.mi-library{--mi-bg:#f5f9fa}
+.mi-bar,.mi-execution{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;padding:15px 20px}
+.mi-library .actions{flex-wrap:wrap;gap:6px}
+.mi-bar{border-bottom:1px solid var(--line)}
+.mi-bar p,.mi-actions span{font-size:12px;color:var(--muted)}
+.mi-bar [data-action="mi-gap"]{display:inline-flex;align-items:center;gap:4px;font-weight:600;color:var(--accent);padding:0}
+.mi-bar [data-action="mi-gap"] .ico{width:13px;height:13px}
+.mi-work{display:grid;grid-template-columns:246px minmax(0,1fr)}
+.mi-nav{background:var(--mi-bg);border-right:1px solid var(--line);padding:12px}
+.mi-nav button{display:flex;align-items:center;width:100%;gap:8px;text-align:left;padding:12px 9px;border-radius:7px;font-size:13px}
+.mi-nav button:hover{background:#e9f3f3}
+.mi-nav [aria-current]{background:var(--pale);font-weight:600;color:#006b60}
+.mi-nav i{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;font:12px Consolas,monospace;background:#e3ebef;color:#52677d}
+.mi-nav i.mi-done,.mi-nav [aria-current] i{background:var(--accent);color:white}
+.mi-nav small{margin-left:auto;color:#597081;font-weight:400}
+.mi-nav select{display:none}
+.mi-editor{min-width:0}
+.mi-editor .head{min-height:48px;height:auto;padding-block:10px}
+.mi-editor .inner,.mi-preview{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:12px}
+.mi-editor .inner>.btn{justify-self:start}
+#mi-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;border:none;min-width:0;margin:0;padding:0}
+.mi-control,.mi-control label{min-width:0;grid-template-columns:minmax(0,1fr)}
+.mi-control:only-child,.mi-control:first-child:has(input[name=model]),.mi-control:has(input[name=adaptiveGHz]){grid-column:1/-1}
+.mi-control input:disabled,.mi-control select:disabled{background:var(--mi-bg);cursor:default}
+.mi-issues{font-size:12px;background:#fffbf2;color:#845604;border-left:3px solid #d69b2e;padding:8px 12px;line-height:1.7}
+.mi-issues ul{margin:2px 0 0;padding-left:18px}
+.mi-upload{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:12px;background:var(--mi-bg);border:1px dashed #afc7ca;border-radius:8px}
+.mi-upload details{flex-basis:100%;min-width:0}
+.mi-library summary,.mi-records summary,.mi-preview summary{cursor:pointer;color:var(--accent);font-size:13px;font-weight:600}
+.mi-actions{border-top:1px solid var(--line);padding-top:12px}
+.mi-actions [data-action="mi-prev"] .ico{transform:rotate(180deg)}
+.mi-actions [data-action="mi-next"]{margin-left:auto}
+.mi-actions span{flex-basis:100%;line-height:1.5}
+#mi-fields:not([data-dirty])~.mi-actions [data-action="mi-discard"]{display:none}
+#mi-fields[data-dirty]~.mi-actions span{color:#845604}
+.mi-reopen,#mi-switch{background:var(--mi-bg);border-radius:9px;padding:12px}
+.mi-reopen{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.mi-reopen p{flex:1 1 220px}
+#mi-switch p{color:#355261;margin-bottom:8px}
+.mi-execution{background:#f2f9f7;border-top:1px solid #d3e9e3}
+.mi-execution>div:first-child{flex:1 1 300px}
+.mi-execution p{margin-top:3px;color:#42655f}
+.mi-records{margin-top:14px}
+.mi-records summary{padding:14px 20px}
+.mi-records summary span{margin-left:8px;color:var(--muted);font-weight:400}
+.mi-records[open] summary{border-bottom:1px solid var(--line)}
+.mi-preview summary{padding-block:5px}
+@container (max-width:740px){
+  .mi-work{grid-template-columns:minmax(0,1fr)}
+  .mi-nav{border-right:0;padding:10px 14px}
+  .mi-nav>div{display:none}
+  .mi-nav select{display:block;width:100%;border:1px solid #cfdbe3;border-radius:6px;padding:8px;background:white;font-size:13px;font-weight:600}
+  .mi-bar,.mi-execution,.mi-editor .inner,.mi-records summary{padding:13px 14px}
+  .mi-editor .head{padding-inline:14px}
+  .mi-library .btn{padding-inline:8px;font-size:12px}
+  .mi-library .actions{gap:5px}
+}
+@container (max-width:415px){
+  #mi-fields{gap:10px 8px}
+  .mi-control label{font-size:12px}
+  .mi-control input,.mi-control select{padding-inline:6px}
+  .mi-bar .btn.plain .ico{display:none}
+  .mi-actions .btn:not([data-action="mi-prev"]) .ico{display:none}
+  .mi-actions [data-action="mi-discard"]{order:1}
+  .mi-actions span{flex-basis:auto;order:2}
+  .mi-records summary span{display:block;margin:6px 0 0}
+}
+@container (max-width:335px){
+  #mi-fields{grid-template-columns:minmax(0,1fr)}
+  .mi-actions .btn{padding-inline:6px}
+  .mi-actions .btn .ico{display:none}
+}

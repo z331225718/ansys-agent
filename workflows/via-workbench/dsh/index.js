@@ -9,7 +9,7 @@ export const name = "via-workbench";
 export const inject = [];
 const API = "/api/hfss-via";
 const assets = new Set(["/", "/index.html", "/style.css", "/app.js", "/dag.css", "/dag.js",
-  "/geometry.js", "/geometry.css", "/boards.js", "/boards.css", "/api/template", "/api/state"]);
+  "/model-inputs.js", "/model-inputs.css", "/geometry.js", "/geometry.css", "/boards.js", "/boards.css", "/api/template", "/api/state"]);
 const actions = new Set(["note", "step", "prepare", "submit", "record", "abort"]);
 const limit = 6 * 1024 * 1024;
 
@@ -154,14 +154,14 @@ export function registerTools(ctx,local) {
     return JSON.stringify(s);
   }
   ctx.tools.register({
-    name:"via_workbench_status",description:"仅在用户要求跟进 HFSS 过孔工作台时读取当前源板、目标、裁剪状态、DAG、可比轮次、出发版、派发记录 intent、在途提交 submission 和配置。config 为当前 XML 预检，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
+    name:"via_workbench_status",description:"仅在用户要求跟进 HFSS 过孔工作台时读取当前源板、目标、裁剪状态、DAG、可比轮次、出发版、派发记录 intent、在途提交 submission 和配置。建模用 modelInputs、stackupFile 和 modelPlan，config 仅供后续优化，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
     parameters:{type:"object",properties:{},additionalProperties:false},output,
     isConcurrencySafe:()=>true,
     async execute(_args,exec){return acknowledge(exec,await local.summary(exec.signal))}
   });
   ctx.tools.register({
     name:"via_workbench_update",
-    description:"在用户授权的过孔任务登记真实证据，不操作 AEDT。先用 via_workbench_status 核对。event 为 JSON 字符串，包含 id、revision、action。仅支持 note、step、prepare、submit、abort、record。裁剪自动回读，模型副本保存在本任务 directory 下的 modeling 目录。第七步须提交 .aedt 文件位置及版本、Validate 证据。最后审模和配置确认由工程师完成。试调回读 step 除 detail 外要求 kind（antiPad 或 nfp）、layer、beforeMil、afterMil、limitMil、gapMil、netChanged、validated、readback。同半径跑道加桥用 bridge=true。授权后派发前先 prepare(version,detail)，核实外部状态，禁止重派。实际提交后用 submit(intentId,version,jobId,detail) 绑定回执。基线不扣预算。无派发回执时只有核实未发出才能 abort(notSubmitted=true,detail)。已有基线可直接 record。",
+    description:"在用户授权的过孔任务登记真实证据，不操作 AEDT。先用 via_workbench_status 核对。event 为 JSON 字符串，包含 id、revision、action。仅支持 note、step、prepare、submit、abort、record。建模 step 必须核对 modelPlan 当前步骤，带回当前 modelInputHash（如有）和真实回读 detail，提交设置后禁止自动求解。裁剪自动回读，模型副本保存在本任务 directory 下的 modeling 目录。第七步须提交 .aedt 文件位置及版本、Validate 证据。最后审模和配置确认由工程师完成。试调回读 step 除 detail 外要求 kind（antiPad 或 nfp）、layer、beforeMil、afterMil、limitMil、gapMil、netChanged、validated、readback。同半径跑道加桥用 bridge=true。授权后派发前先 prepare(version,detail)，核实外部状态，禁止重派。实际提交后用 submit(intentId,version,jobId,detail) 绑定回执。基线不扣预算。无派发回执时只有核实未发出才能 abort(notSubmitted=true,detail)。已有基线可直接 record。",
     parameters:{type:"object",properties:{event:{type:"string",description:"工作台事件 JSON 字符串，不能含命令。"}},required:["event"],additionalProperties:false},
     output,isConcurrencySafe:()=>false,
     async execute(args,exec) {

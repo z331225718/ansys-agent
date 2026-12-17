@@ -47,3 +47,5 @@ body.dsh .title{margin-bottom:14px}
  .vertex span{max-width:3.2em}.title .actions .btn{padding:0 5px}.title .actions .ico{display:none}
  .sheet{flex-wrap:wrap}.sheet small{overflow-wrap:anywhere}.issue code{white-space:normal;overflow-wrap:anywhere}
 }
+.dag-info li button{display:flex;align-items:center;gap:4px;color:inherit;font:inherit;text-align:left}
+.dag-info li button:hover{color:var(--accent);text-decoration:underline}

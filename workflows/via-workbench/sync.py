@@ -94,6 +94,10 @@ def summary(state):
         "model", "version", "design", "signed", "verification", "returned", "steps", "checks", "trial",
         "direction", "cycleId", "intent", "adjustment", "frozenHash", "directory", "stale", "used", "observation", "submission", "frozen", "frozenValues"
     )})
+    if state.get("modelPlan"):
+        info.update({k: t.get(k) for k in ("modelInputs", "modelInputsSha256", "stackupFile", "modelInputHash")})
+        info["modelPlan"] = {k: state["modelPlan"][k] for k in
+                             ("ready", "readyKeys", "nextKey", "issues", "xmlPath")}
     info.update(_comparison(t))
     def same_cycle(entry):
         return entry.get("cycleId", 1) == t.get("cycleId", 1)
@@ -105,6 +109,9 @@ def summary(state):
                                   and x.get("roundStart", 0) == t.get("roundStart", 0)), None),
                 projectConfigAllowed=bool(t.get("projectConfigAllowed")), config=state["config"],
                 configHint=_config_hint(t, state["config"]))
+    if phase == 0 and t.get("modelInputHash"):
+        info["configHint"] = ("按 modelInputs 和 stackupFile 操作，仅处理 modelPlan 中已就绪的当前步骤。"
+                              "建模 step 需附当前 modelInputHash 与真实回读。Validate 后等待审模，禁止求解。")
     if t.get("signed"):
         info["signoff"] = next((entry for entry in reversed(active_history)
                                if entry["title"].startswith(("签收 ", "导入已审模型"))), None)

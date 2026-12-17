@@ -158,9 +158,17 @@ def project(task, config, phases, modeling, trial):
     if focus == 0:
         step = len(task["steps"])
         status = "ready"
-        detail = "请按检查项登记本步结果和证据。"
+        detail = (
+            "指定已裁剪的局部工程，或从项目首页导入源板。",
+            "导入该板次的叠层 XML，核对层序、材料与出线层。",
+            "填写信号和地孔的主钻刀径，选择背钻方向并填写刀径、目标层与残桩。",
+            "选择局部电源铜皮的处理方式，核对参考网络和连通性。",
+            "选择器件类型，补齐焊球、凸点或连接器参数和参考地。",
+            "核对差分阻抗、参考层与切边，指定走线端口处理方式。",
+            "指定 Setup 和 Sweep，完成端口配对和 Validate 后送审。"
+        )[step]
         if step == 1 and (task.get("cut") or {}).get("autoVerified"):
-            detail = "局部副本已自动回读。请在任务的 modeling 目录建立工作副本，核对叠层 XML。"
+            detail = "局部副本已自动回读。请导入叠层 XML，在任务的 modeling 目录建立工作副本。"
         if task.get("returned"):
             detail = f"{task['returned']} 已退回返工。请复核受影响的步骤，使用新版号送审。"
     elif focus == 1:

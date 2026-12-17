@@ -16,6 +16,7 @@ const icons={
   board:"M3 3h18v18H3zM6 8h6v7h6M9 18H6v-3m12-6V6h-3",
   settings:"M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z",
   edit:"M5 15L16 4l4 4L9 19l-6 2zM14 6l4 4",list:"M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1",
+  trash:"M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5",
   user:"M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a8 6 0 0 1 16 0v2"
 };
 const icon=k=>k?`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[k]}"/></svg>`:'';
@@ -36,6 +37,7 @@ function notify(msg){
   toastTimer=setTimeout(()=>el.classList.remove('show'),4000)
 }
 async function apiAction(action,fields={},revision=db.revision){
+  if(action==='step'&&t?.phase===0&&t.modelInputHash)fields={modelInputHash:t.modelInputHash,...fields};
   const response=await fetch('api/action',{method:'POST',headers:{'Content-Type':'application/json','x-via-workbench':'1'},
     body:JSON.stringify({id:t?.id,revision,action,...fields})});
   const result=await response.json();
@@ -59,7 +61,8 @@ async function request(action=null,fields={},success=''){
     if(modal.open)modal.close();
     render();
     if(action && moved)window.scrollTo(0,0);
-    if(success)notify(success)
+    if(state.removalWarning)box('已删记录，文件未全部清理','<p>'+esc(state.removalWarning)+'</p>');
+    else if(success)notify(success)
   }catch(err){
     if(!db)$('#root').innerHTML='<main><h2>无法连接本机工作台</h2><p>请检查启动窗口后刷新。</p>'+btn('reload','刷新','sync')+'</main>';
     notify(err.message)
@@ -79,6 +82,7 @@ function frame(){
     <div class="inner"><div class="banner" role="alert">${esc(t.storageError)}</div>
       ${pair('项目',t.project)+pair('项目目录',t.projectPath)}
       <p>请检查项目路径、磁盘连接和访问权限，恢复后刷新。也可以切换任务或返回项目首页。</p>
+      ${btn('deleteTask','删除任务','trash','danger')}
     </div></section></main></div>`;
   const current=currentNode().phase;
   return top+sidebar+`
@@ -90,8 +94,8 @@ function frame(){
     <div class="actions">${btn('reload','刷新','sync','plain')}${btn('note','备注','edit','plain')}</div></div>
     <div class="row title"><div><h1>${['初始模型建立','工程师审模','优化配置预检','第 0 轮基线','逐轮优化','交付归档'][current]}</h1>
     ${t.signed?tag(t.signed+' 已签收 · '+verification(),'green'):''}${tag(stageStatus(),t.mode==='active'?'':'amber')}</div>
-    <div class="actions">${current===5?'':t.mode!=='active'?btn('resume','恢复工作','play','primary'):btn('pause','暂停','pause')+btn('manual','接手','user')}${btn('handoff','交给 '+agentName,'list','compactHandoff')}${btn('menu','更多','more')}</div></div>
-    ${window.viaDag(db.dag,esc,icon)}
+    <div class="actions">${canBack()?btn('back','上一步','arrow'):''}${current===5?'':t.mode!=='active'?btn('resume','恢复工作','play','primary'):btn('pause','暂停','pause')+btn('manual','接手','user')}${btn('handoff','交给 '+agentName,'list','compactHandoff')}${btn('menu','更多','more')}</div></div>
+    ${window.viaDag(db.dag,esc,icon,!t.boardId||t.steps.length>0)}
     ${versionSummary()}
     ${t.mode!=='active'&&current!==5?`<div class="banner">${esc(stageStatus())}，恢复前只读。工作台不控制外部求解器。</div>`:''}
     ${t.direction?`<div class="banner">当前方向 · ${esc(t.direction)}</div>`:''}
@@ -111,10 +115,14 @@ function stageStatus(){
 function render(){
   $('#root').innerHTML=frame();
   boards.bind();
+  if($('#mi-root'))modelInputs.bind();
   if(inDSH)window.parent.postMessage({type:'hfss-via-location',headline:t?.storageError?'项目目录不可用':db.dag?.headline||boards.headline(),
     detail:t?.storageError||db.dag?.detail||boards.next()},location.origin);
   if($('#diagram'))window.renderViaGeometry($('#diagram'),t.layers);
-  if($('#tasks'))$('#tasks').onchange=e=>request('select',{id:e.target.value});
+  if($('#tasks'))$('#tasks').onchange=e=>{
+    if(hasModelEdits()){e.target.value=t.id;return notify('请先保存本项或放弃修改，再切换任务。')}
+    request('select',{id:e.target.value})
+  };
 }
 function oldReviews(){
   return (t.reviewHistory||[]).slice().reverse().map(r=>
@@ -273,21 +281,19 @@ function nextAction(){
   if(t.submission)return btn('step','登记取数','plus','primary');
   if(db.dag.status==='blocked')return '';
   if(t.trial.length===3)return btn('prepare','登记派发计划','list','primary');
-  return btn('step','登记本步结果','plus','primary')
+  return btn('step',['说明调整方向','填写预览方案','核对几何回读'][t.trial.length],'plus','primary')
 }
 function renderPage(){
   const stage=db.dag.current,active=t.mode==='active';
   if(stage==='config')return (t.stale?'<div class="banner">当前配置与快照不同。复核配置后再继续，历史结果保留原判定。</div>':'')+`<div class="columns config-layout">${side()}${configPanel()}</div>`+(t.trial.length&&active?btn('abort','记录本轮中断'):'');
   if(t.boardId&&stage==='model'&&!t.steps.length)return boards.cutPage();
-  if(stage==='model'||stage==='review'){
-    const review=stage==='review';
-    const recut=t.boardId&&t.steps.length===1&&t.cut?.autoVerified&&t.cut.status==='ready'&&t.model===t.cut.aedb;
-    const actions=review?btn('approve','审模通过','check','primary')+btn('return','退回返工'):
-      btn('step','登记本步结果','arrow','primary')+(recut?btn('boards-box','调整裁剪范围','edit'):'');
+  if(stage==='model')return modelInputs.render(active);
+  if(stage==='review'){
+    const actions=btn('approve','审模通过','check','primary')+btn('return','退回返工');
     return `<div class="columns"><section class="panel">${head('建模检查',tag(t.steps.length+' / 7'))}
       <div class="inner">${db.modeling.map((s,i)=>`<div class="step ${t.steps[i]?'complete':''}"><b>${t.steps[i]?icon('check'):i+1}</b><div>${esc(s)}<small>${esc(t.steps[i])}</small></div></div>`).join('')}</div></section>
-      <section class="panel">${head(review?'送审资料':'目标区域')}<div class="inner">
-        ${review&&active?`<p>请检查最终 AEDT 模型 <b>${esc(t.version)}</b>。通过后进入配置预检，求解需另行授权。</p>`:''}
+      <section class="panel">${head('送审资料')}<div class="inner">
+        ${active?`<p>请检查最终 AEDT 模型 <b>${esc(t.version)}</b>。通过后进入配置预检，求解需另行授权。</p>`:''}
         ${active?`<div class="actions trial-actions">${actions}</div>`:''}
         ${details()}</div></section></div>`
   }
@@ -319,7 +325,38 @@ function exportTask(){
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='via-'+t.id+'.json';a.click();
   setTimeout(()=>URL.revokeObjectURL(url),5000)
 }
+function canBack(){
+  if(!t||t.mode!=='active'||pendingJob())return false;
+  return [1,2,3].includes(t.phase)||(t.phase===4&&t.trial.length>0&&t.trial.length<4)
+}
+function reopenModel(index){
+  const last=t.phase===1?6:t.steps.length-1;
+  if(index<0||index>last||t.mode!=='active'||pendingJob())return;
+  const affected=db.modeling.slice(index,last+1).join('、');
+  const note=index===0&&t.boardId?'将保留当前裁剪副本，返回源板目标重新核对范围并裁剪。':'将在保留的参数上修改，原工程里的操作不会自动撤销。';
+  box('回到「'+db.modeling[index]+'」',`<input type="hidden" name="step" value="${index}">
+    ${pair('需要重新核对',affected)}<p>${note}历史记录会保留。</p>`,'返回修改','back')
+}
+function confirmDeletion(){
+  if(pendingJob()||t.trial.length===4||t.cut?.status==='running')
+    return box('暂不能删除任务','<p>请先等裁剪回读完成，或核对并收尾当前作业。</p>');
+  box('删除任务',pair('任务',t.name)+pair('目标',[t.refdes,t.p,t.n].join(' · '))+pair('任务编号',t.id)+
+    '<p>将从工作台移除此任务及全部历史记录。删除后无法撤销，共用源板和其他任务保留。</p>'+
+    (t.directory?pair('任务目录',t.directory)+check('removeFiles','同时删除本任务目录（包括其下的工程和结果）'):
+      '<p>项目目录不可用，只移除记录。</p>')+
+    '<p id="remove-note">默认保留所有磁盘文件。</p>','确认删除任务','deleteTask');
+  const files=$('#form [name=removeFiles]');
+  if(files)files.onchange=()=>{
+    $('#remove-note').textContent=files.checked?'请核对上方目录，提交将永久清理该目录内的全部文件。':'默认保留所有磁盘文件。';
+    $('#form button[type=submit]').textContent=files.checked?'删除任务和目录':'确认删除任务'
+  };
+  $('#form [data-action=close]').focus()
+}
+function hasModelEdits(){return !!$('#mi-fields')?.dataset.dirty}
 function click(op,button){
+  if(op.startsWith('mi-'))return modelInputs.click(op,button);
+  if(hasModelEdits()&&!['close','history','details','menu','export'].includes(op)&&!op.startsWith('stage'))
+    return notify('请先保存本项或放弃修改，再继续操作。');
   if(op==='close')return modal.close();
   if(op==='reload')return request(null,{},'已重新读取本地记录');
   if(op.startsWith('boards-'))return boards.click(op,button);
@@ -333,13 +370,32 @@ function click(op,button){
     return boards.bindProject()
   }
   if(!t)return;
+  if(op==='deleteTask')return confirmDeletion();
+  if(op==='back'&&canBack()){
+    if(t.phase===1)return reopenModel(6);
+    const destination=t.phase===2?'人工审模':t.phase===3?'优化配置':db.trialSteps[t.trial.length-1];
+    const message=t.phase===2?'撤回本版审模确认，保留工程和已填写的配置。':
+      t.phase===3?'撤回配置确认，保留已上传的 XML。重新确认后再继续基线。':'这一步将重新填写。保留原记录，不撤销 AEDT 改动或返还试调预算。';
+    return box('回到'+destination,'<p>'+message+'</p>','返回上一步','back')
+  }
   if(op==='approve'&&t.mode==='active'&&db.dag.current==='review'){
     return request('approve',{id:t.id,version:t.version,model:t.model,cycleId:t.cycleId??1},'审模通过，请核对优化配置')
   }
   if(op==='handoff'){
     const skill=t.phase<2?'hfss-via-opt-initial-modeling':'hfss-via-optimization';
     const read=inDSH?'先调用 via_workbench_status 核对当前任务和版本。仅在授权后用 via_workbench_update 同步真实证据。':`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
-    const prompt=`请用 ${skill} 跟进本机过孔工作台任务 ${t.id}。当前节点为 ${db.dag.currentStep}。\n${boards.handoff()}${read}任务编号不匹配时请停止。核对审模周期、派发记录（intent）、最佳版、最近试调版、下一步出发版（resumeVersion）、观察期和在途作业，以最新状态为准。若存在派发计划，请先核实外部作业，禁止重复派发。\n配置优先使用用户指定文件，否则只在授权范围内依次检查任务目录和初始工程同目录的 config.xml。只询问缺项。请先报告进度，暂不修改模型或发起求解。`;
+    const lead=`请用 ${skill} 跟进本机过孔工作台任务 ${t.id}。当前节点为 ${db.dag.currentStep}。\n${boards.handoff()}${read}任务编号不匹配时请停止。`;
+    const optimization=`核对审模周期、派发记录（intent）、最佳版、最近试调版、下一步出发版（resumeVersion）、观察期和在途作业，以最新状态为准。若存在派发计划，请先核实外部作业，禁止重复派发。\n配置优先使用用户指定文件，否则只在授权范围内依次检查任务目录和初始工程同目录的 config.xml。只询问缺项。请先报告进度，暂不修改模型或发起求解。`;
+    let instruction=optimization;
+    if(t.mode!=='active'||t.phase===5)instruction='只核对状态，暂停、接手或归档的任务不得继续执行。';
+    else if(t.phase===1)instruction='请给出已生成的 .aedt 路径和 Validate 回读，等待我在工作台审模。请勿代为确认或求解。';
+    else if(t.phase===0){
+      const plan=db.modelPlan,key=db.dag.currentStep.split('.')[1];
+      instruction=(!plan.readyKeys.includes(key)||!t.modelInputHash||t.boardId&&!t.steps.length)?
+        '先核对裁剪状态和 modelPlan。仅提示实际缺少的建模参数，等我确认后再执行。请勿修改模型或求解。':
+        `请按我已保存的建模参数继续完成当前和后续就绪步骤。核对本任务 modelInputHash 为 ${t.modelInputHash}，与最新状态不符时停止。读取 modelInputs 和 stackupFile，核实叠层附件的路径和摘要。只在该目标 modeling 目录内的工作副本建模。逐步复查 modelPlan、当前节点和版本，只在真实回读后用 step 携带当前 modelInputHash 和 detail 同步结果。遇到缺项或参数冲突时暂停并告知我。最终保存 .aedt，完成端口核对与 Validate 后提交 version、model、validated 和证据，等我审模。禁止启动求解。`;
+    }
+    const prompt=lead+instruction;
     return box('交给 '+agentName,`<p>${canDraft?'将指令追加到当前对话草稿，保留已有文字。':'复制指令到 '+agentName+' 对话。'}工作台不会自动发送。</p><textarea id="handoff" readonly rows="6">${esc(prompt)}</textarea><div class="actions">${canDraft?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+agentName,'list',canDraft?'':'primary')}</div>`)
   }
   if(op==='draft'&&canDraft)return window.parent.postMessage({type:'hfss-via-draft',text:$('#handoff').value},location.origin);
@@ -354,7 +410,7 @@ function click(op,button){
     const entries=t.history.filter(it=>currentCycle(it)&&it.phase===phase);
     return box(db.phases[phase],(phase<=1?details():'')+(phase===0?t.steps.map((s,i)=>pair(db.modeling[i],s)).join(''):'')+entries.map(it=>pair(it.title,it.detail)).join('')+(phase>=3?activeRounds().filter(r=>(r.number===0)===(phase===3)).map(r=>pair(r.version,r.result+' · '+r.decision)).join(''):''))
   }
-  if(op==='menu')return box('任务操作',`<div class="menu">${btn('details','查看模型与端口','board')+btn('history','查看工作记录','list')+(t.phase>=2?btn('config','查看优化配置','settings'):'')+(t.mode==='active'&&t.phase!==5?(pendingJob()?'':btn('direction','调整方向','edit'))+(t.phase>=1&&!pendingJob()?btn('return','退回建模','sync'):'')+(!pendingJob()&&!t.trial.length?btn('finish','结束并归档','check'):''):'')+btn('export','导出完整记录 JSON','save')}</div>`);
+  if(op==='menu')return box('任务操作',`<div class="menu">${btn('details','查看模型与端口','board')+btn('history','查看工作记录','list')+(t.phase>=2?btn('config','查看优化配置','settings'):'')+(t.mode==='active'&&t.phase!==5?(pendingJob()?'':btn('direction','调整方向','edit'))+(t.phase>=1&&!pendingJob()?btn('return','退回建模','sync'):'')+(!pendingJob()&&!t.trial.length?btn('finish','结束并归档','check'):''):'')+btn('export','导出完整记录 JSON','save')+btn('deleteTask','删除任务','trash','danger')}</div>`);
   if(op==='decisions')return box('原判定与配置重评',decisions());
   if(op==='details')return box('模型与端口',details());
   if(op==='config')return box('当前配置',configPanel()+pair('当前文件',c.path)+pair('确认快照',t.frozen));
@@ -380,15 +436,11 @@ function click(op,button){
   if(op==='abort'&&t.intent)return box('撤回派发计划',
     '<p>若已经发出作业，请先登记作业编号。状态不明确时保留计划，先核对外部队列。</p>'+
     check('notSubmitted','已核实没有发出作业',true)+area('核实依据与中断原因'),'撤回未派发计划','abort');
-  if(op==='step'){
-    const model=db.dag.current==='model',i=model?t.steps.length:t.trial.length,title=currentNode().steps.find(s=>s.id===db.dag.currentStep)?.label||currentNode().steps[i].label;
-    const hint=['明确当前位号和 P/N 引脚，记录裁剪框、保留长度与回流范围。','记录本版叠层 XML、层序、参考层和出线层映射。','核对信号与地孔的主钻刀径、背钻刀径、方向、目标层和残桩，写明单位与确认来源。','核对局部参考铜、避空和回流连通性。','确认本端焊球、Bump 或连接器模型。核实端口尺寸和交叠。','核对阻抗、线宽、切面、端口极性、参考和去嵌。','记录设计、Setup、Sweep、差分配对和 Validate 消息。此处只送审。'];
-    const note='<p>请填写实际结果、证据位置及来源，不能用占位文字。人工登记不会自动执行原生回读。</p>';
-    return box('登记 · '+title,(model?'<p>'+hint[i]+'</p>':'')+note+
-      (!model&&i===2?adjustmentFields():'')+
+  if(op==='step'&&db.dag.current==='trial'){
+    const i=t.trial.length,title=currentNode().steps.find(s=>s.id===db.dag.currentStep)?.label||currentNode().steps[i].label;
+    return box(title,(i===2?adjustmentFields():'')+
       (t.submission?pair('外部作业编号',t.submission.jobId)+pair('候选版',t.submission.version)+'<p>本轮已计入预算，登记取数不会重复扣除。</p>':'')+
-      (model&&i===6?field('送审版本','version')+field('最终工程文件（.aedt）','model','填写 .aedt 文件路径，不能使用裁剪的 .aedb 目录',true,'text','','pattern=".*\\.[aA][eE][dD][tT]" title="请填写最终 .aedt 工程文件路径"')+check('validated','已复核端口配对并通过 Validate',true):'')+
-      area(model?'实际结果和证据位置':["异常位置、出发版和预期方向","层、孔心、网络、原值、目标和限制","本版调整说明及核对结果","外部求解记录、Setup、Sweep 和结果路径"][i]),'保存记录','step')
+      area(["异常位置、出发版和预期方向","层、孔心、网络、原值、目标和限制","本版调整说明及核对结果","外部求解记录、Setup、Sweep 和结果路径"][i]),'保存记录','step')
   }
   if(op==='record')return box('登记外部结果',
     '<p>仅登记已核实的外部证据。人工登记不执行原生回读。分界频点同时属于两个频段。</p>'+
@@ -418,8 +470,12 @@ modal.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
 modal.addEventListener('submit',e=>{
  e.preventDefault();
  if(busy)return;
+ if(e.target.dataset.op.startsWith('mi-'))return modelInputs.submit(e.target);
  if(e.target.dataset.op.startsWith('boards-'))return boards.submit(e.target);
  const fields=Object.fromEntries(new FormData(e.target));
+ if(e.target.dataset.op==='deleteTask')return request('deleteTask',
+   {confirmDelete:true,removeFiles:fields.removeFiles==='on'},fields.removeFiles?'任务和专属目录已删除':'任务记录已删除，磁盘文件已保留');
+ if(e.target.dataset.op==='back')return request('back',fields.step==null?{}:{step:Number(fields.step)},'已返回，原记录保留');
  for(const k of ['netChanged','bridge','notSubmitted','validated','reviewed','verified','flatter','dip','bandBetter'])if(k in fields)fields[k]=fields[k]==='on';
  for(const k of ['tdrOffset','tdrRipple','tdrWindow','bandEvidence'])if(!fields[k]?.trim())delete fields[k];
  for(const k of ['beforeMil','afterMil','limitMil','gapMil','step','main','mainFreq','high','highFreq','tdrOffset','tdrRipple'])if(k in fields)fields[k]=Number(fields[k]);
@@ -447,8 +503,8 @@ async function watch(){
     const response=await fetch('api/state');
     if(!response.ok)throw Error();
     const fresh=await response.json();
-    if(busy||modal.open||db.revision!==revision)return;
-    if(disconnected||revision!==fresh.revision||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
+    if(busy||modal.open||hasModelEdits()||db.revision!==revision)return;
+    if(disconnected||revision!==fresh.revision||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
       db=fresh;t=db.task;c=db.config;disconnected=false;render();
       notify('已同步本机工作记录');
     }

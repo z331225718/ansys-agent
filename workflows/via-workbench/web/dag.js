@@ -1,6 +1,6 @@
 "use strict";
 // Render the same DAG consumed by the agent. Only a click can open evidence.
-window.viaDag=function(dag,esc,icon){
+window.viaDag=function(dag,esc,icon,editableModel=false){
   if(!dag)return '';
   const labels={ready:'可继续',waiting:'待操作',paused:'已暂停',manual:'人工接手',archived:'已归档',blocked:'需处理'};
   const nodes=dag.nodes;
@@ -22,8 +22,13 @@ window.viaDag=function(dag,esc,icon){
       ${['skipped','pending'].includes(n.state)?'disabled':''}><b>${done?icon('check'):n.state==='skipped'?'–':String(i+1).padStart(2,'0')}</b>
       <span>${esc(n.label)}</span></button>`;
   }).join('');
-  const steps=current.steps.map((s,i)=>`<li class="${s.state}" ${s.id===dag.currentStep?'aria-current="step"':''}>
-    <i>${s.state==='done'?icon('check'):i+1}</i>${esc(s.label)}</li>`).join('');
+  const steps=current.steps.map((s,i)=>{
+    const inner=`<i>${s.state==='done'?icon('check'):i+1}</i>${esc(s.label)}`;
+    const key=s.id.split('.')[1];
+    const link=dag.current==='model'&&editableModel;
+    return `<li class="${s.state}" ${s.id===dag.currentStep?'aria-current="step"':''}>${link?
+      `<button type="button" data-action="mi-show" data-key="${esc(key)}">${inner}</button>`:inner}</li>`
+  }).join('');
   return `<section class="dag panel ${dag.status}" aria-label="任务 DAG">
     <div class="dag-title" role="status"><strong>DAG</strong><b>${esc(dag.headline)}</b><span>${labels[dag.status]}</span>
     <code>${esc(dag.currentStep)}</code></div>

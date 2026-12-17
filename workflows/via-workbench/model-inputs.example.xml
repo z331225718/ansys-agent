@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 虚构的 PCB BGA 端教学示例。按本板实际参数修改，另存为 model-inputs.xml。
+     示例从已裁剪的源板开始。请另行上传对应板次的叠层 XML，文件名与 file 一致。 -->
+<viaModel version="1">
+  <stackup file="stackup.xml"/>
+  <!-- 两项主钻和背钻刀径用 mm，目标残桩用 mil。toLayer 必须与本版叠层对应。 -->
+  <drill signalMm="0.20" groundMm="0.25" backdrill="bottom"
+         toolMm="0.40" stubMil="8" toLayer="L5"/>
+  <copper mode="keep"/>
+  <!-- BGA 尺寸用 µm。reference 填实际参考地网名。 -->
+  <component kind="bga" d1Um="450" dmaxUm="550" heightUm="400" reference="GND"/>
+  <!-- 合成双线线宽，pitchMil 为中心距，frequencyGHz 为合成频率。 -->
+  <trace mode="synthesize" impedanceOhm="100" reference="L4,L6"
+         pitchMil="10" frequencyGHz="14" trim="auto"/>
+  <!-- 自定义 Setup 和 Sweep。扫频步长用 MHz，其余频率用 GHz。仅设置和 Validate。 -->
+  <setup mode="custom" setupName="Setup1" sweepName="Sweep1"
+         startGHz="0.1" stopGHz="40" stepMHz="50" adaptiveGHz="5,14,28,40"/>
+</viaModel>
