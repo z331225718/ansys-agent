@@ -56,7 +56,7 @@ def disk_build():
     version = json.loads((plugin / "package.json").read_bytes())["version"]
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-.][\w.-]+)?", version):
         raise ValueError("工作台版本格式错误")
-    return dict(version=version, backend=fingerprint(sorted(ROOT.glob("*.py"))),
+    return dict(version=version, backend=fingerprint([*sorted(ROOT.glob("*.py")), ROOT / "serdes_112g.json"]),
                 plugin=fingerprint(plugin / name for name in ("index.js", "client.js", "package.json")))
 
 

@@ -1,4 +1,5 @@
 """原生求解设置及双侧回读。仅使用内存对象，不启动 AEDT。"""
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -44,6 +45,100 @@ class Layout:
 class SetupTests(unittest.TestCase):
     def setUp(self):
         self.app = Layout()
+
+    def test_preset_replays_only_four_recorded_calls_on_bound_design(self):
+        for inputs in ({}, {"setup": {"mode": "serdes112g"}}, {"setup": fast_setup.SERDES_112G.copy()}):
+            app = Layout()
+            design = app.odesign
+            module = design.GetModule.return_value
+            module.GetSetups.side_effect = [[], ["Setup1"]]
+            module.GetSweeps.return_value = ["Sweep1"]
+            fast_setup.apply(app, {"modelInputs": inputs})
+            design.GetModule.assert_called_once_with("SolveSetups")
+            module.GetSweeps.assert_called_once_with("Setup1")
+            calls = {k: fn.call_args.args for k, fn in [
+                ("DesignOptions", design.DesignOptions), ("EditHfssExtents", design.EditHfssExtents),
+                ("Add", module.Add), ("AddSweep", module.AddSweep)]}
+            # 录制文件四个调用的实参摘要，保留重复键、嵌套列表与原始数值类型。
+            payload = json.dumps(calls, separators=(",", ":")).encode()
+            self.assertEqual(hashlib.sha256(payload).hexdigest(),
+                             "61beaf6cab57b733799a5daff34743ae0728dc1106fa1ec8082f69758397ba68")
+            self.assertEqual([c[0].split(".")[-1] for c in design.mock_calls], [
+                "GetModule", "GetSetups", "DesignOptions", "EditHfssExtents", "Add", "GetSetups",
+                "AddSweep", "GetSweeps"])
+            self.assertEqual(app.setups, [])
+
+    def test_preset_rejects_conflicts_without_changing_the_design(self):
+        module = self.app.odesign.GetModule.return_value
+        module.GetSetups.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "未返回"):
+            fast_setup.apply(self.app, {"modelInputs": {}})
+        for name in ("Setup1", "setup1", "Another"):
+            module.GetSetups.return_value = [name]
+            with self.assertRaisesRegex(ValueError, "已有 Setup"):
+                fast_setup.apply(self.app, {"modelInputs": {}})
+        with self.assertRaisesRegex(ValueError, "不能修改"):
+            fast_setup.apply(self.app, task(mode="serdes112g"))
+        self.app.odesign.DesignOptions.assert_not_called()
+        self.app.odesign.EditHfssExtents.assert_not_called()
+        module.Add.assert_not_called()
+
+    def test_preset_short_circuits_on_native_error_or_wrong_name(self):
+        for failed in ("DesignOptions", "EditHfssExtents", "Add", "AddSweep", "wrong setup", "wrong sweep"):
+            with self.subTest(failed=failed):
+                app = Layout()
+                module = app.odesign.GetModule.return_value
+                module.GetSetups.side_effect = [[], ["Other" if failed == "wrong setup" else "Setup1"]]
+                module.GetSweeps.return_value = ["Other" if failed == "wrong sweep" else "Sweep1"]
+                if failed in ("DesignOptions", "EditHfssExtents"):
+                    getattr(app.odesign, failed).return_value = False
+                if failed in ("Add", "AddSweep"):
+                    getattr(module, failed).return_value = False
+                with self.assertRaises(RuntimeError):
+                    fast_setup.apply(app, {"modelInputs": {}})
+                if failed not in ("AddSweep", "wrong sweep"):
+                    module.AddSweep.assert_not_called()
+
+    def test_preset_reopen_verifies_native_options_and_lin_equivalence(self):
+        data = {"modelInputs": {}}
+        fast_setup.apply(self.app, task(setupName="Setup1", sweepName="Sweep1"))
+        setup = self.app.setups[0]
+        setup.props["AdvancedSettings"]["SolverType"] = "Direct Solver"
+        sw = setup.sweeps[0].props
+        sw.update(GenerateSurfaceCurrent=False, UseComputeDC=False, InterpUseSMatrix=True)
+        bounds = dict(ExtentType="BboxExtent", DielExtentType="BboxExtent", UseRadBound=True,
+                      OpenRegionType="Radiation", SyncZExt=True, DielExt=["Ext='100um'", "Dim=true"],
+                      **{k: ["Ext='3mm'", "Dim=true"] for k in ("AirHorExt", "AirPosZExt", "AirNegZExt")})
+        options = dict(MeshingMethod="PhiPlus", CausalMaterials=True, ExportAfterSolve=False)
+        self.app.design_properties = dict(Layout=dict(HfssExportInfo=bounds), AdvancedSettings=options)
+        for sweep in ("LIN 0GHz 67GHz 0.05GHz", "LIN 0Hz 67000MHz 50MHz", "LINC 0Hz 67GHz 1341"):
+            sw["Sweeps"]["Data"] = sweep
+            self.assertIn("PhiPlus", fast_setup.verify(self.app, data)["setup"])
+        for sweep in ("LIN 0GHz 67GHz 0.5GHz", "LIN 0Hz 67GHz 1341", "LINC 0GHz 67GHz 1340", "LIN 0 67GHz ?"):
+            sw["Sweeps"]["Data"] = sweep
+            with self.assertRaisesRegex(RuntimeError, "扫频范围"):
+                fast_setup.verify(self.app, data)
+        sw["Sweeps"]["Data"] = "LIN 0GHz 67GHz 50MHz"
+        for group, key, value in [(bounds, "DielExt", ["Ext='0.005'", "Dim=false"]),
+                                  (bounds, "AirNegZExt", ["Ext='1mm'", "Dim=true"]),
+                                  (options, "MeshingMethod", "Auto"), (sw, "UseComputeDC", True)]:
+            with patch.dict(group, {key: value}), self.assertRaisesRegex(RuntimeError, key):
+                fast_setup.verify(self.app, data)
+
+    def test_preset_edb_checks_all_samples_and_adaptive_passes(self):
+        rows = [Obj(adaptive_frequency=f, max_delta=0.02, max_passes=20) for f in ("5GHz", "67GHz")]
+        ad = Obj(adapt_type="kBroadband", do_adaptive=True, adaptive_frequency_data_list=rows)
+        points = [i * 50000000 for i in range(1341)]
+        setup = Obj(adaptive_settings=ad, sweeps={"Sweep1": Obj(_edb_object=Obj(Frequencies=points))})
+        db = Obj(setups={"Setup1": setup})
+        data = {"modelInputs": {"setup": {"mode": "serdes112g"}}}
+        self.assertEqual(fast_setup.verify_edb(db, data)["count"], 1341)
+        rows[1].max_passes = 10
+        with self.assertRaisesRegex(RuntimeError, "自适应"):
+            fast_setup.verify_edb(db, data)
+        points[340] += 5e6
+        with self.assertRaisesRegex(RuntimeError, "实际扫频点"):
+            fast_setup.verify_edb(db, data)
 
     def test_reference_and_reopen(self):
         result = fast_setup.apply(self.app, task())

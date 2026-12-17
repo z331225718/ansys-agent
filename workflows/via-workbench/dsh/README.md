@@ -53,7 +53,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 > 请调用 via_workbench_status，告诉我当前任务在哪个 DAG 节点、缺哪些资料。暂不改模型，不求解。
 
-插件注册 [初始建模](../../../.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) 与 [过孔优化](../../../.agents/skills/hfss-via-optimization/SKILL.md) 两项 Skill。1.2.4 可[按步骤填建模参数](../README.md#填写建模参数)，或修改[示例](../model-inputs.example.xml)后另存为 `model-inputs.xml`，点「导入建模配置」。点「导入叠层 XML」另选对应板厂文件。审模后再用独立的[优化配置](../../../.agents/skills/hfss-via-optimization/config.example.xml) `config.xml`。
+插件注册 [初始建模](../../../.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) 与 [过孔优化](../../../.agents/skills/hfss-via-optimization/SKILL.md) 两项 Skill。1.2.5 新建模型默认应用[112G SerDes 预设](../README.md#求解设置)，无需填写求解参数或提供脚本。其他项可[按步骤填建模参数](../README.md#填写建模参数)，或修改[示例](../model-inputs.example.xml)后另存为 `model-inputs.xml`，点「导入建模配置」。点「导入叠层 XML」另选对应板厂文件。审模后再用独立的[优化配置](../../../.agents/skills/hfss-via-optimization/config.example.xml) `config.xml`。
 
 例如，只想做到背钻时，可在「交给 DSH」里发送以下指令。
 
@@ -105,7 +105,7 @@ dsh --profile web --host 127.0.0.1
 | 两边各自一致但版本或指纹不同 | 两台机器安装来源不同。在同一分支或同一分发包上更新。 |
 | 页面、服务与插件全部一致 | 对比窗口尺寸、左栏或右侧栏、当前项目、任务和 DAG 节点。不同机器的任务记录独立。 |
 
-插件安装时复制 DSH 入口与脚本，另外记下源码路径。Git 更新后在原分支根目录执行以下命令，使用配好 PyAEDT 和 PyEDB 的解释器。Web 版改用 `--profile web`。
+插件安装时复制 DSH 入口与脚本，另外记下源码路径。请保留完整源码或解压目录。安装器会检查 `serdes_112g.json` 是否存在，后端指纹包含该预设。Git 更新后在原分支根目录执行以下命令，使用配好 PyAEDT 和 PyEDB 的解释器。Web 版改用 `--profile web`。
 
 ```powershell
 git pull --ff-only

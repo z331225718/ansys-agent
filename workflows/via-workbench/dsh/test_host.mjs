@@ -75,6 +75,8 @@ test("DSH tools share the active DAG and require a matching read in the same age
   assert.equal(created.status,200,created.body.toString());
   const s = await read();
   assert.equal(s.dag.currentStep,"model.cut");
+  assert.equal(s.modelInputs.setup.mode,"serdes112g");
+  assert.ok(s.modelPlan.readyKeys.includes("setup"));
   await assert.rejects(update(s,"step",{agent:{}}),/先在同一会话/);
   for (const action of ["back","deleteTask","editTarget","modelInputs","stackupUpload","modelImport","approve","pickProjectPath","boardReview","freeze","return","new","pause","resume","finish","select","upload","run","open",
                         "boardBegin","boardChunk","boardFinish","boardRetry","boardTarget","boardCut","boardBox"]) {

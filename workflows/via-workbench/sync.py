@@ -111,9 +111,12 @@ def summary(state):
                                   and x.get("roundStart", 0) == t.get("roundStart", 0)), None),
                 projectConfigAllowed=bool(t.get("projectConfigAllowed")), config=state["config"],
                 configHint=_config_hint(t, state["config"]))
-    if phase == 0 and t.get("modelInputHash"):
-        info["configHint"] = ("按 modelInputs 和 stackupFile 操作，仅处理 modelPlan 中已就绪的当前步骤。"
-                              "建模 step 需附当前 modelInputHash 与真实回读。Validate 后等待审模，禁止求解。")
+    if phase == 0 and state.get("modelPlan"):
+        info["configHint"] = ("建模只看 modelInputs、stackupFile 和 modelPlan，按当前步骤补齐缺项。"
+                              "建模 step 需附真实回读和当前 modelInputHash（如有）。Validate 后等待审模，禁止求解。")
+        if t.get("modelInputs", {}).get("setup", {}).get("mode") == "serdes112g":
+            info["configHint"] += ("端口配对后调用 fast_setup.apply 应用内置 112G SerDes 预设，无需索要设置。"
+                                   "已有设置冲突时停止，不覆盖。保存重开后核对设置。")
     if t.get("signed"):
         info["signoff"] = next((entry for entry in reversed(active_history)
                                if entry["title"].startswith(("签收 ", "导入已审模型"))), None)

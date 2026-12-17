@@ -170,7 +170,8 @@ def run(args):
         updated = initial if first == pkg else encode(pkg)
         after, metadata = {}, None
     else:
-        require((ROOT / "workflows/via-workbench/serve.py").is_file(), "工作台不完整，缺少 serve.py")
+        for name in ("serve.py", "fast_setup.py", "serdes_112g.json"):
+            require((HERE.parent / name).is_file(), f"工作台不完整，缺少 {name}")
         skill_dir = json.dumps(str(checked_skills()), ensure_ascii=False)
         after = {name: (HERE / name).read_bytes() for name in FILES}
         require(json.loads(after["package.json"])["name"] == NAME, "插件包名不匹配")

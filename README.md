@@ -2,7 +2,7 @@
 
 本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已审模型可直接继续。
 
-**1.2.4**　[一次建模至 Validate](workflows/via-workbench/README.md#快速建模)，[核对两台机器的工作台版本](workflows/via-workbench/dsh/README.md#跨机器核对版本)。[按步骤填写建模参数](workflows/via-workbench/README.md#填写建模参数)，也可修改[建模示例](workflows/via-workbench/model-inputs.example.xml)后另存为 `model-inputs.xml` 导入。板厂叠层 XML 单独上传。保存参数后可交给 DSH 在副本上执行，实际完成进度以原生回读记录为准。
+**1.2.5**　初始模型默认使用[内置 112G SerDes 设置](workflows/via-workbench/README.md#求解设置)，无需填写 Setup、Sweep 或提供脚本。支持[一次建模至 Validate](workflows/via-workbench/README.md#快速建模)，[核对两台机器的工作台版本](workflows/via-workbench/dsh/README.md#跨机器核对版本)。[按步骤填写建模参数](workflows/via-workbench/README.md#填写建模参数)，也可修改[建模示例](workflows/via-workbench/model-inputs.example.xml)后另存为 `model-inputs.xml` 导入。板厂叠层 XML 单独上传。保存参数后可交给 DSH 在副本上执行，实际完成进度以原生回读记录为准。
 
 首次导入源板或登记局部、已审工程时，填写项目名和[本机绝对项目目录](workflows/via-workbench/README.md#先指定项目目录)，例如 `D:\SI\BoardA`。同一项目沿用该目录，源板和任务文件分别存入其下的 `boards/` 和 `tasks/`。旧项目保留原位置和记录，不自动迁移。
 
@@ -47,7 +47,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
 
 本分支将项目级 Skill 放在 [`.agents/skills/hfss-via-opt-initial-modeling/`](.agents/skills/hfss-via-opt-initial-modeling/SKILL.md)。在此检出目录中使用，或把整个 `hfss-via-opt-initial-modeling` 文件夹复制到目标项目的 `.agents/skills/` 中。保留参考文件和目录层级。
 
-快速建模使用本机的 AEDT、PyAEDT 和 PyEDB。分步核查时也可使用官方 PyAEDT-MCP。工程、叠层 XML、制造钻表和项目脚本由使用者按任务提供。请将本地板图和生成的工程保存在发布目录之外。
+快速建模使用本机的 AEDT、PyAEDT 和 PyEDB。分步核查时也可使用官方 PyAEDT-MCP。工程、叠层 XML 和制造钻表由使用者按任务提供。请将本地板图和生成的工程保存在发布目录之外。
 
 ### 示例请求
 
@@ -62,7 +62,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
 | 确认 P/N 网络、目标器件端、裁剪范围、XML、主钻和背钻、封装尺寸 | [Skill 入口](.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) |
 | 建模、创建端口、配对并校验 | [七步建模指南](.agents/skills/hfss-via-opt-initial-modeling/初始建模.md) |
 | 检查共享定义、写入孔径、逐孔复核 | [PyEDB 与 AEDT API](.agents/skills/hfss-via-opt-initial-modeling/references/主钻孔径-API.md) |
-| 核对网格、自适应和扫频 | [SerDes 设置示例](.agents/skills/hfss-via-opt-initial-modeling/SerDes仿真设置脚本说明.md) |
+| 核对网格、自适应和扫频 | [112G SerDes 预设与回读](.agents/skills/hfss-via-opt-initial-modeling/SerDes仿真设置脚本说明.md) |
 | 记录证据、人工审模与返工 | [工作记录模板](.agents/skills/hfss-via-opt-initial-modeling/记录模板.md) · [协作流程](.agents/skills/hfss-via-opt-initial-modeling/WORKFLOW.md) |
 
 **范围**　示例参数只用于确认，信号机械孔与地机械孔要分别核对主钻直径。工程师确认当前模型后，后续基线求解和优化仍需对应授权。本分支不包含求解结果或仿真工程。

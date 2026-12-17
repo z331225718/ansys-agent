@@ -12,7 +12,7 @@
   <!-- 仅当原线宽已核实且切边规整时沿用。需要合成时改为 synthesize，
        补充 pitchMil（中心距）和 frequencyGHz，交给助手逐步处理。 -->
   <trace mode="existing" impedanceOhm="100" reference="L4,L6" trim="keep"/>
-  <!-- 自定义 Setup 和 Sweep。扫频步长用 MHz，其余频率用 GHz。仅设置和 Validate。 -->
-  <setup mode="custom" setupName="Setup1" sweepName="Sweep1"
-         startGHz="0.1" stopGHz="40" stepMHz="50" adaptiveGHz="5,40"/>
+  <!-- 选填。新任务默认使用内置 112G SerDes 预设，仅设置和 Validate。
+       对已有任务导入时，如要沿用原配置，删除下方 setup 元素。 -->
+  <setup mode="serdes112g"/>
 </viaModel>

@@ -215,7 +215,7 @@ export function registerTools(ctx,local) {
   });
   ctx.tools.register({
     name:"via_workbench_build",
-    description:"仅在用户要求建立过孔初始模型时使用。先用 via_workbench_status 核对活动目标和 nativePlan.available，按读到的 id、revision、modelInputHash 调用一次。仅生成副本并 Validate，不求解，不代替审模。自动登记回读，结束后核对状态，异常时禁止重复启动。",
+    description:"仅在用户要求建立过孔初始模型时使用。先用 via_workbench_status 核对活动目标和 nativePlan.available，按读到的 id、revision、modelInputHash 调用一次。新任务默认内置 112G SerDes 设置，无需另要脚本或扫频参数。仅生成副本并 Validate，不求解，不代替审模。自动登记回读，结束后核对状态，异常时禁止重复启动。",
     parameters:{type:"object",properties:{
       id:{type:"string"},revision:{type:"integer",minimum:0},modelInputHash:{type:"string"}
     },required:["id","revision","modelInputHash"],additionalProperties:false},

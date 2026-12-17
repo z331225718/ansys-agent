@@ -24,6 +24,9 @@
 .mi-control,.mi-control label{min-width:0;grid-template-columns:minmax(0,1fr)}
 .mi-control:only-child,.mi-control:first-child:has(input[name=model]),.mi-control:has(input[name=adaptiveGHz]){grid-column:1/-1}
 .mi-control input:disabled,.mi-control select:disabled{background:var(--mi-bg);cursor:default}
+.mi-preset,#mi-fields:has(.mi-preset) .mi-control:first-child{grid-column:1/-1}
+.mi-preset{padding:12px 14px 4px;border-radius:8px;background:var(--mi-bg)}
+.mi-preset p{color:#355261;font-size:13px}
 .mi-issues{font-size:12px;background:#fffbf2;color:#845604;border-left:3px solid #d69b2e;padding:8px 12px;line-height:1.7}
 .mi-issues ul{margin:2px 0 0;padding-left:18px}
 .mi-upload{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:12px;background:var(--mi-bg);border:1px dashed #afc7ca;border-radius:8px}
@@ -34,6 +37,7 @@
 .mi-actions [data-action="mi-next"]{margin-left:auto}
 .mi-actions span{flex-basis:100%;line-height:1.5}
 #mi-fields:not([data-dirty])~.mi-actions [data-action="mi-discard"]{display:none}
+#mi-fields:not([data-dirty]):has(.mi-preset:not([hidden]))~.mi-actions [data-action="mi-save"]{display:none}
 #mi-fields[data-dirty]~.mi-actions span{color:#845604}
 .mi-reopen,#mi-switch{background:var(--mi-bg);border-radius:9px;padding:12px}
 .mi-reopen{display:flex;flex-wrap:wrap;gap:10px;align-items:center}

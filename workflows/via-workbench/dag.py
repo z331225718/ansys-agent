@@ -165,7 +165,7 @@ def project(task, config, phases, modeling, trial):
             "选择局部电源铜皮的处理方式，核对参考网络和连通性。",
             "选择器件类型，补齐焊球、凸点或连接器参数和参考地。",
             "核对差分阻抗、参考层与切边，指定走线端口处理方式。",
-            "指定 Setup 和 Sweep，完成端口配对和 Validate 后送审。"
+            "应用求解设置，核对 Setup、Sweep 和端口配对，Validate 后送审。"
         )[step]
         if step == 1 and (task.get("cut") or {}).get("autoVerified"):
             detail = "局部副本已自动回读。请导入叠层 XML，在任务的 modeling 目录建立工作副本。"

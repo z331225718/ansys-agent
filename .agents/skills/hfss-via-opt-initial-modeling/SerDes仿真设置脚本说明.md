@@ -1,4 +1,4 @@
-# HFSS 3D Layout 仿真设置脚本说明
+# HFSS 3D Layout 112G SerDes 预设与回读
 
 **112G SerDes · PCB / 封装局部过孔 · 第 7 步**
 
@@ -6,22 +6,26 @@
 
 ## 第一次使用，先看这一页
 
-本页提供设置核对表，未捆绑可执行脚本。下列两组示例在当前活动设计中设置边界、设计选项、`Setup1` 和 `Sweep1`，均关闭自动导出。使用项目自己的脚本时，先检查写入范围和是否包含求解命令。
+**新任务无需填写第 7 步。** 工作台内置来自 AEDT 2026.1 录制文件 `setup_3dlayout_112G_serdes.py` 的[设置参数](../../../workflows/via-workbench/serdes_112g.json)。完成端口与差分配对后，工作台对已核实的目标设计依次设置设计选项、边界、`Setup1` 和 `Sweep1`，然后保存、重开并 Validate。无需提供路径或执行录制脚本。
+
+建模 XML 可省略 `setup`，也可显式写 `<setup mode="serdes112g"/>`。更新旧任务时，省略该组保留原有设置。使用其他频段时选择 `custom`。预设仅用于无 Setup 的设计，如需沿用已有设置则选择 `existing` 后核实指定的 Setup 和 Sweep。
 
 | 按顺序检查 | 112G 示例中应看到什么 | 不符合时怎么做 |
 |---|---|---|
-| ① 工程树 | 正确的工作副本和活动设计。目标 Setup 已启用，Sweep 挂在它下面且已启用 | 同名项已存在就先比对。若上次只写入一部分，先查清已改范围，别重复运行 |
-| ② 边界与材料 | Radiation，空气盒水平、上方、下方各 3 mm。因果材料开关开启 | 显示空气盒并核对实际覆盖范围。材料开关若改变，返回第 2 步核对 Dk/Df 输入方式 |
+| ① 工程树 | 正确的工作副本和活动设计。目标 Setup 已启用，Sweep 挂在它下面且已启用 | 应用预设前若已有任何 Setup，停止写入并核对。若上次只写入一部分，先查清已改范围，别重复运行 |
+| ② 边界与材料 | Radiation，介质水平外扩 0.1 mm，空气盒水平、上方、下方各 3 mm。因果材料开关开启 | 显示空气盒并核对实际覆盖范围。材料开关若改变，返回第 2 步核对 Dk/Df 输入方式 |
 | ③ 网格与几何 | 设计级 Phi Plus。过孔默认按 3D、12 边处理。信号避空、铜桥和回流连接仍符合建模意图 | 先查目标过孔的单独设置和几何简化，再判断是否要改全局设置 |
 | ④ 自适应 | Broadband 5–67 GHz，最多 20 次，Maximum Delta S 为 0.02 | 查当前选中的自适应模式。单频或多频页保留的值不能代替当前设置 |
 | ⑤ 扫频 | Interpolating，0–67 GHz，步长 0.05 GHz。Preview 显示 1341 个输出点 | 若从 5 GHz 开始，先检查是否沿用了自适应下限。若需场图，先确定保存频点和方式 |
 | ⑥ 交审 | 两端 P/N 和参考面已核对。Validate 的错误已修正，警告有原文和处置意见 | 带着未决问题交给工程师，等待明确签收。这里不点 Analyze |
 
-**录入位置**　在[工作记录](记录模板.md)第 7 步附设置截图或回读记录，只展开差异与未核实项。不必再抄一份参数清单。下文的数值来自示例，项目考核频段、阻抗和交付物按任务填写。PCIe Gen5 / Gen6 需要独立的设置依据。
+**录入位置**　在[工作记录](记录模板.md)第 7 步附设置截图或回读记录，只展开差异与未核实项。不必再抄一份参数清单。项目考核频段、阻抗和交付物按任务填写。PCIe Gen5 / Gen6 需要独立的设置依据。
 
-## 1　先认版本，再导入
+## 1　区分内置预设和历史配置
 
-| 核对项 | 示例 A · AEDT 2024.2 | 示例 B · AEDT 2026.1 |
+内置预设使用设计级 `PhiPlus` 和 Setup 级 `Auto`，`SmallVoidArea=0um2`。下面两份历史记录仅供旧项目复核。同一版本的不同录制也可能有不同参数和写入顺序。
+
+| 核对项 | 历史 A · AEDT 2024.2 | 历史 B · AEDT 2026.1 |
 |---|---|---|
 | 写入顺序 | 边界 → Setup → Sweep → 设计选项 | 设计选项 → Setup → Sweep → 连续两次写入相同的边界参数 |
 | 初始网格记录 | 设计级 `PhiPlus`，Setup 级 `Phi` | 设计级 `PhiPlus`，Setup 级 `Auto` |
@@ -30,21 +34,21 @@
 这两份记录可以互相对照。**复现时以本次所用文件和目标设计为准。** 如果任务要求严格复现 2024.2 版，先取得对应脚本或经确认的原工程设置。两版都记录了设计级备用网格方法和相交检查开启。若实际触发了备用方法，在求解记录中注明。
 
 1. **导入前**　核对工程路径、活动设计和 AEDT 版本。留存工作副本及原有 Setup、Sweep、边界和材料开关。设计级设置也可能影响同一设计下已有的其他 Setup。
-2. **选择路径**　已有合适设置就逐项复核。只有说明文档时按界面核对，来源写“手工配置”。需要使用已确认的录制脚本时，人工入口是 Tools → Run Script，选择对应文件。导入前须先确认目标和授权范围。
-3. **导入后**　重新展开 Analysis，打开实际的 Setup 和 Sweep，回看设计设置及边界。若报错，按上表的写入顺序检查哪些设置已改变。恢复工作副本或修复缺项后重新核对。
+2. **选择路径**　优先用内置预设。沿用已有设置时逐项复核。需要手动配置时按界面核对，来源写“手工配置”。
+3. **导入后**　重新展开 Analysis，打开实际的 Setup 和 Sweep，回看设计设置及边界。若报错，按实际写入顺序检查哪些设置已改变。恢复工作副本或修复缺项后重新核对。
 
 ## 2　边界和材料会改变什么
 
 在活动设计打开 [HFSS Extents](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS3DLayout/Content/3DLayout/HFSS3DModelExtents.htm)。对照剖面查看介质范围，再用 Layout → Draw HFSS Air Box 查看空气盒。一张图里标出板边、走线端口、焊球和空气盒边界。
 
-| 界面位置 | 示例记录 | 工程判断 |
+| 界面位置 | 内置预设 | 工程判断 |
 |---|---|---|
 | Open Region | Radiation | `OperFreq=5GHz` 和 `RadLvl=0` 出现在录制文本中。官方帮助把这两个控件列在 PML 下，当前应检查选中的边界类型 |
-| Dielectric | Bounding Box，`DielExt=0.005`，`Dim=False`，Honor primitives 开启 | 水平外扩支持无量纲比例和带单位偏移。保留原值和模式，复查生成范围，不能自行补成 0.005 mm |
+| Dielectric | Bounding Box，`DielExt=0.1mm`，`Dim=True`，Honor primitives 开启 | 复查生成范围。旧记录的 `0.005` 配合 `Dim=False` 表示无量纲比例，不能自行补成 0.005 mm |
 | Airbox | Bounding Box，水平、+Z、−Z 各 3 mm，Sync 开启，Truncate at ground 关闭 | 根据裁剪尺寸和端口位置复核各方向的余量。不要把介质外扩与空气盒外扩混用 |
 | 3D 子设计 | `Include3D=False` | 如涉及 PCB 与封装联合模型，确认放置的子设计是否计入边界以及实际覆盖范围 |
 
-3 mm 是这组示例的输入。若关注的结构靠近边界，在审模时标出最近位置。仅凭最高频率的自由空间波长无法证明全频段结果对边界不敏感。
+3 mm 是预设的空气盒外扩值。若关注的结构靠近边界，在审模时标出最近位置。仅凭最高频率的自由空间波长无法证明全频段结果对边界不敏感。
 
 **回查材料。** 在 Design Settings → [Lossy Dielectrics](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS3DLayout/Content/3DLayout/LossyDielectricsTab.htm) 查看实际开关。把它和第 2 步的材料模型、Dk/Df 数据频率放在一起检查。记录中的 `CausalMaterials=True` 不能代替材料数据来源。
 
@@ -97,7 +101,7 @@
 
 ### 需要 S4P 和 TDR
 
-在 Sweep 中查 `Use Q3D to solve DC point`，再到 Design Settings → [DC Extrapolation](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS3DLayout/Content/3DLayout/DCExtrapolationTab.htm) 查外推模式。两份示例都关闭了 Q3D 求 DC 和高级 DC 外推。按此配置记录为标准外推，实际情况以当前工程为准。
+在 Sweep 中查 `Use Q3D to solve DC point`，再到 Design Settings → [DC Extrapolation](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS3DLayout/Content/3DLayout/DCExtrapolationTab.htm) 查外推模式。预设关闭 Q3D 求 DC 和高级 DC 外推。按此配置记录为标准外推，实际情况以当前工程为准。
 
 **不要把 10 MHz 写成已确认的最低实算频率。** 录制文本中保存了 `MinSolvedFreq=0.01GHz`，标准外推由软件自动计算相关值。只有高级模式允许指定最低求解频率。如果没有实际求解记录，最低实算频率填“未核实”。同理，S-Matrix Only Solve 选 Auto 时，保留的手动阈值 1 MHz 不能作为实际切换点。
 
@@ -109,7 +113,7 @@
 
 ### 求解后要交付原始网络数据
 
-两份示例均为 `ExportAfterSolve=False`。求解后从指定设计、Setup、Sweep 和工况取得原始 Touchstone。按 [Export S-Parameters](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS3DLayout/Content/3DLayout/ExportSParametersTab.htm) 核实原始导出与拟合导出的区别。对本流程的四个单端口，保留原始 S4P，核实端口顺序、参考阻抗、复数数据和实际频率网格。混模、重归一化或拟合产生的文件另存。
+预设使用 `ExportAfterSolve=False`。求解后从指定设计、Setup、Sweep 和工况取得原始 Touchstone。按 [Export S-Parameters](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS3DLayout/Content/3DLayout/ExportSParametersTab.htm) 核实原始导出与拟合导出的区别。对本流程的四个单端口，保留原始 S4P，核实端口顺序、参考阻抗、复数数据和实际频率网格。混模、重归一化或拟合产生的文件另存。
 
 ## 6　什么时候可以交审
 

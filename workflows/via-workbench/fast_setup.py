@@ -1,16 +1,19 @@
 """PCB SerDes 的 HFSS 3D Layout 设置。复用调用方会话，不保存、不求解。
 
-默认值取自已重开核验的 PCB SerDes 参考工程。
+serdes112g 直接复用 AEDT 2026.1 录制的四组原生参数，固定 Setup1 / Sweep1。
 custom 约定 1 个频点为单频，2 个为宽带上下限，更多为多频。
 现有工程用 existing 只读。AEDT 重开后部分版本只提供扫频和网格，
 因此另在调用方的 PyEDB 只读阶段用 verify_edb 核对实际频点与收敛条件。
 """
 from decimal import Decimal, InvalidOperation
+import json
 import math
 from pathlib import Path
 import re
 
 
+SERDES_112G = dict(mode="serdes112g", setupName="Setup1", sweepName="Sweep1",
+                   startGHz="0", stopGHz="67", stepMHz="50", adaptiveGHz="5,67")
 _ADAPT = {"kSingle": "SingleFrequencyDataList", "kBroadband": "BroadbandFrequencyDataList",
           "kMultiFrequencies": "MultiFrequencyDataList"}
 _SWEEP = dict(AdvDCExtrapolation=False, AutoSMatOnlySolve=True, EnforcePassivity=True,
@@ -19,10 +22,16 @@ _SWEEP = dict(AdvDCExtrapolation=False, AutoSMatOnlySolve=True, EnforcePassivity
 
 
 def _config(task):
-    data = task["modelInputs"]["setup"]
+    data = task["modelInputs"].get("setup", {})
+    preset = not data or data.get("mode") == "serdes112g"
+    if preset:
+        for key, value in data.items():
+            if str(value).strip() and str(value).strip() != SERDES_112G.get(key):
+                raise ValueError(f"112G 预设不能修改 {key}，请切换到自定义设置")
+        data = SERDES_112G
     name, sweep = (str(data.get(k) or "").strip() for k in ("setupName", "sweepName"))
-    if not name or not sweep or data.get("mode") not in ("existing", "custom"):
-        raise ValueError("请指定 Setup、Sweep 名称及 existing 或 custom 模式")
+    if not name or not sweep or data.get("mode") not in ("existing", "custom", "serdes112g"):
+        raise ValueError("请指定 Setup、Sweep 名称及 serdes112g、existing 或 custom 模式")
     if data["mode"] == "existing":
         return name, sweep, None
     try:
@@ -39,7 +48,7 @@ def _config(task):
         raise ValueError("扫频范围不能被步长整除，请修改截止频率或步长")
     mode = ("kSingle", "kBroadband", "kMultiFrequencies")[min(len(freq), 3) - 1]
     return name, sweep, dict(start=float(start), stop=float(stop), count=int(intervals) + 1,
-                             step=float(step), mode=mode, freq=[float(v) for v in freq])
+                             step=float(step), mode=mode, preset=preset, freq=[float(v) for v in freq])
 
 
 def _props(spec):
@@ -63,9 +72,33 @@ def _options(label, **values):
     return ["NAME:" + label, *(v for k, value in values.items() for v in (k + ":=", value))]
 
 
+def _apply_serdes(app):
+    """仅向当前绑定的空白设计写入录制参数。保留 Add 里有序的重复键。"""
+    args = json.loads(Path(__file__).with_name("serdes_112g.json").read_text(encoding="utf-8"))
+    design = app.odesign
+    module = design.GetModule("SolveSetups")
+    before = module.GetSetups()
+    if before is None or before is False:
+        raise RuntimeError("AEDT 未返回已有 Setup 列表，未写入 112G 预设")
+    if before:
+        raise ValueError("设计中已有 Setup，112G 预设不会改写原设置。请改用已有设置或提供空白副本")
+    if design.DesignOptions(*args["DesignOptions"]) is False:
+        raise RuntimeError("AEDT DesignOptions 写入失败")
+    if design.EditHfssExtents(*args["EditHfssExtents"]) is False:
+        raise RuntimeError("AEDT EditHfssExtents 写入失败")
+    if module.Add(*args["Add"]) is False or list(module.GetSetups() or []) != ["Setup1"]:
+        raise RuntimeError("AEDT 未按 112G 预设建立 Setup1")
+    if module.AddSweep(*args["AddSweep"]) is False or list(module.GetSweeps("Setup1") or []) != ["Sweep1"]:
+        raise RuntimeError("AEDT 未按 112G 预设建立 Sweep1")
+    # PyAEDT 的 Setup3DLayout.props 和 sweeps 取自已保存的工程，重开后再执行 verify。
+    return dict(setup="已建立 112G SerDes 的 Setup1 / Sweep1，待重开回读")
+
+
 def apply(app, task):
-    """只在空白求解设置上应用设计级默认值。已有同名配置只核对。"""
+    """112G 预设只写空白设计。自定义模式已有同名配置时只核对。"""
     name, sweep_name, spec = _config(task)
+    if spec and spec["preset"]:
+        return _apply_serdes(app)
     names = app.setup_names
     if not spec or name in names:
         return verify(app, task)
@@ -113,6 +146,46 @@ def _check_adaptive(spec, mode, rows):
     return freq
 
 
+def _matches_sweep(data, spec):
+    parts = data.split()
+    if len(parts) != 4:
+        return False
+    kind, start, stop, interval = parts
+    try:
+        if not (math.isclose(_ghz(start), spec["start"]) and math.isclose(_ghz(stop), spec["stop"])):
+            return False
+        if kind == "LINC":
+            return int(interval) == spec["count"]
+        return kind == "LIN" and math.isclose(_ghz(interval) * 1000, spec["step"])
+    except ValueError:
+        return False
+
+
+def _verify_serdes(design, props, sw):
+    """验证重开后的设计级网格、介质与空气盒，以及录制的关键求解选项。"""
+    bounds = design.get("Layout", {}).get("HfssExportInfo", {})
+    checks = (
+        (design.get("AdvancedSettings", {}), dict(MeshingMethod="PhiPlus", CausalMaterials=True,
+                                                  ExportAfterSolve=False)),
+        (bounds, dict(ExtentType="BboxExtent", DielExtentType="BboxExtent", UseRadBound=True,
+                      OpenRegionType="Radiation", SyncZExt=True)),
+        (props.get("AdvancedSettings", {}), dict(GapPortCalibration=True, SolverType="Direct Solver")),
+        (sw, dict(GenerateSurfaceCurrent=False, UseComputeDC=False, InterpUseSMatrix=True)),
+    )
+    for group, fields in checks:
+        for key, expected in fields.items():
+            if group.get(key) != expected:
+                raise RuntimeError(f"112G 预设 {key} 回读为 {group.get(key)!r}，预期 {expected!r}")
+    # PyAEDT 读取 .aedt 后将尺寸表示为 ["Ext='0.1mm'", "Dim=true"]。
+    for key, mm in (("DielExt", 0.1), ("AirHorExt", 3), ("AirPosZExt", 3), ("AirNegZExt", 3)):
+        value = bounds.get(key, [])
+        if not isinstance(value, (list, tuple)) or len(value) != 2 or value[1] != "Dim=true":
+            raise RuntimeError(f"112G 预设 {key} 不是绝对尺寸，实际为 {value!r}")
+        match = re.fullmatch(r"Ext='([0-9.eE+-]+)(mm|um|m)'", value[0])
+        if not match or not math.isclose(float(match[1]) * {"mm": 1, "um": 0.001, "m": 1000}[match[2]], mm):
+            raise RuntimeError(f"112G 预设 {key} 回读为 {value!r}，预期 {mm} mm")
+
+
 def verify(app, task):
     """读取当前会话中的原生 Setup 和 Sweep 对象，支持保存后重开。"""
     name, sweep_name, spec = _config(task)
@@ -131,14 +204,14 @@ def verify(app, task):
     summary = f"已回读 {setup.name} / {sweep.name}，{sw.get('FreqSweepType', '扫频')} {data}"
     result = dict(setup=summary)
     if spec:
-        parts = data.split()
-        if (len(parts) != 4 or parts[0] != "LINC" or int(parts[3]) != spec["count"]
-                or not math.isclose(_ghz(parts[1]), spec["start"])
-                or not math.isclose(_ghz(parts[2]), spec["stop"])):
+        if not _matches_sweep(data, spec):
             raise RuntimeError(f"扫频范围或点数与配置不符，实际为 {data}")
         for key, value in dict(_SWEEP, FreqSweepType="kInterpolating").items():
             if sw.get(key) != value:
                 raise RuntimeError(f"{sweep_name} 的 {key} 回读为 {sw.get(key)!r}，预期 {value!r}")
+        if spec["preset"]:
+            _verify_serdes(app.design_properties, props, sw)
+            result["setup"] += "，112G SerDes 预设，PhiPlus，介质 0.1 mm，空气盒 3 mm"
         curve = props.get("CurveApproximation", {})
         if props.get("ViaNumSides") != 12 or curve.get("ArcAngle") != "10deg" or curve.get("MaxPoints") != 12:
             raise RuntimeError(f"{name} 的过孔边数或圆弧网格回读不符")

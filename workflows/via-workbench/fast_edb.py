@@ -341,12 +341,12 @@ def apply(aedb: Path, task: dict, version: str) -> dict:
 
 
 def verify(aedb: Path, task: dict, version: str) -> dict:
-    """AEDT 关闭后重新核对孔、焊球并收集双端口证据。"""
+    """AEDT 关闭后重新核对孔、焊球与求解设置并收集双端口证据。"""
+    from fast_setup import verify_edb
+
     with _open(aedb, version, True) as db:
         result = _read(db, _plan(db, task))
         if task.get("stackupFile"):
             result.update(_stackup(db, task["stackupFile"]))
-        if task["modelInputs"].get("setup"):
-            from fast_setup import verify_edb
-            result["setupReadback"] = verify_edb(db, task)
+        result["setupReadback"] = verify_edb(db, task)
         return result

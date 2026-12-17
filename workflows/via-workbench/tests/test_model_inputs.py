@@ -66,6 +66,42 @@ class ModelInputs(unittest.TestCase):
         self.assertTrue(self.plan()["ready"])
         self.assertEqual(self.plan()["nextKey"], "")
 
+    def test_omitted_setup_uses_preset_and_round_trips_without_manual_fields(self):
+        for old in ({}, {"setup": {}}, {"setup": {"mode": " ", "setupName": ""}}):
+            with self.subTest(old=old):
+                self.task["modelInputs"] = deepcopy(old)
+                plan = self.plan()
+                self.assertIn("setup", plan["readyKeys"])
+                self.assertEqual(ET.fromstring(plan["xml"]).find("setup").attrib, {"mode": "serdes112g"})
+                self.assertEqual(self.task["modelInputs"], old)
+        self.assertFalse(self.config.exists())
+        self.apply(upload('<viaModel version="1"><copper mode="keep"/></viaModel>'))
+        self.assertEqual(self.task["modelInputs"]["setup"], dict(mode="serdes112g", setupName="Setup1",
+                         sweepName="Sweep1", startGHz="0", stopGHz="67", stepMHz="50", adaptiveGHz="5,67"))
+        before = self.config.read_bytes()
+        self.apply(upload(before))
+        self.assertEqual(self.config.read_bytes(), before)
+        self.reject(upload('<viaModel version="1"><setup mode="serdes112g" stopGHz="30"/></viaModel>'))
+        self.reject(dict(action="modelInputs", key="setup", values=dict(mode="serdes112g", setupName="Other")))
+
+    def test_setup_preset_switch_never_patches_existing_or_partial_inputs(self):
+        self.save("copper", mode="keep")
+        for attr in (dict(mode="existing", setupName="A", sweepName="B"),
+                     dict(mode="custom", startGHz="2"), dict(stopGHz="20")):
+            with self.subTest(attr=attr):
+                self.save("setup", mode="serdes112g")
+                xml = ET.Element("viaModel", version="1")
+                ET.SubElement(xml, "setup", attr)
+                self.apply(upload(ET.tostring(xml)))
+                self.apply(upload('<viaModel version="1"><setup mode="" sweepName=""/></viaModel>'))
+                self.apply(upload('<viaModel version="1"><copper mode="keep"/></viaModel>'))
+                self.assertEqual(self.task["modelInputs"]["setup"], attr)
+                self.assertEqual(bool(self.plan()["issues"]["setup"]), attr.get("mode") != "existing")
+        example = Path(mi.__file__).with_name("model-inputs.example.xml").read_bytes()
+        self.assertEqual(ET.fromstring(example).find("setup").attrib, dict(mode="serdes112g"))
+        self.apply(upload(example))
+        self.assertEqual(self.task["modelInputs"]["setup"], mi.SERDES_112G)
+
     def test_form_replaces_group_and_import_merges_nonempty_values(self):
         self.task.update(model="已有工程", route="L3")
         self.save("drill", signalMm=".18", groundMm="na", backdrill="none")

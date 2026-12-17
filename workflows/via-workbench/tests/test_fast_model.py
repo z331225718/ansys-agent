@@ -39,9 +39,7 @@ class FastModelTests(unittest.TestCase):
             drill=dict(signalMm="0.21", groundMm="0.29", backdrill="top", toLayer="L3", toolMm="0.32", stubMil="6"),
             copper=dict(mode="keep"),
             component=dict(kind="bga", d1Um="250", dmaxUm="330", heightUm="260", reference="GND"),
-            trace=dict(mode="existing", impedanceOhm="95", reference="L2", trim="keep"),
-            setup=dict(mode="custom", setupName="S", sweepName="F", startGHz="0", stopGHz="20",
-                       stepMHz="100", adaptiveGHz="2,15")))
+            trace=dict(mode="existing", impedanceOhm="95", reference="L2", trim="keep")))
         self.assertTrue(self.state["nativePlan"]["available"], self.state["nativePlan"])
         self.task = self.state["task"]
         self.args = (8770, self.task["id"], self.state["revision"], self.task["modelInputHash"])
@@ -61,8 +59,27 @@ class FastModelTests(unittest.TestCase):
         self.assertIn("写入叠层", state["dag"]["headline"])
         return dict(details=list(fast.FIELDS), validated=True, solved=False)
 
+    def test_custom_override_remains_available_and_invalidates_preset_receipt(self):
+        custom = dict(mode="custom", setupName="S", sweepName="F", startGHz="0", stopGHz="20",
+                      stepMHz="100", adaptiveGHz="2,15")
+        state = self.act("modelImport", **flow.inputs(setup=custom))
+        info = fast.sync.summary(state)
+        self.assertNotEqual(info["modelInputHash"], self.args[-1])
+        self.assertTrue(info["nativePlan"]["available"], info["nativePlan"])
+        self.assertEqual(info["modelInputs"]["setup"], custom)
+        with patch.object(fast.sync, "call", self.api), patch.object(fast, "build", self.fake_build):
+            with self.assertRaises(ValueError):
+                fast.run(8770, info["id"], info["revision"], self.args[-1])
+            result = fast.run(8770, info["id"], info["revision"], info["modelInputHash"])
+        self.assertTrue(result["validated"])
+        self.assertFalse(result["solved"])
+        self.assertEqual(self.wb.state()["task"]["phase"], 1)
+
     def test_commit_and_review(self):
-        self.assertTrue(fast.sync.summary(self.state)["nativePlan"]["available"])
+        info = fast.sync.summary(self.state)
+        self.assertTrue(info["nativePlan"]["available"])
+        self.assertEqual(info["modelInputs"]["setup"]["mode"], "serdes112g")
+        self.assertIn("via_workbench_build", info["configHint"])
         with patch.object(fast.sync, "call", self.api), patch.object(fast, "build", self.fake_build):
             result = fast.run(*self.args)
             self.assertEqual(result["revision"], self.args[2] + 1)

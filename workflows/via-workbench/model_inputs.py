@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from xml.etree import ElementTree as ET
 
 from evidence import require
+from fast_setup import SERDES_112G
 
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -31,7 +32,7 @@ HINTS = {
     "copper": "mode 选 keep/inspect/ground。等效接地需填区域网络和参考地。",
     "component": "kind 选 bga/bump/connector，均填参考地。bga 填三项尺寸，bump 填直径和高度，单位 μm。连接器填写模型。",
     "trace": "双 Edge。mode 选 existing/synthesize，均填阻抗 Ω 和参考层或网络。合成时填间距 mil、频率 GHz。trim 选 auto/keep。",
-    "setup": "mode 选 existing/custom。均填设置和扫频名。自定义时填起止 GHz、步长 MHz、自适应 GHz，多个频点以逗号分隔。仅 Validate。",
+    "setup": "选填。留空保留已有设置，新任务默认 serdes112g。existing/custom 需指定设置和扫频名。custom 另填起止 GHz、步长 MHz、自适应 GHz（逗号分隔）。仅 Validate。",
 }
 CHOICES = {
     ("drill", "backdrill"): "bottom top none",
@@ -39,7 +40,7 @@ CHOICES = {
     ("component", "kind"): "bga bump connector",
     ("trace", "mode"): "existing synthesize",
     ("trace", "trim"): "auto keep",
-    ("setup", "mode"): "existing custom",
+    ("setup", "mode"): "serdes112g existing custom",
 }
 NUMBERS = {
     "signalMm": "信号孔径", "groundMm": "地孔径", "toolMm": "背钻刀径", "stubMil": "残桩",
@@ -57,7 +58,8 @@ def _xml(groups, board, template=False):
         if template:
             root.append(ET.Comment(" " + HINTS[key] + " "))
         attrs = groups.get(key, {})
-        ET.SubElement(root, key, {name: attrs.get(name, "") for name in fields.split()})
+        names = ["mode"] if key == "setup" and attrs.get("mode") == "serdes112g" else fields.split()
+        ET.SubElement(root, key, {name: attrs.get(name, "") for name in names})
     ET.indent(root)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True).decode() + "\n"
 
@@ -106,8 +108,16 @@ def _stackup(root):
     return len(layers)
 
 
+def setup_defaults(values):
+    """只对缺失或空白的设置启用预设。用户已填部分参数时保留原值并提示补齐。"""
+    if not any(str(v).strip() for v in values.values()):
+        return SERDES_112G.copy()
+    return values
+
+
 def _groups(task):
     groups = {key: dict(values) for key, values in task.get("modelInputs", {}).items()}
+    groups["setup"] = setup_defaults(groups.get("setup", {}))
     if not task.get("boardId") and "cut" not in groups:
         groups["cut"] = {k: task[k] for k in ("model", "route") if task.get(k)}
     return groups
@@ -147,6 +157,10 @@ def _values(key, attrs):
             options = CHOICES[key, field]
             require(value in options.split(), f"{field} 请选择 {' / '.join(options.split())}")
         values[field] = value
+    if key == "setup" and values.get("mode") == "serdes112g":
+        require(all(SERDES_112G.get(k) == v for k, v in values.items()),
+                "112G SerDes 预设的参数固定，如需修改请将 setup 的 mode 设为 custom")
+        return SERDES_112G.copy()
     return values
 
 
@@ -165,6 +179,9 @@ def _merge(task, groups, root):
         previous = groups.get(key, {})
         if _locked(task, key):
             require(all(previous.get(k) == v for k, v in values.items()), f"{key} 已完成或由源板控制，不可修改")
+        elif key == "setup" and "serdes112g" in (previous.get("mode"), values.get("mode")):
+            # 切换模式时不把预设参数混入手填设置，尤其不能替缺少数据的 custom 补齐频点。
+            groups[key] = values
         else:
             groups[key] = {**previous, **values}
 
@@ -306,7 +323,7 @@ def apply(task, folder, body):
         key = body.get("key")
         values = _values(key, body.get("values"))
         require(not _locked(task, key), "该步骤已完成或由源板控制，不可修改")
-        groups[key] = values
+        groups[key] = setup_defaults(values) if key == "setup" else values
         label = ("局部工程", "叠层与材料", "孔径与背钻", "局部电源铜皮", "器件端口", "走线端口", "求解设置")
         message = f"已保存{label[KEYS.index(key)]}的建模输入"
     elif op == "modelImport":

@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 HERE = Path(__file__).resolve().parent
 WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.md .gitignore evidence.py scoring.py start.cmd serve.py workflow.py sync.py configs.py bundle.py
     task_removal.py tests/test_task_removal.py
-    fast_model.py fast_edb.py fast_ports.py fast_setup.py
+    fast_model.py fast_edb.py fast_ports.py fast_setup.py serdes_112g.json
     tests/test_fast_model.py tests/test_fast_edb.py tests/test_fast_ports.py tests/test_fast_setup.py
     model_inputs.py model-inputs.example.xml web/model-inputs.js web/model-inputs.css
     tests/test_model_inputs.py tests/test_model_flow.py
@@ -45,7 +45,7 @@ WELCOME = """# HFSS 3D Layout 过孔优化工作台
 - [建模配置示例](workflows/via-workbench/model-inputs.example.xml)
 - [优化配置示例](.agents/skills/hfss-via-optimization/config.example.xml)
 
-建模时可直接填写各步表单，也可修改示例并另存为 `model-inputs.xml`，点击「导入建模配置」。在「叠层与材料」另行上传真实叠层 XML。等参数就绪后，将指令交给助手在工作副本中执行并回读。审模通过后再用 `config.xml` 指定优化门限。
+建模时可直接填写各步表单，也可修改示例并另存为 `model-inputs.xml`，点击「导入建模配置」。在「叠层与材料」另行上传真实叠层 XML。新建模型默认使用内置 112G SerDes 求解设置，无需填写扫频或提供脚本。参数就绪后，将指令交给助手在工作副本中执行并回读。审模通过后再用 `config.xml` 指定优化门限。
 
 独立模式的记录存放在 `workflows/via-workbench/.via-workbench`。DSH 默认将记录保存在对应 profile 的独立数据目录。新项目的源板、整板及局部副本、任务配置存入所选项目目录下的 boards/ 和 tasks/。旧数据不自动搬迁。对外分享请使用未使用过的原始分发包。
 """

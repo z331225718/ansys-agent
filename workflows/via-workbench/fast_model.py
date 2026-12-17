@@ -14,6 +14,7 @@ import traceback
 import uuid
 
 import sync
+from model_inputs import setup_defaults
 
 VERSION = "2026.1"
 FIELDS = ("stackup", "drill", "copper", "component", "trace", "setup")
@@ -47,8 +48,9 @@ def plan(task, inputs):
         return no("需检查或修改铜皮，请按步骤核对连接")
     if values["trace"]["mode"] != "existing" or not (task.get("route") or values["drill"].get("toLayer")):
         return no("快速建模需已有线宽和明确的出线层")
-    if values["drill"]["signalMm"] == "na" or values["setup"]["mode"] != "custom":
-        return no("快速建模需信号深孔与自定义求解设置")
+    setup_mode = setup_defaults(values.get("setup", {})).get("mode")
+    if values["drill"]["signalMm"] == "na" or setup_mode not in ("serdes112g", "custom"):
+        return no("快速建模需信号深孔，并选用内置 112G SerDes 或自定义求解设置")
     return dict(available=True, reason="可一次完成叠层、深孔、焊球、端口、求解设置和 Validate，完成后等待审模")
 
 
@@ -153,20 +155,21 @@ def build(t, out, mark):
 
     try:
         check(app)
-        mark("导入叠层和求解设置")
+        mark("导入叠层")
         editor = app.modeler.oeditor
         require(editor.ImportStackupXML(str(out / "stackup.xml")) is not False, "叠层导入失败")
         solder = app.oproject.GetDefinitionManager().GetManager("Material").GetData("solder")
         require(solder and "conductivity" in str(list(solder)).lower(), "未找到 solder 的电导率")
-        fast_setup.apply(app, t)
         save_close(app)
         mark("写入并复核深孔、背钻和焊球")
         initial = fast_edb.apply(db, t, VERSION)
         mark("设置器件端、双 Edge 走线端和差分对")
         app = reopen()
         fast_ports.apply(app, t)
+        mark("应用求解设置")
+        fast_setup.apply(app, t)
         save_close(app)
-        mark("重开复核端口并执行 Validate")
+        mark("重开复核端口、求解设置并执行 Validate")
         app = reopen()
         # 让 AEDT 自身刷新首次保存的延迟端口类型，避免重写 HFSS Type 破坏自动参考面。
         if b"HFSSPortType='Invalid'" in project.read_bytes():

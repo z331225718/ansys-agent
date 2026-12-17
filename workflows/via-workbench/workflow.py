@@ -66,6 +66,7 @@ def create(body, context=False):
         log(t, "导入已审模型", "已核对本地签收记录和文件摘要" if approved else
             evidence(body, "evidence", "审模备注", optional=True) or f"登记已有审模版本 {t['version']}")
     else:
+        t["modelInputs"] = {"setup": model_inputs.setup_defaults({})}
         log(t, "建立任务", t["refdes"] + " · " + t["interface"] + " · 单个器件区域")
     return t
 
@@ -174,6 +175,15 @@ def migrate_task(t):
     if (t.get("observation") and not t["submission"] and not t["intent"] and not t["trial"]
             and not valid_observation(t, t.get("frozenValues") or {})):
         t.update(observation=None, resumeVersion=(t["best"] or {}).get("version"))
+    if t["phase"] == 0:
+        # 只补未完成任务的空设置。保留原 XML 和文件摘要，拒收旧输入的回执。
+        groups = t.get("modelInputs", {})
+        setup = model_inputs.setup_defaults(groups.get("setup", {}))
+        if setup != groups.get("setup"):
+            bound = t.get("modelInputHash") and t["modelInputHash"] == _input_hash(t)
+            t["modelInputs"] = dict(groups, setup=setup)
+            if bound:
+                t["modelInputHash"] = _input_hash(t)
 
 
 def adjustment(body, values):

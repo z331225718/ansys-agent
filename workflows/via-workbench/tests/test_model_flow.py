@@ -76,6 +76,31 @@ class ModelFlowTests(unittest.TestCase):
         self.assertEqual(state["modelPlan"]["nextKey"], "stackup")
         return self.act("stackupUpload", **upload())
 
+    def test_default_setup_in_new_task_and_legacy_xml_without_disk_migration(self):
+        state = self.wb.state()
+        self.assertEqual(state["task"]["modelInputs"]["setup"]["mode"], "serdes112g")
+        self.assertIn("112G SerDes", sync.summary(state)["configHint"])
+        self.assertFalse(Path(state["modelPlan"]["xmlPath"]).exists())
+        self.complete_inputs()
+        db = self.wb.read()
+        task = db["tasks"][db["current"]]
+        del task["modelInputs"]["setup"]
+        xml = Path(state["modelPlan"]["xmlPath"])
+        old = workflow.model_inputs._xml(task["modelInputs"], False).encode()
+        xml.write_bytes(old)
+        task["modelInputsSha256"] = hashlib.sha256(old).hexdigest()
+        self.wb.write(db)
+        before = self.wb.file.read_bytes()
+        restored = self.wb.state()
+        info = sync.summary(restored)
+        self.assertEqual(info["modelInputs"]["setup"]["mode"], "serdes112g")
+        self.assertTrue(info["modelPlan"]["ready"])
+        self.assertNotEqual(info["modelInputHash"], task["modelInputHash"])
+        self.assertEqual(self.wb.file.read_bytes(), before)
+        self.assertEqual(xml.read_bytes(), old)
+        self.reject("step", detail="旧参数回读", modelInputHash=task["modelInputHash"])
+        self.assertEqual(self.step("局部模型回读")["task"]["steps"], ["局部模型回读"])
+
     def test_partial_import_merges_attributes_and_persists_without_progress(self):
         initial = self.wb.state()["modelPlan"]
         self.assertEqual(initial["nextKey"], "cut")

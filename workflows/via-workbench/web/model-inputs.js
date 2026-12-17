@@ -9,7 +9,7 @@ const modelInputs=(()=>{
     copper:'指定局部电源铜皮的处理方式。先核对原始网络、悬空铜和回流路径。',
     component:'按器件图纸设置本端结构和参考地。核对焊盘、接触面与端口是否重叠。',
     trace:'选择切边出线方式。走线端使用双 Edge 端口，需核对 P/N 极性、参考和去嵌。',
-    setup:'指定 HFSS 3D Layout 的 Setup 和 Sweep。建模止于 Validate，不启动求解。'
+    setup:'建模时应用所选设置，回读并执行 Validate，不启动求解。'
   };
   const readbacks={
     cut:['已核实的局部范围','器件端、保留范围与回流边界'],
@@ -53,9 +53,9 @@ const modelInputs=(()=>{
       ['frequencyGHz','设计频率 (GHz)','','mode:synthesize']
     ],
     setup:[
-      ['mode','求解设置',{existing:'沿用已有设置',custom:'自定义设置'}],
-      ['setupName','Setup 名称'],
-      ['sweepName','Sweep 名称'],
+      ['mode','求解设置',{serdes112g:'112G SerDes（内置）',existing:'沿用已有设置',custom:'自定义设置'}],
+      ['setupName','Setup 名称','','mode:existing,custom'],
+      ['sweepName','Sweep 名称','','mode:existing,custom'],
       ['startGHz','起始频率 (GHz)','','mode:custom'],
       ['stopGHz','截止频率 (GHz)','','mode:custom'],
       ['stepMHz','扫频步长 (MHz)','','mode:custom'],
@@ -69,10 +69,18 @@ const modelInputs=(()=>{
   const done=key=>keys.indexOf(key)<t.steps.length;
   const ready=key=>db.modelPlan.readyKeys.includes(key);
   const canRecord=()=>!(t.modelInputHash||t.modelInputsSha256)||ready(current());
+  function usingPreset(){
+    const setup=t.modelInputs?.setup||{};
+    return setup.mode==='serdes112g'||!Object.values(setup).some(v=>String(v).trim())
+  }
+  const presetSummary=()=>
+    pair('设置与扫频','Setup1 / Sweep1')+pair('宽带自适应','5–67 GHz · ΔS 0.02 · 最多 20 次')+
+    pair('插值扫频','0–67 GHz · 间隔 50 MHz')+pair('设计网格','Phi Plus');
   function inputRow([name,label,options,condition],values){
     const value=values[name]||'';
+    const placeholder=options?.serdes112g&&Object.hasOwn(options,value)?'':'<option value="">请选择</option>';
     const editable=typeof options==='object'?
-      `<label>${esc(label)}<select name="${name}"><option value="">请选择</option>${Object.entries(options).map(([key,text])=>
+      `<label>${esc(label)}<select name="${name}">${placeholder}${Object.entries(options).map(([key,text])=>
         `<option value="${key}" ${key===value?'selected':''}>${esc(text)}</option>`).join('')}</select></label>`:
       field(label,name,options||'',false,'text',value,'autocomplete="off"');
     return `<div class="mi-control" ${condition?`data-when="${condition}"`:''}>${editable}</div>`
@@ -111,7 +119,8 @@ const modelInputs=(()=>{
   }
   function editor(active){
     const key=selected,i=keys.indexOf(key),completed=done(key);
-    const values={...(t.modelInputs?.[key]||{})};
+    // A preset has fixed parameters. They must not silently fill an existing or custom setup.
+    const values=key==='setup'&&usingPreset()?{mode:'serdes112g'}:{...(t.modelInputs?.[key]||{})};
     if(key==='cut'&&!t.modelInputs?.cut)Object.assign(values,{model:t.model,route:t.route});
     const header=head(`${i+1} · ${esc(title(key))}`,tag(status(key),completed||ready(key)?'green':'amber'));
     const recut=t.boardId&&t.steps.length===1&&t.cut?.autoVerified&&t.cut.status==='ready';
@@ -124,7 +133,10 @@ const modelInputs=(()=>{
       <p>${esc(instructions[key])}</p>
       ${key==='stackup'?stackup(active):''}
       ${(key==='stackup'||key==='drill')&&t.route?`<p>目标出线层 · ${esc(t.route)}</p>`:''}
-      <fieldset id="mi-fields" ${active?'':'disabled'}>${controls[key].map(row=>inputRow(row,values)).join('')}</fieldset>
+      <fieldset id="mi-fields" ${active?'':'disabled'}>${controls[key].map(row=>inputRow(row,values)).join('')}
+        ${key==='setup'?`<div class="mi-preset" data-when="mode:serdes112g">
+          <p>自动应用 Ansys 录制的预设，无需上传脚本或填写参数。</p>${presetSummary()}</div>`:''}
+      </fieldset>
       ${issues(key)}
       ${pager(active)}
       ${active&&recut&&key==='stackup'?btn('boards-box','调整裁剪范围','edit','plain'):''}
@@ -185,6 +197,11 @@ const modelInputs=(()=>{
         const display=typeof options==='object'&&Object.hasOwn(options,value)?options[value]:value;
         fields.push(pair(row[1],display))
       }
+      if(key==='setup'&&fields.length&&!done(key)){
+        const preset=group.getAttribute('mode')?.trim()==='serdes112g';
+        if(preset&&fields.length===1)fields.push(presetSummary());
+        if(preset!==usingPreset())fields.push('<p>切换预设将替换此任务的求解参数。</p>')
+      }
       if(fields.length)rows.push(`<details open><summary>${esc(title(key))}${done(key)?' · 已完成，不可覆盖':''}</summary>${fields.join('')}</details>`)
     }
     if(!rows.length)throw Error('配置中没有可导入的值，请先填写模板。');
@@ -216,7 +233,7 @@ const modelInputs=(()=>{
         }
         const xml=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(data),ch=>ch.charCodeAt(0)));
         box('预览建模配置',pair('文件',file.name)+
-          '<p>以下非空字段将合并到当前任务，空值保留原设置。已完成的步骤不能修改。导入后请补齐缺项并单独上传实际叠层文件。</p>'+
+          '<p>以下非空字段将合并到当前任务。已完成的步骤不能修改。导入后请补齐缺项并单独上传实际叠层文件。</p>'+
           `<div class="mi-preview">${preview(xml)}</div>`,'合并配置','mi-import');
         imports.set($('#form'),{payload,revision})
       }catch(err){notify(err instanceof TypeError?'请将 XML 另存为 UTF-8 后再导入。':err.message)}
@@ -258,7 +275,9 @@ const modelInputs=(()=>{
   function updateFields(fields){
     for(const row of fields.querySelectorAll('[data-when]')){
       const [name,options]=row.dataset.when.split(':');
-      row.hidden=!options.split(',').includes(fields.elements.namedItem(name).value)
+      const value=fields.elements.namedItem(name).value;
+      // Keep partially imported setup values visible until a mode is chosen.
+      row.hidden=selected==='setup'&&!value?row.classList.contains('mi-preset'):!options.split(',').includes(value)
     }
   }
   function bind(){
@@ -342,5 +361,5 @@ const modelInputs=(()=>{
     if(op==='mi-import'||op==='mi-stackup')return chooseFile(op);
     if(op==='mi-result'&&canRecord())return readback();
   }
-  return {render,click,submit,bind}
+  return {render,click,submit,bind,usingPreset}
 })();

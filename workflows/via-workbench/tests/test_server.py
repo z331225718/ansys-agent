@@ -89,6 +89,21 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(info, dict(before, ui="ffeeddccbbaa"))
             self.assertIn(b'app.js?v=ffeeddccbbaa', self.request("/")[2])
 
+    def test_preset_is_part_of_backend_fingerprint(self):
+        root = self.workbench.root
+        (root / "dsh").mkdir()
+        (root / "dsh/package.json").write_bytes(b'{"version":"1.2.5"}')
+        for name in ("index.js", "client.js"):
+            (root / "dsh" / name).touch()
+        preset = root / "serdes_112g.json"
+        with patch.object(serve, "ROOT", root):
+            preset.write_bytes(b'{"stepMHz":50}')
+            before = serve.disk_build()
+            preset.write_bytes(b'{"stepMHz":100}')
+            after = serve.disk_build()
+        self.assertNotEqual(before["backend"], after["backend"])
+        self.assertEqual(before["plugin"], after["plugin"])
+
     def test_build_fingerprint_normalizes_windows_line_endings(self):
         path = self.workbench.root / "sample.js"
         path.write_bytes(b"demo\r\n")

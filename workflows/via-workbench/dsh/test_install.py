@@ -34,7 +34,8 @@ class InstallationTests(unittest.TestCase):
             b'- insert:\n    - id: via-workbench\n      dir: __SKILL_DIR__\n')
         self.source.joinpath("index.js").write_bytes(b"host")
         self.source.joinpath("client.js").write_bytes(b"client")
-        self.source.parent.joinpath("serve.py").touch()
+        for name in ("serve.py", "fast_setup.py", "serdes_112g.json"):
+            self.source.parent.joinpath(name).touch()
         self.skills = self.root / ".agents/skills"
         for name in (install.INITIAL, install.OPTIMIZE):
             skill = self.skills / name
@@ -111,6 +112,21 @@ class InstallationTests(unittest.TestCase):
         clean = json.loads(self.package.read_bytes())
         self.assertEqual(clean["dsh"]["profile"]["bundles"], ["old", "other"])
         self.assertEqual(clean["dependencies"], {"old": "1", "other": "local"})
+
+    def test_incomplete_preset_stops_install_and_upgrade_but_allows_uninstall(self):
+        preset = self.source.parent / "serdes_112g.json"
+        preset.unlink()
+        with self.assertRaisesRegex(ValueError, "serdes_112g"):
+            self.call_installer("install")
+        self.assertFalse(self.bundle.exists())
+        preset.touch()
+        self.call_installer("install")
+        preset.unlink()
+        for command in ("check", "install"):
+            with self.assertRaisesRegex(ValueError, "serdes_112g"):
+                self.call_installer(command)
+        self.assertTrue(self.call_installer("uninstall")["changed"])
+        self.assertEqual(self.package.read_bytes(), self.original)
 
     def test_requires_two_isolated_skills(self):
         for name in (install.INITIAL, install.OPTIMIZE):
