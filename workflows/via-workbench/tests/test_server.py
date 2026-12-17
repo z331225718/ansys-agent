@@ -1,0 +1,176 @@
+"""Exercise the HTTP boundary without opening any real workbench records."""
+import io
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+
+spec = spec_from_file_location("via_server", Path(__file__).resolve().parents[1] / "serve.py")
+serve = module_from_spec(spec)
+with patch.dict(sys.modules, workflow=SimpleNamespace(Workbench=Mock()), configs=SimpleNamespace()):
+    spec.loader.exec_module(serve)
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.workbench = Mock()
+        self.workbench.state.return_value = {"name": "本机记录"}
+        logs = patch.object(serve.Handler, "log_message")
+        logs.start()
+        self.addCleanup(logs.stop)
+        self.server = serve.WorkbenchServer(0)
+        self.server.workbench = self.workbench
+        self.addCleanup(self.server.server_close)
+        self.host, self.port = self.server.server_address
+        self.origin = f"http://{self.host}:{self.port}"
+        thread = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, path, body=None, **headers):
+        client = HTTPConnection(self.host, self.port, timeout=3)
+        try:
+            if body is not None:
+                headers.setdefault("Content-Type", "application/json; charset=utf-8")
+            client.request("GET" if body is None else "POST", path, body=body, headers=headers)
+            response = client.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            client.close()
+
+    def test_read_and_act_use_same_workbench_and_forward_entire_request(self):
+        self.assertEqual(self.host, "127.0.0.1")
+        status, headers, data = self.request("/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data), self.workbench.state.return_value)
+        self.assertIn("no-store", headers["Cache-Control"])
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        body = {"action": "record", "revision": 3, "notes": ["已审模"]}
+        self.workbench.act.return_value = {"revision": 4}
+        raw = json.dumps(body, ensure_ascii=False).encode()
+        status, _, data = self.request("/api/action", raw, Origin=self.origin)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data), {"revision": 4})
+        self.workbench.act.assert_called_once_with(body)
+
+    def test_read_waits_for_active_write(self):
+        writing, reading, release = threading.Event(), threading.Event(), threading.Event()
+
+        def write(body):
+            writing.set()
+            release.wait(3)
+            return {"revision": 4}
+
+        def read():
+            reading.set()
+            return {"revision": 4}
+
+        self.workbench.act.side_effect = write
+        self.workbench.state.side_effect = read
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            update = pool.submit(self.request, "/api/action", b'{"action":"record"}')
+            try:
+                self.assertTrue(writing.wait(2))
+                query = pool.submit(self.request, "/api/state")
+                self.assertFalse(reading.wait(0.15))
+            finally:
+                release.set()
+            self.assertEqual(update.result()[0], 200)
+            self.assertEqual(query.result()[0], 200)
+            self.assertTrue(reading.is_set())
+
+    def test_static_assets_and_download_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            web = Path(folder)
+            for name in ("index.html", "style.css", "app.js", "private.txt"):
+                (web / name).write_bytes(name.encode())
+            template = web / "config.example.xml"
+            xml = '<!-- 过孔优化配置 --><viaOptimization version="1"/>'.encode("utf-8")
+            template.write_bytes(xml)
+            with patch.object(serve, "WEB", web), patch.object(
+                serve.configs, "template_path", return_value=template, create=True
+            ):
+                for route, name in (("/", "index.html"), ("/app.js?v=1", "app.js"), ("/style.css", "style.css")):
+                    status, _, data = self.request(route)
+                    self.assertEqual((status, data), (200, name.encode()))
+                status, headers, data = self.request("/api/template?file=private.txt")
+                self.assertEqual((status, data), (200, xml))
+                self.assertEqual(headers.get_content_type(), "application/xml")
+                self.assertEqual(headers.get_content_charset(), "utf-8")
+                self.assertEqual(headers["Content-Disposition"], 'attachment; filename="config.example.xml"')
+                for route in ("/config.example.xml", "/private.txt", "/../serve.py", "/%2e%2e/serve.py", "/api/action"):
+                    self.assertEqual(self.request(route)[0], 404)
+
+    def test_host_and_origin_must_be_local_and_match(self):
+        for headers in (
+            {"Host": "invalid.example"},
+            {"Host": "localhost:1"},
+            {"Origin": "null"},
+            {"Origin": self.origin + ".example"},
+            {"Origin": f"http://localhost:{self.port}"},
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.request("/api/state", **headers)[0], 403)
+                self.assertEqual(self.request("/api/action", b'{"action":"record"}', **headers)[0], 403)
+        self.workbench.state.assert_not_called()
+        self.workbench.act.assert_not_called()
+
+    def test_reject_invalid_actions_before_calling_workbench(self):
+        for raw, headers, expected in (
+            (b"{", {}, 400),
+            (b"[]", {}, 400),
+            (b"{}", {}, 400),
+            (b'{"action":" "}', {}, 400),
+            (b'{"action":"record","value":NaN}', {}, 400),
+            (b'{"action":"record","value":1e500}', {}, 400),
+            (b"{}", {"Content-Type": "text/plain"}, 415),
+            (b"", {"Content-Length": str(6 * 1024 * 1024 + 1)}, 413),
+            (b"", {"Content-Length": "-1"}, 400),
+            (b"", {"Transfer-Encoding": "chunked"}, 400),
+        ):
+            with self.subTest(raw=raw, headers=headers):
+                status, _, data = self.request("/api/action", raw, **headers)
+                self.assertEqual(status, expected)
+                self.assertIn("error", json.loads(data))
+        self.workbench.act.assert_not_called()
+
+    def test_value_errors_are_visible_and_internal_errors_are_private(self):
+        self.workbench.act.side_effect = ValueError("修订号已过期")
+        status, _, data = self.request("/api/action", b'{"action":"record"}')
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(data), {"error": "修订号已过期"})
+        self.workbench.state.side_effect = RuntimeError("private_file_path")
+        status, _, data = self.request("/api/state")
+        self.assertEqual(status, 500)
+        self.assertIn("error", json.loads(data))
+        self.assertNotIn(b"private_file_path", data)
+
+    def test_cli_no_browser_and_busy_port(self):
+        output = io.StringIO()
+        with patch("sys.stdout", output), patch("sys.stderr", io.StringIO()), patch.object(
+            serve.webbrowser, "open"
+        ) as browser, patch.object(serve.WorkbenchServer, "serve_forever"):
+            serve.main(["--port", "0", "--no-browser"])
+            self.assertIn("http://127.0.0.1:", output.getvalue())
+            serve.Workbench.assert_called_with(Path(".via-workbench").resolve(), None)
+            serve.main(["--port", "0", "--root", "data", "--context", "context.json", "--no-browser"])
+            serve.Workbench.assert_called_with(Path("data").resolve(), Path("context.json").resolve())
+            serve.Workbench.reset_mock()
+            with self.assertRaises(SystemExit) as caught:
+                serve.main(["--port", str(self.port)])
+            self.assertEqual(caught.exception.code, 2)
+            serve.Workbench.assert_not_called()
+            browser.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

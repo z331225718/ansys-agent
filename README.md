@@ -1,8 +1,26 @@
-# hfss-via-opt-initial-modeling · HFSS 3D Layout 过孔优化初始模型建立
+# HFSS 3D Layout 过孔优化工作台
+
+本分支包含独立工作台和两项 Codex Skill。每个任务对应一对差分网络和一个器件区域。可从初始建模开始，也可从已签收的工程继续。
+
+## 启动工作台
+
+1. 完整检出本分支，保留 `.agents/skills`。工作台只需要 Python 3.10 或更新版本和浏览器。在 Windows 上双击根目录的 [start.cmd](start.cmd)。默认地址为 [本机工作台](http://127.0.0.1:8770/)，端口占用时可在 PowerShell 运行 `.\start.cmd --port 8771`。
+2. 选择「从建模开始」或「已有签收模型」。建模使用独立的叠层 XML。审模通过后，按[优化配置模板](.agents/skills/hfss-via-optimization/config.example.xml)填写优化约束，以 UTF-8 保存为 `config.xml` 并导入。
+3. 用 Codex 打开仓库根目录，选择工作台的「交给 Codex」复制任务指令。工作台提供预检、记录和逐轮对比。确认配置不会修改模型或提交求解。
+
+| 入口 | 用途 |
+|---|---|
+| [工作台使用说明](workflows/via-workbench/README.md) | 暂停、接手、返工、配置快照与结果归档 |
+| [初始建模 Skill](.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) | 建立局部差分过孔模型，校验并送审 |
+| [过孔优化 Skill](.agents/skills/hfss-via-optimization/SKILL.md) | 检查 XML 配置，依据 TDR 调整 Anti-pad 和 NFP，按分段回损选版 |
+
+在仓库根目录运行 `python -B workflows/via-workbench/bundle.py HFSS-Via-Workbench.zip` 可生成独立分发包。请指定尚未使用的文件名。打包脚本只收录工作台和两个 Skill 的发布文件，排除本机任务与工程。
+
+## 初始建模
 
 这套中文 Codex Skill 为高速差分过孔优化建立初始模型（initial model），供工程师在第 0 轮基线求解前检查。可以从 BRD 或封装开始，也可以继续修改已有 AEDT 副本。本阶段交付可打开的工程、逐项回读和校验记录，停在 **Validate**。
 
-## 开始使用
+### 开始使用
 
 本分支将项目级 Skill 放在 [`.agents/skills/hfss-via-opt-initial-modeling/`](.agents/skills/hfss-via-opt-initial-modeling/SKILL.md)。在此检出目录中使用，或把整个 `hfss-via-opt-initial-modeling` 文件夹复制到目标项目的 `.agents/skills/` 中。保留参考文件和目录层级。
 
@@ -14,7 +32,7 @@
 
 > 用 $hfss-via-opt-initial-modeling 为这对差分过孔建立优化用的初始模型。沿用已有工程的裁剪范围，在副本上核对主钻孔径、背钻、焊球和两端端口。缺少的制造参数先问我。保存后重开回读并 Validate，到这里停下，不求解。
 
-## 建模与审模
+### 建模与审模
 
 | 任务 | 查阅 |
 |---|---|
@@ -24,4 +42,4 @@
 | 核对网格、自适应和扫频 | [SerDes 设置示例](.agents/skills/hfss-via-opt-initial-modeling/SerDes仿真设置脚本说明.md) |
 | 记录证据、人工签收与返工 | [工作记录模板](.agents/skills/hfss-via-opt-initial-modeling/记录模板.md) · [协作流程](.agents/skills/hfss-via-opt-initial-modeling/WORKFLOW.md) |
 
-**范围**　示例参数只用于确认，信号机械孔与地机械孔要分别核对主钻直径。工程师签收当前版本后，后续基线求解和优化仍需对应授权。流程中的后续阶段说明仅供规划，本分支不包含求解结果或仿真工程。
+**范围**　示例参数只用于确认，信号机械孔与地机械孔要分别核对主钻直径。工程师签收当前版本后，后续基线求解和优化仍需对应授权。本分支不包含求解结果或仿真工程。

@@ -1,0 +1,54 @@
+"""只打包工作台源码和两个 Skill 的发布文件。"""
+from pathlib import Path
+import argparse
+from zipfile import ZipFile, ZIP_DEFLATED
+
+HERE = Path(__file__).resolve().parent
+WORKBENCH = """README.md .gitignore start.cmd serve.py workflow.py sync.py configs.py bundle.py
+    web/index.html web/app.js web/style.css web/geometry.js web/geometry.css
+    tests/test_server.py tests/test_workflow.py tests/test_configs.py""".split()
+SKILLS = {
+    "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
+        references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
+    "hfss-via-optimization": """SKILL.md WORKFLOW.md agents/openai.yaml check_config.py
+        config.example.xml radius_limit.py references/geometry.md references/measurement.md
+        references/native.md references/record.md""".split(),
+}
+ROOT = "HFSS-Via-Workbench/"
+WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+请完整解压，保留 .agents 目录。在 Windows 上安装 Python 3.10 或更新版本，双击根目录的 start.cmd 即可使用。已经有其他工作台使用 8770 端口时，在本目录的 PowerShell 中运行 `.\\start.cmd --port 8771`。
+
+用 Codex 打开本目录。在网页中新建任务，选择「从建模开始」或「已有签收模型」。点击「交给 Codex」复制任务指令。工作台只在本机记录进度和比较数据，不会自动修改工程或发起求解。
+
+- [工作台使用说明](workflows/via-workbench/README.md)
+- [初始建模 Skill](.agents/skills/hfss-via-opt-initial-modeling/SKILL.md)
+- [过孔优化 Skill](.agents/skills/hfss-via-optimization/SKILL.md)
+- [优化配置示例](.agents/skills/hfss-via-optimization/config.example.xml)
+
+使用普通文本编辑器填写优化配置，按 UTF-8 另存为 `config.xml` 再导入。预检只需 Python 标准库，无需 Office。叠层 XML 请另行保留。
+
+本地记录存放在 `workflows/via-workbench/.via-workbench`。对外分享请使用未使用过的原始分发包。
+"""
+
+
+def pack(output, skills):
+    sources = {f"workflows/via-workbench/{name}": HERE / name for name in WORKBENCH}
+    for skill, files in SKILLS.items():
+        for name in files:
+            sources[f".agents/skills/{skill}/{name}"] = skills / skill / name
+    payload = {key: path.read_bytes() for key, path in sources.items()}
+    payload["start.cmd"] = b'@echo off\r\ncall "%~dp0workflows\\via-workbench\\start.cmd" %*\r\n'
+    payload["README.md"] = WELCOME.encode("utf-8")
+    with ZipFile(output, "x", ZIP_DEFLATED) as archive:
+        for key, data in payload.items():
+            archive.writestr(ROOT + key, data)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="新建的 zip 文件路径")
+    parser.add_argument("--skills", type=Path, default=HERE.parents[1] / ".agents/skills",
+                        help="包含两个完整 Skill 的目录")
+    args = parser.parse_args()
+    pack(args.output, args.skills)

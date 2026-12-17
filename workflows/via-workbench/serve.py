@@ -1,0 +1,184 @@
+"""Serve one local via workbench on the IPv4 loopback interface."""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import configs
+from workflow import Workbench
+
+
+WEB = Path(__file__).resolve().parent / "web"
+ASSETS = {
+    "/": ("index.html", "text/html"),
+    "/index.html": ("index.html", "text/html"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/style.css": ("style.css", "text/css"),
+    "/geometry.js": ("geometry.js", "text/javascript"),
+    "/geometry.css": ("geometry.css", "text/css"),
+}
+MAX_BODY = 6 * 1024 * 1024
+XML = "application/xml; charset=utf-8"
+JSON = "application/json; charset=utf-8"
+
+
+def _finite_number(text: str) -> float:
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError("数值超出范围")
+    return number
+
+
+class WorkbenchServer(ThreadingHTTPServer):
+    # On Windows, SO_REUSEADDR could let two processes bind the same port.
+    allow_reuse_address = False
+    workbench: Workbench
+
+    def __init__(self, port: int):
+        self.lock = threading.Lock()
+        super().__init__(("127.0.0.1", port), Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: WorkbenchServer
+    timeout = 15
+    server_version = "ViaWorkbench"
+    sys_version = ""
+
+    def _local(self) -> bool:
+        hosts = self.headers.get_all("Host", [])
+        origins = self.headers.get_all("Origin", [])
+        suffix = f":{self.server.server_port}" if self.server.server_port != 80 else ""
+        return (
+            len(hosts) == 1
+            and hosts[0] in ("127.0.0.1" + suffix, "localhost" + suffix)
+            and (not origins or origins == ["http://" + hosts[0]])
+        )
+
+    def _send(self, status: int, data: bytes, mime: str, *, download: bool = False):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        )
+        if download:
+            self.send_header("Content-Disposition", 'attachment; filename="config.example.xml"')
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (ConnectionError, TimeoutError):
+            pass  # The browser closed the connection before the response arrived.
+
+    def _error(self, status: int, message: str):
+        data = json.dumps({"error": message}, ensure_ascii=False).encode("utf-8")
+        self._send(status, data, JSON)
+
+    def _state(self, body: dict | None = None):
+        with self.server.lock:
+            workbench = self.server.workbench
+            try:
+                state = workbench.state() if body is None else workbench.act(body)
+            except ValueError as exc:
+                status, state = 400, {"error": str(exc) or "操作参数无效"}
+            else:
+                status = 200
+            # Capture mutable state before allowing another request to modify it.
+            data = json.dumps(state, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        self._send(status, data, JSON)
+
+    def _action(self):
+        if (len(self.headers.get_all("Content-Type", [])) != 1
+                or self.headers.get_content_type() != "application/json"):
+            return self._error(415, "仅接受 application/json 格式的请求")
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or len(lengths) != 1:
+            return self._error(400, "请求必须提供唯一的 Content-Length")
+        size = lengths[0]
+        if not size.isascii() or not size.isdecimal():
+            return self._error(400, "请求长度无效")
+        if len(size) > 10 or int(size) > MAX_BODY:
+            return self._error(413, "请求过大，最多允许 6 MiB")
+        try:
+            raw = self.rfile.read(int(size))
+        except TimeoutError:
+            return self._error(408, "请求超时")
+        if len(raw) != int(size):
+            return self._error(400, "请求内容不完整")
+        try:
+            body = json.loads(raw.decode("utf-8"), parse_constant=_finite_number, parse_float=_finite_number)
+        except (ValueError, RecursionError):
+            return self._error(400, "请求内容必须为有效的 UTF-8 JSON")
+        if not isinstance(body, dict) or not isinstance(body.get("action"), str) or not body["action"].strip():
+            return self._error(400, "请在请求中提供操作名称 action")
+        self._state(body)
+
+    def _dispatch(self):
+        if not self._local():
+            return self._error(403, "只允许本机同源访问")
+        path = self.path.partition("?")[0]
+        if self.command == "POST":
+            if path == "/api/action":
+                return self._action()
+        elif path == "/api/state":
+            return self._state()
+        elif path == "/api/template":
+            return self._send(200, configs.template_path().read_bytes(), XML, download=True)
+        elif path in ASSETS:
+            filename, mime = ASSETS[path]
+            return self._send(200, (WEB / filename).read_bytes(), mime + "; charset=utf-8")
+        self._error(404, "找不到请求的资源")
+
+    def _handle_request(self):
+        try:
+            self._dispatch()
+        except Exception:
+            self._error(500, "工作台处理请求时发生错误")
+
+    do_GET = do_POST = _handle_request
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description="启动本机过孔工作台")
+    parser.add_argument("--root", type=Path, default=Path(".via-workbench"), help="本地记录目录")
+    parser.add_argument("--context", type=Path, help="本地上下文 JSON 文件")
+    parser.add_argument("--port", type=int, default=8770, help="监听端口，默认 8770")
+    parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    args = parser.parse_args(argv)
+    if not 0 <= args.port <= 65535:
+        parser.error("端口号必须在 0 到 65535 之间")
+    try:
+        server = WorkbenchServer(args.port)
+    except OSError:
+        parser.error(f"无法监听 127.0.0.1:{args.port}，请确认端口未被占用或用 --port 指定其他端口")
+    with server:
+        try:
+            server.workbench = Workbench(args.root.resolve(), args.context.resolve() if args.context else None)
+        except (OSError, ValueError) as exc:
+            parser.error(f"无法打开本地工作台，{exc}")
+        url = f"http://127.0.0.1:{server.server_port}/"
+        print(f"工作台已启动 {url}  按 Ctrl+C 停止服务", flush=True)
+        if not args.no_browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
