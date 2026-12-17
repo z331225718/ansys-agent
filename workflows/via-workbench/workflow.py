@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import base64
 from datetime import datetime
+from fractions import Fraction
 import hashlib
 import json
 import re
@@ -17,7 +18,7 @@ import boards
 import configs
 from dag import board_progress, project
 from evidence import evidence, require, text
-from scoring import record, regrade
+from scoring import record, regrade, valid_observation
 
 PHASES = ["初始建模", "人工审模", "配置预检", "第 0 轮基线", "逐轮优化", "交付归档"]
 MODELING = ["局部裁剪", "叠层与材料", "孔径与背钻", "局部电源铜皮", "器件端口", "走线端口", "求解设置"]
@@ -29,7 +30,7 @@ def now():
 
 
 def log(t, title, details):
-    t["history"].append(dict(time=now(), title=title, detail=details, phase=t["phase"]))
+    t["history"].append(dict(time=now(), title=title, detail=details, phase=t["phase"], cycleId=t["cycleId"]))
 
 
 def create(body, context=False):
@@ -43,7 +44,7 @@ def create(body, context=False):
     require(all(not re.search(r"[,，、;；\r\n]", t[k]) for k in ("p", "n")), "每个极性请只填写一个网络")
     t.update(id=uuid.uuid4().hex[:14], phase=0, mode="active", history=[], steps=[], rounds=[],
              trial=[], best=None, observation=None, frozen="", used=0, submission=None, attempts=[], regrades=[], roundStart=0, resumeVersion=None,
-             checks=[], layers=[], direction="")
+             checks=[], layers=[], direction="", cycleId=1, reviewHistory=[], frozenHash="", intent=None, adjustment=None)
     approved = context and body.get("verified") is True
     if approved:
         for key in ("layers","checks","sha256"):
@@ -117,7 +118,7 @@ def project_model(value, project_root):
 
 
 def migrate_task(t):
-    """Derive missing continuation state without inventing a submission or changing history."""
+    """按旧版日志补齐续调和周期标识，保留原始判定和实际提交次数。"""
     if "roundStart" not in t:
         start = len(t["rounds"])
         if t["best"]:
@@ -129,29 +130,126 @@ def migrate_task(t):
     t.setdefault("attempts", [])
     t.setdefault("submission", None)
     t.setdefault("regrades", [])
+    t.setdefault("intent", None)
+    t.setdefault("adjustment", None)
+    t.setdefault("reviewHistory", [])
+    t.setdefault("frozenHash", "")
+    if "cycleId" not in t:
+        # 旧版只有日志能区分重名记录。找不到所属周期的历史重评不用于续调。
+        cycle = 1
+        grades = iter(t["regrades"])
+        attempts = iter(t["attempts"])
+        rounds = iter(t["rounds"])
+        row = next(rounds, None)
+        for event in t["history"]:
+            title = event["title"]
+            event["cycleId"] = cycle
+            if title.startswith("退回 "):
+                cycle += 1
+            elif title == "按新门限重评":
+                next(grades, {})["cycleId"] = cycle
+            elif "轮 · 登记提交 " in title:
+                next(attempts, {})["cycleId"] = cycle
+            elif row and title == f"第 {row['number']} 轮 · {row.get('decision')}":
+                row["cycleId"] = cycle
+                row = next(rounds, None)
+        t["cycleId"] = cycle
+        for row in t["rounds"][t["roundStart"]:]:
+            row["cycleId"] = cycle
+        for row in (t.get("best"), t.get("submission")):
+            if row:
+                row["cycleId"] = cycle
+        for row in grades:
+            row["cycleId"] = 1 if cycle == 1 else None
+        if cycle > 1 and not t["best"] and not any(
+                e["cycleId"] == cycle and e["title"] == "调整方向" for e in t["history"]):
+            t["direction"] = ""
+    if (t.get("observation") and not t["submission"] and not t["intent"] and not t["trial"]
+            and not valid_observation(t, t.get("frozenValues") or {})):
+        t.update(observation=None, resumeVersion=(t["best"] or {}).get("version"))
+
+
+def adjustment(body, values):
+    """核验登记的原生回读证据。Anti-pad 按半径，NFP 按直径，均为 mil。"""
+    kind = body.get("kind")
+    require(kind in ("antiPad", "nfp"), "请选择 Anti-pad 或 NFP")
+    anti = kind == "antiPad"
+    name, size = ("Anti-pad", "半径") if anti else ("NFP", "直径")
+    require(values.get("调整 " + name) == "是", f"冻结配置未启用 {name}")
+    require(body.get("netChanged") is True, "须核实实铜净变化，未改变实铜请跳过求解")
+    require(body.get("validated") is True, "请先完成回读和 Validate 校验")
+    bridge = body.get("bridge", False)
+    require(type(bridge) is bool and (not bridge or anti and values.get("开窗形状") == "跑道形"),
+            "加桥仅适用于跑道形 Anti-pad")
+    result = dict(kind=kind, layer=evidence(body, "layer", "实际层"), bridge=bridge,
+                  readback=evidence(body, "readback", "实铜差异、回读及 Validate 依据"),
+                  netChanged=True, validated=True)
+    for key in ("beforeMil", "afterMil", "limitMil", "gapMil"):
+        x = body.get(key)
+        require(type(x) in (float, int) and 0 <= x < float("inf"), "请核对修改前后尺寸、可达上限和铜间距（mil）")
+        result[key] = x
+    before, after = result["beforeMil"], result["afterMil"]
+    require(after > 0 and (before > 0 or not anti), "尺寸须为正，首次添加 NFP 时原直径可填 0")
+    require(before != after or bridge, "尺寸无变化，请检查实铜差异")
+    cap = values[name + " 最大" + size]
+    limit = result["limitMil"] if cap == "自动" else min(result["limitMil"], cap)
+    require(max(before, after) <= limit, f"{name} {size}超过实测或配置上限")
+    require(result["gapMil"] >= values["最小铜间距"], "实测铜间距小于配置要求")
+    # 用输入十进制值核对步长，避免二进制浮点余数误拒 0.1 mil 等合法调整。
+    step = values[name + " " + size + "步长"]
+    if before:
+        require((Fraction(str(after)) - Fraction(str(before))) % Fraction(str(step)) == 0,
+                f"{name} {size}变化须为配置步长 {step} mil 的整数倍")
+    return result
+
+
+def prepare(t, body):
+    require(not t["intent"] and not t["submission"], "先核对在途作业，禁止重复派发")
+    baseline = t["phase"] == 3
+    version = evidence(body, "version", "作业版号")
+    detail = evidence(body, "detail", "授权和派发依据")
+    evidence(t, "signed", "已签收版本")
+    if not baseline:
+        evidence(t, "resumeVersion", "可恢复出发版")
+        require(len(t["trial"]) == 3 and t["adjustment"], "请先登记修改、实铜回读和 Validate 依据")
+        require(not t.get("observation") or valid_observation(t, t["frozenValues"]),
+                "旧版观察期缺少可比 TDR，请中断未提交的旧方案，核对保留版后重新试调")
+        adjustment(t["adjustment"], t["frozenValues"])
+        require(t["used"] < t["frozenValues"]["最大试调轮数"], "试调预算已用尽")
+        require(version != t["signed"] and not any(
+            x["version"] == version for x in t["rounds"][t["roundStart"]:]),
+            "请保留签收版和已评估版本，给候选使用独立版号")
+    number = 0 if baseline else t["used"] + 1
+    t["intent"] = dict(intentId=uuid.uuid4().hex, version=version, number=number,
+                       baseVersion=t["signed"] if baseline else t["resumeVersion"],
+                       cycleId=t["cycleId"], roundStart=t["roundStart"], snapshot=t["frozen"], frozenHash=t["frozenHash"],
+                       detail=detail, time=now(), adjustment=t["adjustment"])
+    t["attempts"].append(dict(t["intent"], status="prepared", steps=list(t["trial"])))
+    log(t, f"第 {number} 轮 · 登记派发意图", f"{version} · {detail}")
 
 
 def submit(t, body):
-    require(len(t["trial"]) == 3 and not t["submission"], "请在修改回读后登记一次外部提交")
-    require(t["used"] < t["frozenValues"]["最大试调轮数"], "试调预算已用尽")
+    intent = t["intent"]
+    require(intent and intent["intentId"] == body.get("intentId"), "请核对当前派发意图，勿重复提交")
+    require(evidence(body, "version", "作业版号") == intent["version"], "作业版号与派发意图不一致")
     job = evidence(body, "jobId", "本任务唯一的外部提交编号")
-    version = evidence(body, "version", "候选版号")
     detail = evidence(body, "detail", "外部提交依据")
-    require(not any(a["jobId"] == job for a in t["attempts"]), "该提交已记账，请勿重复提交")
-    require(version not in (t.get("signed"), t["best"]["version"])
-            and not any(x["version"] == version for x in t["rounds"][t["roundStart"]:]),
-            "请保留签收版和已评估版本，给候选使用独立版号")
-    t["used"] += 1
-    t["submission"] = dict(jobId=job, version=version, baseVersion=t["resumeVersion"],
-                           detail=detail, number=t["used"], time=now(), snapshot=t["frozen"])
-    t["attempts"].append(dict(t["submission"], status="submitted", steps=list(t["trial"])))
-    log(t, f"第 {t['used']} 轮 · 登记提交 {job}", f"{version} · {detail}")
+    require(not any(a.get("jobId") == job for a in t["attempts"]), "该提交已记账，请勿重复提交")
+    number = intent["number"]
+    if number:
+        t["used"] += 1
+    t["submission"] = dict(intent, jobId=job, preparedAt=intent["time"], preparation=intent["detail"],
+                           detail=detail, time=now())
+    t["attempts"][-1].update(t["submission"], status="submitted")
+    t["intent"] = None
+    log(t, f"第 {number} 轮 · 登记提交 {job}", f"{intent['version']} · {detail}")
 
 
 def close_attempt(t, status, detail):
-    if t.get("submission"):
+    if t["intent"] or t["submission"]:
         t["attempts"][-1].update(status=status, closedAt=now(), outcome=detail)
-        t["submission"] = None
+        t.update(intent=None, submission=None)
+    t["adjustment"] = None
 
 
 def confirm(t, c):
@@ -166,7 +264,7 @@ def confirm(t, c):
         elif changes:
             t.update(best=None, observation=None, phase=3, resumeVersion=None, roundStart=len(t["rounds"]))
             log(t, "配置变更", "保留历史，按新配置重新核实范围、几何与基线，已有可比证据可复用。")
-    t.update(frozen=c["snapshot"], frozenValues=values, phase=max(3, t["phase"]), policy=policy)
+    t.update(frozen=c["snapshot"], frozenHash=c["hash"], frozenValues=values, phase=max(3, t["phase"]), policy=policy)
     if t["observation"] is not None:
         left = min(t["observation"], values["回退等待轮数"], values["最大试调轮数"] - t["used"])
         if left <= 0:
@@ -236,16 +334,26 @@ class Workbench:
                            for t in db["tasks"].values()])
 
     def act(self, body):
-        db = self.refreshed()
-        require(type(body) is dict and type(body.get("revision")) is int and db["revision"] == body.get("revision"), "记录已更新，请刷新后重试")
+        require(type(body) is dict and type(body.get("revision")) is int, "记录已更新，请刷新后重试")
         op = body.get("action")
+        # 每个分块无需轮询其他任务的原生作业和局部副本。结束上传时再合并状态。
+        db = self.read() if op in ("boardChunk", "boardOffset") else self.refreshed()
+        # 已开启的上传只操作自己的暂存文件。完成时在锁内向最新记录追加板次。
+        if op in ("boardChunk", "boardOffset", "boardFinish"):
+            require(0 <= body["revision"] <= db["revision"], "上传修订号无效")
+        else:
+            if op == "boardReview" and body.get("id") == db["current"] and db["current"]:
+                cut = db["tasks"][db["current"]].get("cut") or {}
+                if cut.get("status") == "failed" and body.get("jobId") == cut.get("jobId"):
+                    raise ValueError((cut.get("error") or "裁剪失败，请重试。") + " 请关闭弹窗并刷新。")
+            require(db["revision"] == body["revision"], "记录已更新，请刷新后重试")
         if op in ("boardOpen", "boardHome"):
             board_id = None
             if op == "boardOpen":
                 board_id = text(body, "boardId", "源板")
                 require(board_id in db["boards"], "找不到这版源板")
             db.update(boardId=board_id, current=None)
-        elif op in ("boardBegin", "boardChunk", "boardFinish", "boardRetry", "boardCut"):
+        elif op in ("boardBegin", "boardChunk", "boardOffset", "boardFinish", "boardRetry", "boardCut"):
             if op == "boardCut":
                 self.edit_region(db, body)
             result = board_jobs.action(self.root, db, body)
@@ -253,6 +361,20 @@ class Workbench:
                 return result
         elif op == "boardBox":
             self.edit_region(db, body)
+        elif op == "boardReview":
+            task = db["tasks"].get(db["current"])
+            require(task and task.get("boardId"), "请重新选择当前目标")
+            boards.check_binding(task, self.selected_board(db, body))
+            review = boards.review(task, body)
+            cut = task["cut"]
+            if not board_jobs.check_copy(self.root, task, reviewing=True):
+                db["revision"] += 1
+                self.write(db)
+                raise ValueError(cut["error"] + " 请关闭弹窗并刷新。")
+            cut["review"] = dict(review, time=now())
+            task["model"] = cut["aedb"]
+            task["steps"].append(review["detail"])
+            log(task, MODELING[0], f'{review["reviewer"]} 复核作业 {cut["jobId"]} · {review["detail"]}')
         elif op in ("boardSearch", "boardPins", "boardTarget"):
             board = self.selected_board(db, body)
             require(board["status"] == "ready", "请等待源板导入和索引回读成功")
@@ -278,8 +400,6 @@ class Workbench:
             if task.get("boardId"):
                 require(task["boardId"] == db["boardId"] == body.get("boardId", db["boardId"]),
                         "任务和源板不一致，请重新选择任务")
-                if op == "step" and task["phase"] == 0 and not task["steps"]:
-                    boards.check_binding(task, self.selected_board(db, task))
             self.change(task, body, op)
         db["revision"] += 1
         self.write(db)
@@ -316,14 +436,16 @@ class Workbench:
             log(t, {"pause":"暂停后续","manual":"工程师接手","resume":"恢复工作"}[op],detail or PHASES[phase])
             return
         require(t["mode"]=="active","暂停或接手期间请先恢复工作")
+        pending = t["intent"] or t["submission"]
+        if pending:
+            require(op in ("step", "submit", "record", "abort"), "请先核对并收尾在途作业，不可覆盖或绕过派发记录")
         if op == "direction":
             t["direction"] = text(b,"detail","调整方向")
             log(t,"调整方向",t["direction"])
         elif op == "step" and phase==0:
             i = len(t["steps"])
             detail = evidence(b,"detail","实际结果与证据")
-            if i == 0 and t.get("boardId"):
-                t["model"] = boards.accepted_model(folder, t, sha)
+            require(i != 0 or not t.get("boardId"), "请由工程师在工作台登记局部裁剪的人工复核")
             if i==6:
                 require(b.get("validated") is True,"核实配对和 Validate 结果再提交审模")
                 require(evidence(b,"version","送审版本") != t.get("returned"), "返工后请给出新的送审版本号")
@@ -340,7 +462,13 @@ class Workbench:
             require(not t["submission"] and len(t["trial"]) != 4, "请先收尾已提交试调或登记中断，再退回建模")
             i = b.get("step")
             require(type(i) is int and 0<=i<7,"请选择返工步骤")
-            log(t,"退回 "+MODELING[i],text(b,"detail","返工原因"))
+            reason = evidence(b, "detail", "返工原因")
+            log(t,"退回 "+MODELING[i],reason)
+            t["reviewHistory"].append(dict(
+                cycleId=t["cycleId"], version=t["version"], model=t["model"], signed=t.get("signed"),
+                sha256=t.get("sha256", {}), verification=t.get("verification"), direction=t["direction"],
+                frozen=t["frozen"], frozenHash=t["frozenHash"], steps=t["steps"], adjustment=t["adjustment"],
+                time=now(), reason=reason, step=i))
             if i == 0 and t.get("boardId"):
                 boards.reset_cut(t)
                 t["model"] = ""
@@ -348,6 +476,7 @@ class Workbench:
                 log(t,"中断当前试调"," / ".join(t["trial"]))
             t.update(phase=0, returned=t["version"], steps=(t["steps"] or ["沿用此前签收记录"]*7)[:i], frozen="",signed="",
                      best=None, trial=[],observation=None, layers=[],checks=[],sha256={},local=False,
+                     cycleId=t["cycleId"]+1, direction="", adjustment=None, frozenHash="",
                      roundStart=len(t["rounds"]), resumeVersion=None, frozenValues={}, policy={}, verification=None)
         elif op=="upload" and phase>=2:
             require(not t["trial"],"先收尾本轮或记录中断，再替换配置")
@@ -362,15 +491,22 @@ class Workbench:
             c = configs.freeze_config(folder, model, expected_hash=b["hash"])
             require(c["ready"] and c["snapshot"] and c["hash"]==b.get("hash"),"配置文件有变化，请刷新")
             confirm(t, c)
-        elif op == "abort" and phase == 4 and t["trial"]:
+        elif op == "abort" and (pending or phase == 4 and t["trial"]):
             reason = evidence(b, "detail", "中断原因")
-            log(t, "中断试调", " / ".join(t["trial"]) + " · " + reason)
-            close_attempt(t, "aborted", reason)
-            t.update(trial=[], observation=None, resumeVersion=t["best"]["version"])
-        elif op in ("record", "step", "submit") and phase in (3, 4):
+            if t["intent"]:
+                require(b.get("notSubmitted") is True, "请先核实外部未提交，已提交须先绑定作业编号")
+            log(t, "中断基线" if phase == 3 else "中断试调", " · ".join([*t["trial"], reason]))
+            close_attempt(t, "cancelled" if t["intent"] else "aborted", reason)
+            if phase == 4:
+                t.update(trial=[], observation=None, resumeVersion=t["best"]["version"])
+        elif op == "submit" and phase in (3, 4):
+            # 外部作业已发出。即使现场 XML 或模型文件变更，也先用原快照绑定真实回执。
+            submit(t, b)
+        elif op in ("record", "step", "prepare") and phase in (3, 4):
+            require(not t["intent"], "请核对在途作业并登记提交编号，未派发时请确认后中断")
             check_source(t, model)
             # 已提交和旧版已取数的轮次保留原快照。变更从下一轮起生效。
-            if phase == 4 and (t["submission"] or len(t["trial"]) == 4):
+            if t["submission"] or len(t["trial"]) == 4:
                 c = {"values": t["frozenValues"], "snapshot": t["frozen"]}
             else:
                 c = configs.inspect_config(folder, model)
@@ -379,9 +515,8 @@ class Workbench:
                 evidence(b, "result", "结果与时域判断")
                 record(t, b, c)
                 close_attempt(t, "recorded", t["rounds"][-1]["decision"])
-            elif op == "submit":
-                require(phase == 4, "请先登记可信的第 0 轮基线")
-                submit(t, b)
+            elif op == "prepare":
+                prepare(t, b)
             else:
                 i = len(t["trial"])
                 require(phase == 4 and i < 4, "请按当前阶段登记")
@@ -390,6 +525,8 @@ class Workbench:
                 else:
                     require(t["used"] < c["values"]["最大试调轮数"], "试调预算已用尽")
                 detail = evidence(b, "detail", "步骤依据")
+                if i == 2:
+                    t["adjustment"] = adjustment(b, c["values"])
                 t["trial"].append(detail)
                 if i == 3:
                     t["attempts"][-1].update(status="collected", collection=detail)

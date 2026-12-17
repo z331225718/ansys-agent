@@ -64,7 +64,7 @@ def _source(folder, filename):
     return _local(folder, "source" + Path(filename).suffix.lower())
 
 
-def _begin(root, body):
+def _begin(root, db, body):
     fields = {}
     for key, label in (("project", "项目名称"), ("name", "板次名称")):
         value = text(body, key, label)
@@ -80,7 +80,8 @@ def _begin(root, body):
     folder = _board(root, key)
     folder.mkdir(parents=True)
     _source(folder, filename).touch(exist_ok=False)
-    _write(folder / "upload.json", dict(fields, filename=filename, size=size))
+    _write(folder / "upload.json", dict(fields, filename=filename, size=size,
+                                        origin=dict(boardId=db.get("boardId"), current=db.get("current"))))
     return key
 
 
@@ -92,9 +93,12 @@ def _receive(root, db, body):
     info = _local(folder, "upload.json")
     require(key not in db["boards"] and info.is_file(), "上传编号无效或已经接收")
     meta = json.loads(info.read_bytes())
+    origin = meta.pop("origin", None)
     source = _source(folder, meta["filename"])
     stat = source.stat()
     require(source.is_file() and stat.st_nlink == 1, "源文件异常，请重新上传")
+    if body["action"] == "boardOffset":
+        return {"revision": db["revision"], "offset": stat.st_size}
     if body["action"] == "boardChunk":
         offset, encoded = body.get("offset"), body.get("data")
         require(type(offset) is int and offset == stat.st_size, "文件分块偏移不匹配，请按顺序上传")
@@ -112,7 +116,10 @@ def _receive(root, db, body):
     board = dict(meta, id=key, source=str(source), sha256="", aedb="", netCount=0, pinCount=0,
                  design="", layers=[], bounds=[])
     db["boards"][key] = board
-    _import(root, db, board)
+    _import(root, board)
+    # 上传过程中可能在另一个窗口选了任务或源板。后台完成只登记，不切走。
+    if db.get("current") is None and origin == dict(boardId=db.get("boardId"), current=None):
+        db["boardId"] = key
 
 
 def _start(job, request, record):
@@ -135,11 +142,10 @@ def _request(board):
     return {k: board[k] for k in ("id", "filename", "size", "sha256")}
 
 
-def _import(root, db, board):
+def _import(root, board):
     folder = _board(root, board["id"])
     board.update(status="importing")
     _start(folder / uuid.uuid4().hex[:16], dict(_request(board), kind="import"), board)
-    db.update(current=None, boardId=board["id"])
 
 
 def _start_cut(root, db, board, body):
@@ -166,15 +172,15 @@ def action(root: Path, db: dict, body: dict):
     try:
         op = body["action"]
         if op == "boardBegin":
-            return {"revision": db["revision"], "uploadId": _begin(root, body)}
+            return {"revision": db["revision"], "uploadId": _begin(root, db, body)}
         boards = db.setdefault("boards", {})
-        if op in ("boardChunk", "boardFinish"):
+        if op in ("boardChunk", "boardOffset", "boardFinish"):
             return _receive(root, db, body)
         board = boards.get(_id(body.get("boardId")))
         require(board, "找不到这一版源板")
         if op == "boardRetry":
             require(board["status"] == "failed", "仅失败的导入可重试")
-            _import(root, db, board)
+            _import(root, board)
         elif op == "boardCut":
             _start_cut(root, db, board, body)
         else:
@@ -314,6 +320,31 @@ def _poll(root, record, task_id=None):
     return True
 
 
+@lru_cache(maxsize=256)
+def _preview_digest(path, fingerprint):
+    # 仅用于轮询。复核入账前总是重新读取文件，不信任缓存或时间戳。
+    return _sha(path)
+
+
+def check_copy(root, task, *, reviewing=False):
+    cut = task["cut"]
+    try:
+        model = _aedb(_cut(root, task["id"], cut["jobId"]), cut["aedb"])
+        path = model / "edb.def"
+        if reviewing:
+            digest = _sha(path)
+        else:
+            stat = path.stat()
+            digest = _preview_digest(path, (stat.st_dev, stat.st_ino, stat.st_size,
+                                            stat.st_mtime_ns, stat.st_ctime_ns))
+        require(digest == cut.get("aedbSha256"), "edb.def 摘要已变化")
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        cut.update(status="failed", verified=False,
+                   error=f"局部副本不可用，{exc}。请按原框重新裁剪或调整范围，旧记录将保留。")
+        return False
+    return True
+
+
 def refresh(root: Path, db: dict) -> bool:
     changed = False
     for board in db.get("boards", {}).values():
@@ -323,13 +354,8 @@ def refresh(root: Path, db: dict) -> bool:
         cut = task.get("cut")
         if cut and cut["status"] == "running":
             changed |= _poll(root, cut, task["id"])
-        elif cut and cut["status"] == "ready" and task["phase"] == 0 and not task["steps"]:
-            # A lost copy before human acceptance must not strand the first step.
-            try:
-                _aedb(_cut(root, task["id"], cut["jobId"]), cut["aedb"])
-            except (OSError, ValueError) as exc:
-                cut.update(status="failed", verified=False, error=f"局部副本不可用，请重新裁剪。{exc}")
-                changed = True
+        if cut and cut["status"] == "ready" and task["phase"] == 0 and not task["steps"]:
+            changed |= not check_copy(root, task)
     return changed
 
 

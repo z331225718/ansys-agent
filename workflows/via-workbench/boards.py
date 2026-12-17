@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from math import isfinite
-from pathlib import Path
 import re
 
 from evidence import evidence, require, text
@@ -120,20 +119,20 @@ def reset_cut(task):
         task["cut"] = None
 
 
-def accepted_model(folder: Path, task, sha):
-    """仅在用户确认时绑定本任务该次原生回读的副本。"""
+def review(task, body):
+    """核对工程师看到的目标、板次和裁剪版本，禁止把旧表单用于新副本。"""
+    require(task.get("boardId") and task["mode"] == "active" and task["phase"] == 0 and not task["steps"],
+            "请在当前目标的局部裁剪步骤登记人工复核")
     cut = task.get("cut") or {}
     require(cut.get("status") == "ready" and cut.get("verified") is True and cut.get("evidence")
             and cut.get("boardId") == task["boardId"] and cut.get("bbox") == task["bbox"]
             and cut.get("aedb") and re.fullmatch(r"[\w-]+", cut.get("jobId", "")),
             "请先执行当前区域的裁剪并核实原生回读结果")
-    output = folder / "cuts" / cut["jobId"] / "output"
-    model = Path(cut["aedb"])
-    try:
-        db = (model / "edb.def").resolve()
-        valid = (model.is_absolute() and model.suffix.lower() == ".aedb" and db.is_relative_to(output)
-                 and db.is_file() and db.stat().st_size > 0 and sha(db) == cut.get("aedbSha256"))
-    except (OSError, ValueError, RuntimeError):
-        valid = False
-    require(valid, "当前目标的局部 AEDB 不可用或摘要已变化，请核对裁剪记录和副本路径")
-    return str(model)
+    require(body.get("id") == task["id"] and body.get("boardId") == task["boardId"]
+            and body.get("jobId") == cut["jobId"] and cut.get("aedbSha256")
+            and body.get("aedbSha256") == cut["aedbSha256"],
+            "目标、板次、裁剪作业或摘要不匹配，请刷新后重新复核")
+    require(body.get("cutReviewed") is True, "请人工复核切边、扇出、共同平行段和回流铜并勾选确认")
+    return dict(taskId=task["id"], boardId=task["boardId"], jobId=cut["jobId"],
+                aedbSha256=cut["aedbSha256"], reviewer=evidence(body, "reviewer", "复核人"),
+                detail=evidence(body, "detail", "复核结果与证据"))

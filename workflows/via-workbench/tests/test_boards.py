@@ -1,6 +1,8 @@
 """合成索引与本机临时目录。测试选端、回读签收、切换和旧记录，不启动 PyEDB。"""
+import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -142,6 +144,37 @@ class BoardTests(unittest.TestCase):
             verified=True, evidence="模拟原生回读")))
         return local
 
+    def review_fields(self):
+        cut = self.wb.state()["task"]["cut"]
+        return dict(cutReviewed=True, jobId=cut["jobId"], aedbSha256=cut["aedbSha256"],
+                    reviewer="测试复核人", detail="合成核对切边、扇出、平行段和回流")
+
+    def test_review_only_explicit_and_bound_to_one_cut(self):
+        task = self.target()
+        self.complete_cut(self.start_cut())
+        fields = self.review_fields()
+        self.reject("step", detail="尚未人工复核")
+        self.reject("step", **fields)
+        for mismatch in (dict(cutReviewed=False), dict(cutReviewed=1), dict(cutReviewed="on"),
+                         dict(jobId="another"), dict(boardId=None), dict(boardId="rev2"), dict(id="other"),
+                         dict(aedbSha256="0"*64), dict(reviewer="TBD"), dict(detail="待确认")):
+            with self.subTest(mismatch=mismatch):
+                self.reject("boardReview", **dict(fields, **mismatch))
+        for name in fields:
+            self.reject("boardReview", **{k:v for k,v in fields.items() if k != name})
+        self.do("manual")
+        self.reject("boardReview", **fields)
+        self.do("resume", detail="模拟交接")
+        reviewed = self.do("boardReview", **fields)["task"]
+        self.assertEqual(reviewed["steps"], [fields["detail"]])
+        review = reviewed["cut"]["review"]
+        self.assertTrue(review["time"])
+        self.assertEqual(review["taskId"], task["id"])
+        self.assertEqual(review["boardId"], task["boardId"])
+        for key in ("jobId", "aedbSha256", "reviewer", "detail"):
+            self.assertEqual(review[key], fields[key])
+        self.reject("boardReview", **fields)
+
     def test_cut_recovery_revision_and_no_automatic_step(self):
         self.target()
         self.reject("step", detail="无回读证据", verified=True)
@@ -172,7 +205,7 @@ class BoardTests(unittest.TestCase):
         self.reject("step", detail="暂停中")
         self.do("resume")
         self.reject("boardCut")
-        state = self.do("step", detail="已核实切边和回流")
+        state = self.do("boardReview", **self.review_fields())
         self.assertEqual(state["task"]["model"], str(local))
         self.assertEqual(state["dag"]["currentStep"], "model.stackup")
         self.assertEqual(len(state["task"]["cutHistory"]), 1)
@@ -182,7 +215,8 @@ class BoardTests(unittest.TestCase):
         original = self.target()
         local = self.complete_cut(self.start_cut())
         self.wb.state()
-        for _ in range(6):
+        self.do("boardReview", **self.review_fields())
+        for _ in range(5):
             self.do("step", detail="合成校验")
         t = self.do("step", model="review.aedt", version="V1", validated=True, detail="模拟 Validate")["task"]
         self.assertEqual(t["model"], "review.aedt")
@@ -205,14 +239,116 @@ class BoardTests(unittest.TestCase):
         local = self.complete_cut(self.start_cut())
         cut = self.wb.state()["task"]["cut"]
         self.reject("boardBox", bbox=self.fields["bbox"])
-        (local / "edb.def").write_bytes(b"changed fixture")
-        self.reject("step", detail="不能签收已变化的副本")
         edited = self.do("boardBox", bbox=[1, 1, 8, 8])["task"]
         self.assertEqual(edited["cutHistory"], [cut])
         self.assertIsNone(edited["cut"])
         self.assertFalse(edited["steps"])
         self.reject("step", detail="新区域仍需裁剪")
         self.assertNotEqual(local, self.complete_cut(self.start_cut()))
+
+    def test_changed_or_missing_copy_blocks_review_then_recut_same_box(self):
+        self.target()
+        for lost in (False, True):
+            local = self.complete_cut(self.start_cut())
+            fields = self.review_fields()
+            path = local / "edb.def"
+            if lost:
+                path.unlink()
+            else:
+                path.write_bytes(b"changed fixture")
+            with self.assertRaisesRegex(ValueError, "原框重新裁剪"):
+                self.do("boardReview", **fields)
+            state = self.wb.state()
+            self.assertEqual(state["dag"]["status"], "blocked")
+            self.assertEqual(state["task"]["steps"], [])
+            old = state["task"]["cut"]
+            self.assertEqual(old["status"], "failed")
+            self.assertFalse(old["verified"])
+            self.assertEqual(old["jobId"], fields["jobId"])
+            self.assertEqual(old["aedbSha256"], fields["aedbSha256"])
+            self.assertEqual(old["evidence"], "模拟原生回读")
+            self.assertIn("重新裁剪", sync.summary(state)["next"])
+            if not lost:
+                self.assertIn("摘要已变化", old["error"])
+        new = self.complete_cut(self.start_cut())
+        self.assertNotEqual(local, new)
+        self.wb.state()
+        self.reject("boardReview", **fields)  # 同一摘要、同一裁剪框，作业不同
+        final = self.do("boardReview", **self.review_fields())["task"]
+        self.assertEqual(final["bbox"], self.fields["bbox"])
+        self.assertEqual(final["model"], str(new))
+        self.assertEqual(len(final["cutHistory"]), 2)
+        self.assertEqual(final["cutHistory"][-1], old)
+        first = Path(final["cutHistory"][0]["aedb"])
+        self.assertEqual((first / "edb.def").read_bytes(), b"changed fixture")
+
+    def test_review_rehashes_even_when_preview_cache_hits(self):
+        self.target()
+        path = self.complete_cut(self.start_cut()) / "edb.def"
+        fields = self.review_fields()
+        stat = path.stat()
+        with patch.object(workflow.board_jobs, "_sha", wraps=workflow.board_jobs._sha) as read:
+            self.wb.state()
+            self.wb.state()
+            read.assert_not_called()
+            path.write_bytes(b"x"*stat.st_size)
+            os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            with patch.object(workflow.board_jobs, "_preview_digest", return_value=fields["aedbSha256"]):
+                with self.assertRaisesRegex(ValueError, "摘要已变化"):
+                    self.do("boardReview", **fields)
+            read.assert_called_once_with(path)
+        self.assertEqual(self.wb.state()["task"]["cut"]["status"], "failed")
+
+    def test_upload_survives_background_cut_and_keeps_other_windows_selection(self):
+        task = self.target()
+        job = self.start_cut()
+        origin = self.do("boardHome")
+        active = dict(revision=origin["revision"])
+        first, second = [self.do("boardBegin", project="合成", name=name, filename="sample.brd", size=4)["uploadId"]
+                         for name in ("B", "C")]
+
+        def chunk(key, offset, data):
+            return self.do("boardChunk", uploadId=key, offset=offset,
+                           data=base64.b64encode(data).decode(), **active)
+
+        self.assertEqual(chunk(first, 0, b"ab")["offset"], 2)
+        self.assertEqual(chunk(second, 0, b"x")["offset"], 1)
+        self.complete_cut(job)
+        self.assertGreater(self.wb.state()["revision"], active["revision"])
+        with patch.object(workflow.board_jobs, "refresh", side_effect=AssertionError("分块不应轮询作业")):
+            self.assertEqual(chunk(first, 2, b"cd")["offset"], 4)
+            self.assertEqual(self.do("boardOffset", uploadId=second, **active)["offset"], 1)
+        self.reject("boardChunk", uploadId=second, offset=2, data="YQ==", **active)
+        self.reject("boardFinish", uploadId=second, **active)
+        self.reject("boardOpen", boardId="rev1", **active)
+        selected = self.do("select", id=task["id"])
+        self.assertEqual(selected["task"]["cut"]["status"], "ready")
+        self.assertEqual(chunk(second, 1, b"yzw")["offset"], 4)
+        with patch.object(workflow.board_jobs.subprocess, "Popen") as popen:
+            for key, raw in ((first, b"abcd"), (second, b"xyzw")):
+                state = self.do("boardFinish", uploadId=key, **active)
+                self.assertEqual(state["task"], selected["task"])
+                self.assertEqual(state["board"]["id"], "rev1")
+                self.assertEqual(state["boards"][-1]["id"], key)
+                self.assertEqual(Path(state["boards"][-1]["source"]).read_bytes(), raw)
+                self.reject("boardFinish", uploadId=key, **active)
+                self.reject("boardOffset", uploadId=key, **active)
+            self.assertEqual(popen.call_count, 2)
+
+    def test_upload_only_opens_its_result_from_the_origin_page(self):
+        original = self.wb.state()["revision"]
+        keys = [self.do("boardBegin", project="合成", name=name, filename="sample.brd", size=1)["uploadId"]
+                for name in ("B", "C")]
+        for key in keys:
+            self.do("boardChunk", uploadId=key, offset=0, data="YQ==")
+        with patch.object(workflow.board_jobs.subprocess, "Popen"):
+            first = self.do("boardFinish", uploadId=keys[0], revision=original)
+            self.assertEqual(first["board"]["id"], keys[0])
+            self.do("boardOpen", boardId="rev2")
+            second = self.do("boardFinish", uploadId=keys[1], revision=original)
+            self.assertEqual(second["board"]["id"], "rev2")
+            self.assertEqual(second["boards"][-1]["id"], keys[1])
+            self.assertNotIn("origin", second["boards"][-1])
 
     def test_old_workbench_and_board_level_handoff(self):
         info = sync.summary(self.wb.state())

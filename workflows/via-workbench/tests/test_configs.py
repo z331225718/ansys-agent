@@ -146,6 +146,57 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(broken["snapshot"], "")
         self.assertEqual(len(events.read_bytes().splitlines()), 2)
 
+    def test_direct_edits_keep_each_frozen_original_even_when_values_match(self):
+        raw = BOM_UTF8 + b'<?xml version="1.0" encoding="UTF-8"?>\r\n' + config_xml()
+        self.external.write_bytes(raw)
+        first = configs.freeze_config(self.task, self.model)
+        self.assertTrue(first["ready"])
+        changed = raw + "\r\n<!-- 工程师备注 -->".encode()
+        self.external.write_bytes(changed)
+        same = configs.freeze_config(self.task, self.model)
+        self.assertEqual(same["snapshot"], first["snapshot"])
+        self.assertNotEqual(same["hash"], first["hash"])
+        self.external.write_bytes(config_xml(limit_db=-20))
+        last = configs.freeze_config(self.task, self.model)
+        self.assertNotEqual(last["snapshot"], first["snapshot"])
+        for record, xml in ((first, raw), (same, changed), (last, self.external.read_bytes())):
+            self.assertEqual(record["hash"], sha256(xml).hexdigest())
+            self.assertEqual((self.history / (record["hash"] + ".xml")).read_bytes(), xml)
+
+    def test_corrupt_xml_archive_cannot_be_used_for_freeze(self):
+        info = configs.import_config(self.task, "config.xml", config_xml())
+        self.history.mkdir()
+        archive = self.history / (info["hash"] + ".xml")
+        archive.write_bytes(b"wrong")
+        frozen = configs.freeze_config(self.task)
+        self.assertFalse(frozen["ready"])
+        self.assertIn("原文", str(frozen["errors"]))
+        self.assertEqual(archive.read_bytes(), b"wrong")
+        self.assertFalse((self.history / "events.jsonl").exists())
+
+    @unittest.skipUnless(hasattr(configs._checker, "archive_xml"), "需配套的 1.2.1 版独立预检器")
+    def test_standalone_checker_and_workbench_share_encoding_and_archive(self):
+        xml = config_xml()
+        for bad in (xml.decode().encode("utf-16-le"), b'<?xml version="1.0" encoding="GBK"?>' + xml,
+                    BOM_UTF8 + b"<?xml version='1.0' encoding = 'UTF-16'?>" + xml,
+                    b"<!--\xff-->" + xml):
+            self.external.write_bytes(bad)
+            for result in (configs._checker.check(self.task, self.model, save=True),
+                           configs.freeze_config(self.task, self.model)):
+                self.assertFalse(result["ready"])
+                self.assertIn("UTF-8", str(result["errors"]))
+            self.assertFalse(self.history.exists())
+        raw = BOM_UTF8 + b'<?xml version="1.0" encoding="utf-8"?>\r\n' + xml
+        self.external.write_bytes(raw)
+        result = configs._checker.check(self.task, self.model, save=True)
+        self.assertTrue(result["ready"])
+        digest = result["snapshot"]["xmlHash"]
+        self.assertEqual(digest, sha256(raw).hexdigest())
+        self.assertEqual((self.history / (digest + ".xml")).read_bytes(), raw)
+        event = json.loads((self.history / "events.jsonl").read_text(encoding="utf8"))
+        self.assertEqual(event["xmlHash"], digest)
+        self.assertEqual(configs.inspect_config(self.task, self.model)["snapshot"], event["id"])
+
     def test_freeze_refuses_stale_confirmation_without_touching_history(self):
         initial = configs.import_config(self.task, "config.xml", config_xml())
         self.local.write_bytes(config_xml(limit_db=-18))

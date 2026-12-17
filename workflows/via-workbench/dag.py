@@ -70,19 +70,31 @@ def _trial_position(task, trial):
     if collected:
         return number, step, "waiting", f"本轮已取数，请与保留版 {best} 比较并登记判定。"
     if step == 3:
+        if task.get("intent"):
+            return number, step, "waiting", _intent_detail(task)
         if not pending:
-            return number, step, "waiting", "请核对授权并登记已提交的外部作业。提交占一轮，补导出不重复计数。"
+            if not task.get("adjustment"):
+                return number, step, "blocked", "旧记录缺少结构化回读。先核对外部状态并中断未派发的旧方案，再登记完整证据。"
+            return number, step, "waiting", "请先核实授权并登记派发意图。绑定外部提交编号时占一轮，补导出不重复计数。"
         note = f"配置已变更，按原快照 {task['frozen'][:8]} 收尾。" if task["stale"] else ""
         return number, step, "waiting", f"已登记 {pending['jobId']}，等待取数或记录中断。{note}"
     last = task["rounds"][-1]
     regrades = task.get("regrades") or []
-    if regrades and regrades[-1].get("snapshot") == task["frozen"] and last["snapshot"] != task["frozen"]:
+    if (regrades and regrades[-1].get("cycleId", 1) == task.get("cycleId", 1)
+            and regrades[-1].get("snapshot") == task["frozen"] and last["snapshot"] != task["frozen"]):
         detail = f"已按新门限重评，当前保留 {best}。请核对出发版。"
     elif last["number"] == 0:
         detail = f"基线 {last['version']} 已登记，请核对本轮出发版。"
     else:
         detail = f"第 {last['number']} 轮判定为「{last['decision']}」。当前保留版 {best}。"
     return number, step, "ready", detail
+
+
+def _intent_detail(task):
+    intent = task["intent"]
+    warning = "当前 XML 已变化，尚未派发请先撤回计划，复核配置。" if task["stale"] else ""
+    return (f"{intent['version']} 已登记派发意图，尚未绑定作业。断线先核实外部状态，切勿重复派发。"
+            f"若已提交，按原快照 {intent['snapshot'][:8]} 绑定作业编号。确认未提交才可取消意图。{warning}")
 
 
 def _nodes(labels, substeps, task, focus, step, imported):
@@ -138,7 +150,8 @@ def project(task, config, phases, modeling, trial):
     substeps = (modeling, ("签收或返工",), ("导入 XML", "核对参数", "确认配置"),
                 ("登记基线",), trial, ("交付归档",))
     focus = task["phase"]
-    if task["stale"] and not task.get("submission") and focus in (3, 4) and len(task["trial"]) != len(trial) - 1:
+    if (task["stale"] and not task.get("submission") and not task.get("intent")
+            and focus in (3, 4) and len(task["trial"]) != len(trial) - 1):
         focus = 2
     step = 0
     number = stop = None
@@ -160,7 +173,14 @@ def project(task, config, phases, modeling, trial):
             step, status, detail = _config_position(task, config)
     elif focus == 3:
         number = 0
-        status, detail = "waiting", "请核对端口、频段与 TDR 工况，登记已验证的基线结果。"
+        status = "waiting"
+        if task.get("intent"):
+            detail = _intent_detail(task)
+        elif task.get("submission"):
+            detail = (f"第 0 轮已登记 {task['submission']['jobId']}，按原快照 {task['frozen'][:8]} 取数或中断，"
+                      "不占试调预算，请勿重复派发。")
+        else:
+            detail = "已有可信基线可直接登记。需新求解时先核实授权，登记派发意图。第 0 轮不占试调预算。"
     elif focus == 4:
         number, step, status, detail = _trial_position(task, trial)
     else:
@@ -170,16 +190,20 @@ def project(task, config, phases, modeling, trial):
     nodes = _nodes(phases, substeps, task, focus, step, imported)
     current = nodes[focus]
     item = current["steps"][step]
+    if focus == 3 and task.get("intent"):
+        item.update(id="baseline.submit", label="核对并登记基线提交")
     if focus == 4 and step == 3:
         if task.get("submission"):
             item["label"] = "已提交，待取数"
+        elif task.get("intent"):
+            item.update(id="trial.submit", label="核对并登记外部提交")
         else:
-            item.update(id="trial.submit", label="登记外部提交")
+            item.update(id="trial.prepare", label="登记派发意图" if status != "blocked" else "待补回读证据")
     if focus == 0 and step == 0 and task.get("boardId"):
         status, item["label"], detail = _cut_position(task)
     headline = f"{phases[focus]} · {item['label']}"
     if focus == 4:
-        headline = "试调预算已用尽" if status == "blocked" else f"第 {number} 轮 · {item['label']}"
+        headline = "试调预算已用尽" if status == "blocked" and step == 0 else f"第 {number} 轮 · {item['label']}"
     elif focus == 5:
         headline = "交付归档 · 已归档"
     if task["mode"] in ("paused", "manual") and focus != 5:

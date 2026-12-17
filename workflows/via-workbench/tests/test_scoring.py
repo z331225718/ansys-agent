@@ -40,6 +40,32 @@ class ScoringTests(unittest.TestCase):
         self.task["frozen"] = snapshot
         return self.task["regrades"][-1]
 
+    def tdr(self, ripple, offset=0):
+        return dict(tdrWindow="10–20 ps", tdrRipple=ripple, tdrOffset=offset)
+
+    def test_placeholder_baseline_cannot_be_kept_or_regraded(self):
+        for value in ("TBD", " t.b.d ", "待确认"):
+            with self.assertRaisesRegex(ValueError, "占位"):
+                self.add(value)
+        self.assertEqual(self.task["rounds"], [])
+        self.add("A")["version"] = "TBD"  # 旧数据
+        self.assertIn("占位", self.change("复核")["gaps"][0])
+        self.assertIsNone(self.task["best"])
+
+    def test_passed_candidates_need_evidence_even_if_both_maxima_decrease(self):
+        self.add("A")
+        for version, main, high in (("B", -20, -12.00001), ("C", -20.00001, -12),
+                                    ("D", -20.00001, -12.00001), ("E", -20, -12)):
+            r = self.add(version, main, high, bandBetter=True)
+            self.assertIn("全带", r["reason"])
+            self.assertEqual(self.task["best"]["version"], "A")
+        self.add("F", -20, -12, bandBetter=True, bandEvidence="相对 A 平均反射功率降低，高段宽峰缩窄")
+        self.assertEqual(self.task["best"]["version"], "F")
+        self.add("G", -23, -15, bandEvidence="对照 F，整带与高段改善均超过本次网格复核波动")
+        self.assertEqual(self.task["best"]["version"], "G")
+        self.add("H", -24, -14, bandBetter=True, bandEvidence="整带平均反射功率降低")
+        self.assertEqual(self.change("重评")["bestVersion"], "G")
+
     def test_shared_endpoint_cannot_exceed_either_maximum(self):
         for main, high, fm, fh in ((-16, -10, 20, 28), (-10, -16, 28, 40),
                                    (-16, -10, 28, 28), (-10, -16, 28, 28)):
@@ -74,7 +100,8 @@ class ScoringTests(unittest.TestCase):
         for version, main, high, expected in (("B", -16.5, -9.8, "B"), ("C", -16, -10, "C"),
                                               ("D", -17, -9.9, "C"), ("E", -15, -18, "C"),
                                               ("F", -17, -12, "F")):
-            self.add(version, main, high)
+            kwargs = {"bandEvidence": "对照 C，整带与高段改善超过网格波动"} if version == "F" else {}
+            self.add(version, main, high, **kwargs)
             self.assertEqual(self.task["best"]["version"], expected)
         self.add("G", -21, -20, dip=True, flatter=True)
         self.assertEqual(self.task["resumeVersion"], "F")
@@ -82,23 +109,49 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(self.change("严格", 主频段门限=-19)["bestVersion"], "F")
 
     def test_wait_count_uses_actual_starting_version_and_returns_to_best(self):
-        self.add("A", tdrRipple=4)
+        self.add("A", **self.tdr(4))
         for version, base, ripple, resume, wait in (("B", "A", 3, "B", 2),
                                                    ("C", "B", 2, "C", 1),
                                                    ("D", "C", 1, "A", None)):
-            r = self.add(version, -14, flatter=True, tdrRipple=ripple)
+            r = self.add(version, -14, flatter=True, **self.tdr(ripple))
+            self.assertTrue(r["tdrComparable"])
             self.assertEqual((r["baseVersion"], r["resumeVersion"]), (base, resume))
             self.assertEqual((self.task["resumeVersion"], self.task["observation"]), (resume, wait))
             self.assertEqual(self.task["best"]["version"], "A")
 
     def test_tdr_data_contradicting_flatter_cannot_extend_wait(self):
-        self.add("A", tdrWindow="10–20 ps", tdrRipple=1)
-        for version, kwargs in (("B", dict(tdrWindow="20–30 ps")), ("C", dict(tdrRipple=1)),
-                                ("D", dict(tdrOffset=-4.51)), ("E", dict(tdrOffset=5))):
+        self.add("A", **self.tdr(1))
+        for version, kwargs in (("B", dict(self.tdr(0), tdrWindow="20–30 ps")), ("C", self.tdr(1)),
+                                ("D", self.tdr(0, -4.51)), ("E", self.tdr(0, 5))):
             r = self.add(version, -14, flatter=True, **kwargs)
             self.assertEqual(r["resumeVersion"], "A")
             self.assertIn("TDR", r["reason"])
-        self.assertEqual(self.add("F", -14, flatter=True, tdrOffset=-4.5)["resumeVersion"], "F")
+            self.assertEqual(r["tdrComparable"], version != "B")
+        self.assertEqual(self.add("F", -14, flatter=True, **self.tdr(0, -4.5))["resumeVersion"], "F")
+
+    def test_missing_tdr_never_extends_wait_or_resumes_an_old_wait(self):
+        base = self.add("A")
+        r = self.add("B", -14, flatter=True)
+        self.assertFalse(r["tdrComparable"])
+        self.assertIsNone(self.task["observation"])
+        self.assertEqual(self.add("C", -14, flatter=True, **self.tdr(1))["resumeVersion"], "A")
+        base.update(self.tdr(2))
+        for key in ("tdrWindow", "tdrOffset", "tdrRipple"):
+            data = self.tdr(1)
+            del data[key]
+            self.assertEqual(self.add(key, -14, flatter=True, **data)["resumeVersion"], "A")
+        self.task.update(observation=1, resumeVersion="tdrRipple")
+        self.change("重评旧观察期")
+        self.assertIsNone(self.task["observation"])
+        self.assertEqual(self.task["resumeVersion"], "A")
+
+    def test_window_mismatch_flagged_even_if_selected_by_return_loss(self):
+        self.add("A", -14, **self.tdr(2))
+        r = self.add("B", -16, tdrWindow="20–30 ps", tdrOffset=5, tdrRipple=1)
+        self.assertFalse(r["tdrComparable"])
+        self.assertIn("观察窗", r["reason"])
+        self.assertEqual(self.task["best"]["version"], "B")
+        self.assertIn("观察窗", self.change("重评")["results"][-1]["tdrIssue"])
 
     def test_invalid_or_inconsistent_evidence_cannot_create_a_round(self):
         self.add("A")
@@ -143,13 +196,13 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(self.change("放宽", 主频段门限=-15)["bestVersion"], "B")
 
     def test_wait_does_not_restart_during_regrade(self):
-        self.add("A", -16, -11)
-        self.add("B", -15, -12, flatter=True)
-        self.add("C", -15, -13, flatter=True)
+        self.add("A", -16, -11, **self.tdr(3))
+        self.add("B", -15, -12, flatter=True, **self.tdr(2))
+        self.add("C", -15, -13, flatter=True, **self.tdr(1))
         self.task.pop("resumeVersion")  # 兼容旧版正在等待的任务。
         self.change("主段仍未过", 主频段门限=-15.5)
         self.assertEqual((self.task["observation"], self.task["resumeVersion"]), (1, "C"))
-        self.change("高段收紧", 高频段门限=-12, 主频段门限=-14)
+        self.change("高段收紧", 高频段门限=-12.5, 主频段门限=-14)
         self.assertEqual(self.task["best"]["version"], "C")
         self.assertIsNone(self.task["observation"])
         self.assertEqual(self.task["resumeVersion"], "C")
@@ -166,6 +219,29 @@ class ScoringTests(unittest.TestCase):
         review = self.change("新周期", 主频段门限=-16)
         self.assertEqual(len(review["results"]), 2)
         self.assertEqual((review["bestVersion"], self.task["best"]["main"]), ("A", -16))
+
+    def test_cycle_id_filters_old_baseline_even_with_same_snapshot_and_no_start(self):
+        self.add("A")
+        self.task.update(cycleId=2, best=None, phase=3, frozenHash="原文摘要")
+        self.assertEqual(scoring.current_rounds(self.task), [])
+        r = self.add("A", -13, -10)
+        self.assertEqual((r["cycleId"], r["frozenHash"]), (2, "原文摘要"))
+        review = self.change("初次配置")
+        self.assertEqual(review["cycleId"], 2)
+        self.assertEqual([x["main"] for x in review["results"]], [-13])
+        self.assertFalse(self.task["best"]["mainOK"])
+
+    def test_same_cycle_and_snapshot_regrade_records_each_baseline_start(self):
+        self.task["cycleId"] = 3
+        self.add("R0", -20)
+        first = self.change("复用快照")
+        self.task.update(roundStart=len(self.task["rounds"]), phase=3, best=None)
+        self.add("R0", -13)
+        second = self.change("复用快照")
+        self.assertEqual([(r["cycleId"], r["roundStart"]) for r in self.task["regrades"]],
+                         [(3, 0), (3, 1)])
+        self.assertTrue(first["results"][0]["mainOK"])
+        self.assertFalse(second["results"][0]["mainOK"])
 
     def test_bad_legacy_data_leaves_actionable_gaps(self):
         a = self.add("A")

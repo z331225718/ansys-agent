@@ -50,10 +50,11 @@ def _validate(data):
     """只校验准备保存的那一份字节，结构错误时不替换原文件。"""
     if not isinstance(data, bytes) or not data or len(data) > MAX_BYTES:
         raise ValueError("配置文件不能为空，大小不能超过 4 MB。")
-    # 预检器先解码再解析，需在原字节上核对声明，防止其他 XML 读取器按错误编码打开。
-    declaration = re.match(rb"""(?:\xef\xbb\xbf)?<\?xml\s+[^?]*?\bencoding\s*=\s*["']([^"']+)["']""", data)
-    if b"\x00" in data or (declaration and declaration[1].lower() not in (b"utf-8", b"utf8")):
-        raise ValueError("请用 UTF-8 保存优化配置，并核对 XML 首行的编码声明。")
+    # 旧版预检器只核对解码结果。新版本在 parse_xml 里统一检查原字节及编码声明。
+    if not hasattr(_checker, "check_encoding"):
+        declaration = re.match(rb"""(?:\xef\xbb\xbf)?<\?xml\s+[^?]*?\bencoding\s*=\s*["']([^"']+)["']""", data)
+        if b"\x00" in data or (declaration and declaration[1].lower() not in (b"utf-8", b"utf8")):
+            raise ValueError("请用 UTF-8 保存优化配置，并核对 XML 首行的编码声明。")
     try:
         nodes = _checker.parse_xml(data)
     except (ET.ParseError, UnicodeError) as exc:
@@ -78,6 +79,18 @@ def _replace(path, data):
 def _bind(task_dir, source, path):
     info = {"source": source, "path": str(path.absolute())}
     _replace(task_dir / _SOURCE, json.dumps(info, ensure_ascii=False).encode("utf-8"))
+
+
+def _archive_xml(task_dir, data):
+    if hasattr(_checker, "archive_xml"):
+        _checker.archive_xml(task_dir, data)
+        return
+    # 兼容仍使用旧版独立预检器的工作台。
+    path = task_dir / _HISTORY / (hashlib.sha256(data).hexdigest() + ".xml")
+    if not path.exists():
+        _replace(path, data)
+    elif _read(path) != data:
+        raise ValueError("配置原文存档与摘要不一致，请核对历史文件")
 
 
 def _locate(task_dir, model):
@@ -153,7 +166,11 @@ def _inspect(task_dir, model, freeze, expected_hash=None):
         if not result["errors"]:
             _compare(task_dir, result)
             if freeze:
-                record = _checker.snapshot(task_dir, result["values"])
+                if hasattr(_checker, "archive_xml"):
+                    record = _checker.snapshot(task_dir, result["values"], xml=data)
+                else:
+                    _archive_xml(task_dir, data)
+                    record = _checker.snapshot(task_dir, result["values"])
                 result.update(snapshot=Path(record["path"]).stem, changed=record["changed"],
                               impacts=record["impacts"])
             result["ready"] = True
@@ -191,9 +208,7 @@ def import_config(task_dir: Path, filename: str, data: bytes, *, model=_PREVIOUS
                     continue
                 old = _read(previous)
                 if old != data:
-                    archive = task_dir / _HISTORY / (hashlib.sha256(old).hexdigest() + ".xml")
-                    if not archive.exists():
-                        _replace(archive, old)
+                    _archive_xml(task_dir, old)
             # 先绑定任务目录。如文件被占用导致替换失败，恢复此前的来源。
             if source != "uploaded":
                 _bind(task_dir, "uploaded", target)

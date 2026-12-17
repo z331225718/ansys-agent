@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import re
 import sys
+import tempfile
 from xml.etree import ElementTree as ET
 
 
@@ -55,10 +56,18 @@ def discover(run_dir, model=None, config=None):
     return next((d / "config.xml" for d in dirs if (d / "config.xml").is_file()), None)
 
 
+def check_encoding(data):
+    """解码后解析会忽略原始编码声明，先在原字节上核对。"""
+    declaration = re.match(rb"""(?:\xef\xbb\xbf)?<\?xml\s+[^?]*?\bencoding\s*=\s*["']([^"']+)["']""", data)
+    if b"\x00" in data or (declaration and declaration[1].lower() not in (b"utf-8", b"utf8")):
+        raise ValueError("请用 UTF-8 保存优化配置，并核对 XML 首行的编码声明。")
+
+
 def parse_xml(data):
     """只接受模板结构，防止未知字段或重复设置悄悄改变优化约束。"""
     if len(data) > 4 * 1024 * 1024:
         raise ValueError("优化配置文件不能超过 4 MB")
+    check_encoding(data)
     text = data.decode("utf-8-sig")
     if "<!DOCTYPE" in text:
         raise ValueError("配置中不支持 DOCTYPE，请使用示例中的普通 XML")
@@ -157,7 +166,28 @@ def validate(nodes):
     return values, errors
 
 
-def snapshot(run_dir, values):
+def archive_xml(run_dir, data):
+    """按原文字节摘要留档，保留 BOM、批注和行尾。"""
+    folder = run_dir / "config-history"
+    folder.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(data).hexdigest()
+    path = folder / f"{digest}.xml"
+    if path.exists():
+        if path.stat().st_size != len(data) or path.read_bytes() != data:
+            raise ValueError("配置原文存档与摘要不一致，请核对历史文件")
+    else:
+        stream = tempfile.NamedTemporaryFile(dir=folder, delete=False)
+        temp = Path(stream.name)
+        try:
+            with stream:
+                stream.write(data)
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+    return digest
+
+
+def snapshot(run_dir, values, *, xml=None):
     folder = run_dir / "config-history"
     folder.mkdir(parents=True, exist_ok=True)
     data = json.dumps(values, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
@@ -171,15 +201,21 @@ def snapshot(run_dir, values):
     old = json.loads((folder / f"{previous}.json").read_bytes()) if previous else {}
     changed = [k for k in FIELDS if old.get(k) != values.get(k)] if previous else []
     affects = [msg for group, msg in IMPACTS.items() if any(FIELDS[k][0] == group for k in changed)]
+    xml_hash = archive_xml(run_dir, xml) if xml is not None else None
     file = folder / f"{digest}.json"
     if digest != previous:
         if not file.exists():
             file.write_bytes(data)
         event = {"time": datetime.now(timezone.utc).isoformat(), "id": digest,
                  "previous": previous, "changed": changed, "impacts": affects}
+        if xml_hash:
+            event["xmlHash"] = xml_hash
         with log.open("a", encoding="utf-8") as f:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")
-    return {"path": str(file), "changed": changed, "impacts": affects}
+    record = {"path": str(file), "changed": changed, "impacts": affects}
+    if xml_hash:
+        record["xmlHash"] = xml_hash
+    return record
 
 
 def check(run_dir, model=None, config=None, save=False):
@@ -194,14 +230,15 @@ def check(run_dir, model=None, config=None, save=False):
         if path.suffix.lower() != ".xml":
             raise ValueError("请指定 UTF-8 编码的 config.xml 文件")
         with path.open("rb") as stream:
-            values, errors = validate(parse_xml(stream.read(4 * 1024 * 1024 + 1)))
+            data = stream.read(4 * 1024 * 1024 + 1)
+        values, errors = validate(parse_xml(data))
     except (OSError, ValueError, ET.ParseError) as exc:
         values = {}
         errors = {"配置文件": [f"请检查 UTF-8 XML 文件。{exc}"]}
     result = {"path": str(path), "preview": preview, "ready": not preview and not errors,
               "values": values, "errors": errors}
     if save and result["ready"]:
-        result["snapshot"] = snapshot(run_dir, values)
+        result["snapshot"] = snapshot(run_dir, values, xml=data)
     return result
 
 
@@ -233,6 +270,7 @@ def main():
         if "snapshot" in result:
             record = result["snapshot"]
             print("配置快照", record["path"])
+            print("原文存档", Path(record["path"]).with_name(record["xmlHash"] + ".xml"))
             if record["changed"]:
                 print("变更项", "、".join(record["changed"]))
                 print(*record["impacts"], sep="\n")

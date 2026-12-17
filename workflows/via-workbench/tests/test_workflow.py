@@ -33,6 +33,9 @@ class WorkflowTests(unittest.TestCase):
             "起始频率": 0, "分界频率": 28, "截止频率": 56,
             "主频段门限": -16, "主频段比较符": "≤", "高频段门限": -12, "高频段比较符": "<",
             "最大试调轮数": 5, "回退等待轮数": 2,
+            "调整 Anti-pad": "是", "Anti-pad 最大半径": "自动", "Anti-pad 半径步长": 1,
+            "开窗形状": "跑道形", "最小铜间距": 4, "调整 NFP": "否",
+            "目标差分阻抗": 90, "TDR 允许偏差": .05,
         }
         self.configs = Mock()
         replace = patch.object(workflow, "configs", self.configs)
@@ -76,6 +79,7 @@ class WorkflowTests(unittest.TestCase):
     def result(self, version, **changes):
         return dict(dict(version=version, verified=True, main=-15, mainFreq=20, high=-11,
                          highFreq=40, result="已核实两段与时域结果", direction="复核回流",
+                         tdrWindow="10–80 ps", tdrOffset=-1, tdrRipple=10-len(self.task["rounds"]),
                          evidence="测试结果报告"), **changes)
 
     def baseline(self):
@@ -94,14 +98,24 @@ class WorkflowTests(unittest.TestCase):
         self.reject("step", detail="配置变化后不得直接开始下一轮")
         self.assertEqual(self.freeze()["phase"], 4)
 
+    def readback(self, **changes):
+        return dict(dict(kind="antiPad", layer="L2", beforeMil=8, afterMil=9, limitMil=10,
+                         gapMil=4, netChanged=True, validated=True,
+                         readback="重开 L2 半径 9 mil，实铜差集非空，Validate 通过"), **changes)
+
     def trial(self, count=4, version="R2"):
         for i in range(count):
             if i == 3:
                 self.submit(version)
-            self.act("step", detail=f"依据 {i + 1}")
+            self.act("step", detail=f"依据 {i + 1}", **(self.readback() if i == 2 else {}))
+
+    def prepare(self, version):
+        return self.act("prepare", version=version, detail="核对授权和拟派发工况")["intent"]
 
     def submit(self, version):
-        return self.act("submit", jobId="job-" + version, version=version, detail="核对外部提交编号")
+        intent = self.task["intent"] or self.prepare(version)
+        return self.act("submit", intentId=intent["intentId"], jobId="job-" + version,
+                        version=version, detail="核对外部提交编号")
 
     def candidate(self, version, **changes):
         self.trial(version=version)
@@ -251,7 +265,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.candidate("R3", main=-15, high=-20)["best"]["version"], "R2")
         self.assertEqual(self.candidate("R4", main=-17, high=-13, dip=True)["best"]["version"], "R2")
         self.assertEqual(self.candidate("R5", main=-17, high=-13)["best"]["version"], "R5")
-        task = self.candidate("R6", main=-17, high=-13, bandBetter=True)
+        task = self.candidate("R6", main=-17, high=-13, bandBetter=True,
+                              bandEvidence="R5/R6 整带叠图宽峰缩窄，高段未退化")
         self.assertEqual(task["best"]["version"], "R6")
         self.assertEqual([r["number"] for r in task["rounds"]], list(range(6)))
 
@@ -314,7 +329,8 @@ class WorkflowTests(unittest.TestCase):
         self.configure(最大试调轮数=1)
         self.baseline()
         self.trial(3)
-        self.reject("submit", version="R2", jobId="job", detail="待确认")
+        intent = self.prepare("R2")
+        self.reject("submit", intentId=intent["intentId"], version="R2", jobId="job", detail="待确认")
         submitted = self.submit("R2")
         self.assertEqual(submitted["used"], 1)
         self.assertEqual(submitted["submission"]["baseVersion"], "R1")
@@ -349,7 +365,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(stopped["attempts"][0]["status"], "aborted")
         self.assertEqual(self.wb.state()["dag"]["round"], 2)
         self.trial(3)
-        self.reject("submit", jobId="job-R2", version="R3", detail="旧作业")
+        intent = self.prepare("R3")
+        self.reject("submit", intentId=intent["intentId"], jobId="job-R2", version="R3", detail="旧作业")
         self.assertEqual(self.submit("R3")["used"], 2)
 
     def test_wait_limit_budget_and_archive(self):
@@ -382,6 +399,176 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(any(t.get(key) for key in ("local", "sha256", "best", "layers", "checks", "trial")))
         self.assertEqual(len(t["rounds"]), 1)
         self.assertIn("依据 2", t["history"][-1]["detail"])
+
+    def test_cycle_preserves_review_model_and_isolates_reused_names_and_config(self):
+        self.local_task()
+        original = self.freeze()
+        self.act("record", **self.result("R0", main=-20))
+        self.configure(主频段门限=-17)
+        old = self.freeze()
+        self.assertTrue(old["regrades"][-1]["results"][0]["mainOK"])
+        self.act("direction", detail="检查旧版 L2")
+        returned = self.act("return", step=6, detail="端口参考变化")
+        self.assertEqual((returned["cycleId"], returned["direction"]), (2, ""))
+        review = returned["reviewHistory"][-1]
+        self.assertEqual((review["cycleId"], review["direction"]), (1, "检查旧版 L2"))
+        self.assertEqual((review["model"], review["sha256"]), (original["model"], original["sha256"]))
+        self.act("step", version="R2", detail="重开核对端口参考", validated=True, model="R2.aedt")
+        self.act("approve", detail="签收新模型")
+        self.freeze()
+        new = self.act("record", **self.result("R0", main=-13))
+        self.assertEqual([r["cycleId"] for r in new["rounds"]], [1, 2])
+        self.assertFalse(new["best"]["mainOK"])
+        self.assertEqual(new["regrades"], old["regrades"])
+        self.configure(主频段门限=-19)
+        grades = self.freeze()["regrades"]
+        self.assertEqual([r["cycleId"] for r in grades], [1, 2])
+        self.assertEqual(len(grades[-1]["results"]), 1)
+        self.assertFalse(grades[-1]["results"][0]["mainOK"])
+
+    def test_invalid_adjustments_cannot_be_prepared_or_submitted(self):
+        self.configure(**{"Anti-pad 最大半径": 10})
+        self.baseline()
+        self.trial(2)
+        self.reject("step", detail="只有文字不足以确认回读")
+        for changes in (dict(kind="drill"), dict(kind="nfp"), dict(validated=False),
+                        dict(validated=1), dict(netChanged=False), dict(netChanged="true"),
+                        dict(readback="TBD"), dict(layer=""), dict(afterMil=8),
+                        dict(limitMil=8), dict(gapMil=3.99), dict(beforeMil=-1),
+                        dict(afterMil=11, limitMil=12), dict(beforeMil=11, limitMil=12),
+                        dict(afterMil=9.5), dict(gapMil=True), dict(limitMil=float("inf")),
+                        dict(afterMil=float("nan")), dict(beforeMil=0)):
+            with self.subTest(changes=changes):
+                self.reject("step", detail="不能跳过几何校验", **self.readback(**changes))
+        self.reject("prepare", version="V2", detail="未完成回读")
+        self.reject("submit", version="V2", jobId="J2", detail="未登记意图")
+        valid = self.act("step", detail="同半径双圆加桥", **self.readback(afterMil=8, bridge=True,
+                         readback="重开 L2 确认 8 mil，双圆间桥下铜已扣除，Validate 通过"))
+        self.assertTrue(valid["adjustment"]["bridge"])
+        self.assertEqual(self.prepare("R2")["adjustment"], valid["adjustment"])
+
+    def test_nfp_diameter_step_and_limit_from_frozen_config(self):
+        self.configure(**{"调整 Anti-pad": "否", "调整 NFP": "是", "NFP 最大直径": 12,
+                          "NFP 直径步长": .1})
+        self.baseline()
+        self.trial(2)
+        self.reject("step", detail="禁用项", **self.readback())
+        nfp = self.readback(kind="nfp", beforeMil=11.8, afterMil=11.9, limitMil=13,
+                            readback="L2 重开直径 11.9 mil，核实新增实铜与孔壁连通和 Validate")
+        for changes in (dict(afterMil=12.1), dict(afterMil=11.95), dict(bridge=True)):
+            self.reject("step", detail="不合规 NFP", **dict(nfp, **changes))
+        self.act("step", detail="NFP 直径增大 0.1 mil", **nfp)
+        self.assertEqual(self.submit("R2")["submission"]["adjustment"]["kind"], "nfp")
+
+    def test_intent_needs_positive_reconciliation_across_pause_restart_and_switch(self):
+        old = self.baseline()
+        self.trial(3)
+        self.reject("prepare", version=old["signed"], detail="不得覆盖签收版")
+        self.reject("prepare", version="R2", detail="待确认")
+        intent = self.prepare("R2")
+        self.assertEqual((intent["number"], self.task["used"]), (1, 0))
+        self.act("manual", detail="核对外部状态")
+        self.reject("abort", detail="手动接手不得代替取消", notSubmitted=True)
+        self.reviewed()
+        self.act("select", id=old["id"])
+        self.act("resume", detail="核实未派发")
+        self.wb = workflow.Workbench(self.wb.root)
+        self.assertEqual(self.task["intent"], intent)
+        self.reject("abort", detail="断线尚未确认外部状态")
+        self.reject("abort", detail="断线", notSubmitted=1)
+        self.reject("prepare", detail="重复准备", version="R2")
+        self.reject("step", detail="未绑定提交就取数")
+        cancelled = self.act("abort", detail="调度端确认未受理", notSubmitted=True)
+        self.assertEqual(cancelled["attempts"][-1]["status"], "cancelled")
+        self.assertIsNone(cancelled["intent"])
+        self.assertEqual(cancelled["used"], 0)
+        self.trial(3)
+        retry = self.prepare("R2")
+        self.reject("submit", intentId=intent["intentId"], jobId="J", version="R2", detail="旧意图")
+        self.reject("submit", intentId=retry["intentId"], jobId="J", version="R3", detail="版号不符")
+        self.configure(主频段门限=-22)
+        self.assertEqual(self.submit("R2")["used"], 1)
+        self.reject("submit", intentId=retry["intentId"], jobId="job-R2", version="R2", detail="重复回执")
+        self.act("step", detail="导出报告")
+        done = self.act("record", **self.result("R2", main=-18))
+        self.assertTrue(done["rounds"][-1]["mainOK"])
+        self.assertEqual(done["rounds"][-1]["submission"]["snapshot"], old["frozen"])
+        self.assertEqual(done["used"], 1)
+
+    def test_baseline_intent_no_bypass_and_zero_charge_on_failure_or_success(self):
+        self.reviewed()
+        old = self.freeze()
+        self.reject("record", **self.result("TBD"))
+        self.reject("prepare", version="TBD", detail="授权依据")
+        self.prepare("R0")
+        for op, args in (("freeze", dict(hash=old["frozen"])), ("upload", dict(filename="config.xml", data="YWJj")),
+                         ("return", dict(step=0, detail="不得丢记录")), ("finish", dict(detail="不得归档"))):
+            self.reject(op, **args)
+        self.reject("record", **self.result("R0"))
+        self.assertEqual(self.submit("R0")["used"], 0)
+        self.reject("step", detail="基线无需试调步骤")
+        self.reject("record", **self.result("R2"))
+        failed = self.act("abort", detail="队列确认作业失败")
+        self.assertEqual((failed["phase"], failed["used"]), (3, 0))
+        self.assertEqual(failed["attempts"][0]["status"], "aborted")
+        retry = self.prepare("R0")
+        self.reject("submit", intentId=retry["intentId"], jobId="job-R0", version="R0", detail="重复编号")
+        self.configure(主频段门限=-22)
+        self.act("submit", intentId=retry["intentId"], jobId="job-new", version="R0", detail="新作业回执")
+        self.wb = workflow.Workbench(self.wb.root)
+        done = self.act("record", **self.result("R0", main=-18))
+        self.assertTrue(done["best"]["mainOK"])
+        self.assertEqual((done["best"]["submission"]["jobId"], done["used"]), ("job-new", 0))
+        self.assertEqual(done["attempts"][-1]["status"], "recorded")
+
+    def test_legacy_placeholder_cannot_be_the_base_for_another_dispatch(self):
+        self.baseline()
+        self.trial(3)
+        db = self.wb.read()
+        task = db["tasks"][db["current"]]
+        task["best"]["version"] = task["rounds"][0]["version"] = task["resumeVersion"] = "TBD"
+        self.wb.write(db)
+        self.reject("prepare", version="R2", detail="旧记录的出发版不可信")
+
+    def test_legacy_submitted_trial_can_finish_without_inventing_adjustment(self):
+        self.baseline()
+        self.trial(3)
+        self.submit("R2")
+        db = self.wb.read()
+        task = db["tasks"][db["current"]]
+        for row in (task, task["best"], task["rounds"][0], task["submission"], *task["attempts"], *task["history"]):
+            for key in ("intent", "intentId", "adjustment", "cycleId", "reviewHistory", "frozenHash"):
+                row.pop(key, None)
+        self.wb.write(db)
+        self.configure(主频段门限=-22)
+        self.act("step", detail="补导出")
+        done = self.act("record", **self.result("R2"))
+        self.assertEqual((done["cycleId"], done["used"]), (1, 1))
+        self.assertEqual(done["attempts"][0]["status"], "recorded")
+        self.assertNotIn("adjustment", done["rounds"][-1]["submission"])
+
+    def test_legacy_return_and_unsubstantiated_observation_recover_without_crossing_cycles(self):
+        self.baseline()
+        self.configure(主频段门限=-18)
+        self.freeze()
+        self.act("return", step=6, detail="核对端口")
+        self.act("step", version="R2", detail="核对端口和配对", validated=True, model="R2.aedt")
+        self.act("approve", detail="新签收")
+        self.freeze()
+        self.act("record", **self.result("R1"))
+        self.candidate("R3", main=-14, flatter=True)
+        db = self.wb.read()
+        task = db["tasks"][db["current"]]
+        self.assertEqual((task["observation"], task["resumeVersion"]), (2, "R3"))
+        task["rounds"][-1].pop("tdrRipple")
+        for item in (task, task["best"], *task["history"], *task["rounds"], *task["regrades"], *task["attempts"]):
+            item.pop("cycleId", None)
+        self.wb.write(db)
+        restored = workflow.Workbench(self.wb.root).state()["task"]
+        self.assertEqual([r["cycleId"] for r in restored["rounds"]], [1, 2, 2])
+        self.assertEqual((restored["regrades"][-1]["cycleId"], restored["attempts"][-1]["cycleId"]), (1, 2))
+        self.assertEqual((restored["observation"], restored["resumeVersion"]), (None, "R1"))
+        self.assertEqual(restored["used"], 1)
 
 
 if __name__ == "__main__":

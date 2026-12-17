@@ -75,6 +75,15 @@ class DagTests(unittest.TestCase):
         self.freeze()
         self.result("V0")
 
+    def readback(self):
+        return self.do("step", detail="回读 L3 参考铜", layer="L3", kind="antiPad", beforeMil=9,
+                       afterMil=10, limitMil=10, gapMil=4, netChanged=True, validated=True,
+                       readback="重开核实半径 10 mil，实铜已减少，Validate 通过")
+
+    def submit(self, job_id, version):
+        intent = self.wb.state()["task"]["intent"]
+        return self.do("submit", jobId=job_id, version=version, detail="外部记录", intentId=intent["intentId"])
+
     def test_model_review_return_and_pause(self):
         self.assertIsNone(self.wb.state()["dag"])
         self.do("new", **self.info)
@@ -110,11 +119,15 @@ class DagTests(unittest.TestCase):
     def test_trial_rework_and_no_extra_round_after_last_sample(self):
         self.baseline(budget=2)
         for i in (1, 2):
-            for step in ("direction", "preview", "readback", "submit", "measure", "decide"):
-                status = "waiting" if step in ("submit", "measure", "decide") else "ready"
+            for step in ("direction", "preview", "readback", "prepare", "submit", "measure", "decide"):
+                status = "waiting" if step in ("prepare", "submit", "measure", "decide") else "ready"
                 self.assertEqual(self.position("trial." + step, status)["round"], i)
-                if step == "submit":
-                    self.do("submit", jobId=f"job{i}", version=f"V{i}", detail="外部记录")
+                if step == "readback":
+                    self.readback()
+                elif step == "prepare":
+                    self.do("prepare", version=f"V{i}", detail="授权依据")
+                elif step == "submit":
+                    self.submit(f"job{i}", f"V{i}")
                 elif step != "decide":
                     self.do("step", detail="测试")
             decision = self.result("V" + str(i), main=-14)
@@ -136,9 +149,10 @@ class DagTests(unittest.TestCase):
         self.assertEqual((info["stage"], info["recordedStage"]), ("配置预检", "逐轮优化"))
         self.assertNotIn("next", info)
         path.write_bytes(original)
-        for _ in range(2):
-            self.do("step", detail="测试")
-        self.do("submit", jobId="backup", version="V1", detail="提交记录")
+        self.do("step", detail="测试")
+        self.readback()
+        self.do("prepare", version="V1", detail="授权依据")
+        self.submit("backup", "V1")
         self.do("step", detail="测试")
         path.write_bytes(original.replace(b'limitDb="-16"', b'limitDb="-20"'))
         dag = self.position("trial.decide", "waiting")
@@ -147,6 +161,36 @@ class DagTests(unittest.TestCase):
         self.position("config.confirm", "waiting")
         self.freeze()
         self.position("trial.direction", "ready")
+
+    def test_baseline_and_trial_intent_survive_live_xml_edit(self):
+        self.reviewed()
+        self.upload()
+        self.freeze()
+        path = Path(self.wb.state()["task"]["directory"]) / "config.xml"
+        for index, phase in enumerate(("baseline", "trial")):
+            if index:
+                self.do("step", detail="判断")
+                self.do("step", detail="预览")
+                self.readback()
+            version = f"V{index}"
+            self.do("prepare", version=version, detail="核对工程师授权")
+            old = path.read_bytes()
+            path.write_bytes(b"<broken")
+            self.wb = workflow.Workbench(self.wb.root)
+            intent = self.position(f"{phase}.submit", "waiting")
+            self.assertEqual(intent["round"], index)
+            self.assertIn("原快照", intent["detail"])
+            self.submit(f"job{index}", version)
+            self.assertEqual(self.wb.state()["task"]["used"], index)
+            if index:
+                self.position("trial.measure", "waiting")
+                self.do("step", detail="导出曲线")
+            else:
+                self.position("baseline.record", "waiting")
+            self.result(version)
+            self.position("config.check", "blocked")
+            path.write_bytes(old)
+            self.position("trial.direction", "ready")
 
     def test_project_discovery_is_explicit_and_revocable(self):
         folder = self.wb.root / "approved"

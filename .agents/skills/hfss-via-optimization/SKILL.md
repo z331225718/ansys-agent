@@ -27,4 +27,8 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 动手前按需查看[优化接口](references/优化接口.md)，区分历史回读和只核对过 SDK 的调用示例。使用 DSH 工作台时，先调用 via_workbench_status 核对当前任务、版本、DAG 节点、暂停状态和授权。仅在证据齐全后用 via_workbench_update 登记。任务或修订号变化时重读，工程师接手或暂停时停止推进。
 
-恢复时区分保留版 best、上一试调版 lastTrial 与本轮出发版 resumeVersion。先查看 submission、最近提交和配置快照，避免重复派发。第 0 轮用 record 登记。试调按方向、预览、回读分别登记 step。经授权实际提交后立即用 submit 登记唯一 jobId、候选 version 和依据 detail，扣一轮。取数用 step，结果用 record。中断用 abort 记录原因，已扣轮数保留。按提交时的配置收尾后，再由工程师确认变更。重评时复核分界点、全带取舍依据与当前出发版。
+恢复时区分保留版 best、上一试调版 lastTrial 与本轮出发版 resumeVersion。先核对审模周期 cycleId、当前基线、派发计划 intent、在途 submission 和冻结快照。返工或重建基线后，不能凭同一版号沿用旧重评。
+
+1. 已有可比基线直接 record。试调按方向、预览、回读分别登记 step。第三次除 detail 外带 kind（antiPad 半径或 nfp 直径）、layer、beforeMil、afterMil、limitMil、gapMil、readback、netChanged=true 和 validated=true。尺寸、实测上限和最小铜间距用 mil。首次添加 NFP 的原直径填 0，同半径双圆加桥用 bridge=true 并核实桥下净距。
+2. 需要派发时先核实授权，用 prepare(version, detail) 记录计划。发现已有计划或作业时，先查外部队列，禁止重派。实际提交后立即用 submit(intentId, version, jobId, detail) 绑定回执。基线不扣试调预算，试调只扣一轮。试调取数再用 step，结果用 record。中断用 abort 说明原因，已扣轮数保留。只有核实未派发才可用 notSubmitted=true 撤回计划。按原快照收尾后再确认变更。
+3. 以 TDR 续调时，出发版和当前版要有相同 tdrWindow、完整 tdrOffset 和 tdrRipple（Ω），曲线更平坦且偏移受控才标 flatter=true。两版均达标后，换版要有针对当前保留版的 bandEvidence，核对全带、高段和求解波动。最差值不得变差，单段改善、持平或取舍时还需 bandBetter=true。

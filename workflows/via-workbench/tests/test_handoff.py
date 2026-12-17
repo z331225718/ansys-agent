@@ -65,7 +65,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(info["lastRegrade"]["results"][0], dict(version="R1", highOK=False))
         self.task.update(roundStart=5, best=None, resumeVersion="")
         self.assertEqual(sync.summary(self.state)["rounds"], [])
-        self.task["regrades"].append(dict(snapshot="重评", results=[], gaps=["需复核频率覆盖"]))
+        self.task["regrades"].append(dict(snapshot="重评", roundStart=5, results=[], gaps=["需复核频率覆盖"]))
         self.assertEqual(sync.summary(self.state)["lastRegrade"]["gaps"], ["需复核频率覆盖"])
         self.task.update(frozen="")
         self.assertIsNone(sync.summary(self.state)["lastRegrade"])
@@ -84,6 +84,42 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(info["frozen"], job["snapshot"])
         self.assertIn("不要重复提交", info["configHint"])
 
+    def test_reset_baseline_cannot_reuse_previous_grades_even_with_identical_snapshot(self):
+        current = dict(result(0), cycleId=1, main=-14)
+        self.task["rounds"].append(current)
+        self.task.update(roundStart=5, best=current, resumeVersion="R0", observation=None,
+                         attempts=[dict(cycleId=1, roundStart=0, jobId="前次基线的回执")],
+                         regrades=[dict(cycleId=1, roundStart=0, snapshot="旧配置", results=[result(0)])])
+        info = sync.summary(self.state)
+        self.assertEqual(info["rounds"], [current])
+        self.assertIsNone(info["lastRegrade"])
+        self.assertIsNone(info["lastAttempt"])
+
+    def test_previous_cycle_does_not_supply_same_version_or_same_snapshot(self):
+        current = dict(result(0), cycleId=2, main=-13, mainOK=False, direction="新方向")
+        self.task["rounds"].append(current)
+        self.task.update(cycleId=2, roundStart=5, best=current, resumeVersion="R0", observation=None,
+                         direction="新方向", attempts=[dict(cycleId=1, jobId="旧作业")],
+                         regrades=[dict(cycleId=1, snapshot="旧配置", results=[result(0)])],
+                         history=[dict(cycleId=1, title="签收 R0", detail="旧签收")])
+        info = sync.summary(self.state)
+        self.assertEqual((info["cycleId"], info["rounds"], info["direction"]), (2, [current], "新方向"))
+        self.assertEqual(info["latest"], [])
+        for key in ("lastRegrade", "lastAttempt", "signoff"):
+            self.assertIsNone(info[key])
+
+    def test_reconnect_baseline_intent_and_receipt_are_not_charged_trials(self):
+        intent = dict(intentId="I0", number=0, baseVersion="R0", version="R0", snapshot="旧配置")
+        self.task.update(phase=3, rounds=[], best=None, intent=intent, observation=None, used=0)
+        info = sync.summary(self.state)
+        self.assertEqual(info["intent"], intent)
+        self.assertIn("原快照", info["configHint"])
+        self.assertIn("禁止重复提交", info["configHint"])
+        self.task.update(intent=None, submission=dict(intent, jobId="J0"))
+        info = sync.summary(self.state)
+        self.assertIn("不占试调预算", info["configHint"])
+        self.assertEqual((info["used"], info["submission"]["jobId"]), (0, "J0"))
+
     def test_missing_config_hint_reflects_project_permission(self):
         self.state["config"] = dict(ready=False, preview=True)
         self.assertIn("未获", sync.summary(self.state)["configHint"])
@@ -93,13 +129,15 @@ class HandoffTests(unittest.TestCase):
     def test_cli_preflights_and_forwards_only_agent_events(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "event.json"
-            event = dict(id="A", revision=10, action="submit", version="R5", jobId="J5", detail="提交回执")
+            event = dict(id="A", revision=10, action="submit", intentId="I5", version="R5", jobId="J5", detail="提交回执")
             with (patch.object(sync, "call", return_value=self.state) as api,
                   patch.object(sys, "argv", ["sync.py", "--event", str(path)]),
                   patch.object(sys, "stdout", StringIO()), patch.object(sys, "stderr", StringIO())):
-                path.write_text(json.dumps(event))
-                sync.main()
-                api.assert_called_with(8770, event)
+                prepare = dict(id="A", revision=10, action="prepare", version="R5", detail="授权和派发依据")
+                for payload in (prepare, event):
+                    path.write_text(json.dumps(payload))
+                    sync.main()
+                    api.assert_called_with(8770, payload)
                 for mode in ("paused", "manual"):
                     self.task["mode"] = mode
                     api.reset_mock()

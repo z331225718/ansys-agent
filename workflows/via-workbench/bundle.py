@@ -4,7 +4,7 @@ import argparse
 from zipfile import ZipFile, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
-WORKBENCH = """README.md ENGINEERING.md BOARD-PLAN.md BOARD-NATIVE.md .gitignore evidence.py scoring.py start.cmd serve.py workflow.py sync.py configs.py bundle.py
+WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.md .gitignore evidence.py scoring.py start.cmd serve.py workflow.py sync.py configs.py bundle.py
     boards.py board_jobs.py board_native.py web/boards.js web/boards.css
     web/index.html web/app.js web/style.css web/geometry.js web/geometry.css
     dag.py web/dag.js web/dag.css
@@ -28,9 +28,10 @@ WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
 **独立模式** 在 Windows 上双击根目录的 start.cmd。已经有其他工作台使用 8770 端口时，在本目录的 PowerShell 中运行 `.\\start.cmd --port 8771`。
 
-从首页导入 BRD/MCM 或打开已有源板，在同一板次下按真实 P/N、器件和引脚建立多个独立目标。确认范围后，工作台在本机生成局部 AEDB。核对切边、扇出、回流后再继续建模。已有局部或已签收模型可直接继续。工作台不启动求解。
+从首页导入 BRD/MCM 或打开已有源板，在同一板次下按真实 P/N、器件和引脚建立多个独立目标。确认范围后，工作台在本机生成局部 AEDB。核对切边、扇出、回流后，由工程师登记本次裁剪复核再继续建模。已有局部或已签收模型可直接继续。工作台不启动求解。
 
 - [导入和裁剪说明](workflows/via-workbench/BOARD-NATIVE.md)
+- [稳定性与建模验收计划](workflows/via-workbench/PLAN-1.3.md)
 - [源板与多目标计划](workflows/via-workbench/BOARD-PLAN.md)
 - [工程约定与验收](workflows/via-workbench/ENGINEERING.md)
 - [工作台使用说明](workflows/via-workbench/README.md)

@@ -27,7 +27,8 @@ def call(port, body=None):
 
 def _comparison(t):
     """只交接本次审模和工况下可比较的记录，保留原判定和最近重评的区别。"""
-    rounds = current_rounds(t) if t["best"] else []
+    cycle = t.get("cycleId", 1)
+    rounds = [r for r in current_rounds(t) if r.get("cycleId", 1) == cycle] if t["best"] else []
     last = rounds[-1] if rounds and rounds[-1]["number"] else None
     best = t["best"]["version"] if t["best"] else None
     last_trial = last["version"] if last else None
@@ -45,7 +46,9 @@ def _comparison(t):
     if t.get("regrades"):
         previous = t["regrades"][-1]
         # 重评失败时可能没有可用的保留版，仍需交接当前配置的证据缺口。
-        if previous["snapshot"] in (t["frozen"], (t["best"] or {}).get("gradedSnapshot")):
+        if (previous.get("cycleId", 1) == cycle
+                and previous.get("roundStart", 0) == t.get("roundStart", 0)
+                and previous["snapshot"] in (t["frozen"], (t["best"] or {}).get("gradedSnapshot"))):
             regrade = {**previous, "results": [r for r in previous["results"] if r["version"] in versions]}
     return dict(best=best, lastTrial=last_trial, resumeVersion=resume,
                 rounds=selected, lastRegrade=regrade)
@@ -89,18 +92,27 @@ def summary(state):
     info.update({k: t.get(k) for k in (
         "id", "name", "mode", "refdes", "interface", "p", "n", "pins", "route",
         "model", "version", "design", "signed", "verification", "returned", "steps", "checks", "trial",
-        "direction", "directory", "stale", "used", "observation", "submission", "frozen", "frozenValues"
+        "direction", "cycleId", "intent", "adjustment", "frozenHash", "directory", "stale", "used", "observation", "submission", "frozen", "frozenValues"
     )})
     info.update(_comparison(t))
-    info.update(stage=state["phases"][phase], latest=t["history"][-3:],
+    def same_cycle(entry):
+        return entry.get("cycleId", 1) == t.get("cycleId", 1)
+
+    active_history = [entry for entry in t["history"] if same_cycle(entry)]
+    info.update(stage=state["phases"][phase], latest=active_history[-3:],
                 layerNames=[layer["name"] for layer in t.get("layers", []) if isinstance(layer, dict) and "name" in layer],
-                lastAttempt=t["attempts"][-1] if t.get("attempts") else None,
+                lastAttempt=next((x for x in reversed(t.get("attempts", [])) if same_cycle(x)
+                                  and x.get("roundStart", 0) == t.get("roundStart", 0)), None),
                 projectConfigAllowed=bool(t.get("projectConfigAllowed")), config=state["config"],
                 configHint=_config_hint(t, state["config"]))
     if t.get("signed"):
-        info["signoff"] = next((entry for entry in reversed(t["history"])
+        info["signoff"] = next((entry for entry in reversed(active_history)
                                if entry["title"].startswith(("签收 ", "导入已审模型"))), None)
-    if t.get("submission") or len(t["trial"]) == 4:
+    if t.get("intent"):
+        info["configHint"] = "待核实外部派发。先查实际作业，禁止重复提交。按原快照绑定作业编号或确认未派发后中断。"
+    elif t.get("submission") and phase == 3:
+        info["configHint"] = "基线已提交，不占试调预算。核实外部作业后按原快照登记，勿重复提交。"
+    elif t.get("submission") or len(t["trial"]) == 4:
         info["configHint"] = "本轮已经计入预算，按提交时的 frozen 和 frozenValues 收尾，不要重复提交。" + info["configHint"]
     if dag:
         node = next(n for n in dag["nodes"] if n["id"] == dag["current"])
@@ -124,12 +136,12 @@ def main():
     p.add_argument("--event",type=Path,help="记录本次事件，必须携带上次读取的 revision 与 id")
     a=p.parse_args()
     try:
-        require_action=("step","note","submit","record","abort")
+        require_action=("step","note","prepare","submit","record","abort")
         body=None
         if a.event:
             body=json.loads(a.event.read_bytes())
             if not isinstance(body,dict) or body.get("action") not in require_action:
-                p.error("此入口仅可登记 step、note、submit、record 和 abort，工程师在工作台确认审模与配置")
+                p.error("此入口仅可登记 step、note、prepare、submit、record 和 abort，工程师在工作台确认审模与配置")
             current = call(a.port)
             task = current["task"]
             if (not task or body.get("id") != task["id"] or body.get("revision") != current["revision"]

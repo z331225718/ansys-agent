@@ -85,11 +85,19 @@ const boards=(()=>{
   }
   function handoff(){
     if(!t.boardId)return '';
-    const cut=t.cut?.status==='ready'?'已有回读，核对复核记录':t.cut?.status==='running'?'裁剪中，请勿重复执行':'请核实裁剪状态';
+    const cut=t.cut?.review?`裁剪作业 ${t.cut.jobId} 已由 ${t.cut.review.reviewer} 复核`:
+      t.cut?.status==='ready'?t.steps.length?'请核实旧版复核记录':'已有回读，等待工程师在网页复核，不能用普通步骤代替':
+      t.cut?.status==='running'?'裁剪中，请勿重复执行':t.cut?.error||'请核实裁剪状态';
     return `源板 ${t.sourceFilename}（板次 ${t.boardId}），${t.refdes} · ${t.interface}，P ${t.p} / ${t.pPin}，N ${t.n} / ${t.nPin}，范围 ${formatBox(t.bbox)}。${cut}。请保持整板只读。\n`
   }
+  function cutDetails(cut){
+    if(!cut)return '';
+    const review=cut.review;
+    return pair('裁剪作业',cut.jobId)+pair('局部副本',cut.aedb)+pair('副本 SHA-256',cut.aedbSha256)+pair('回读证据',cut.evidence)+
+      (review?pair('复核人',review.reviewer+' · '+review.time)+pair('复核依据',review.detail):'')
+  }
   function details(){
-    return t.boardId?pair('源板',t.sourceFilename)+pair('板次 ID',t.boardId)+pair('源板 SHA-256',t.sourceSha256)+pair('裁剪框',formatBox(t.bbox))+pair('局部副本',t.cut?.aedb)+pair('回读证据',t.cut?.evidence):''
+    return t.boardId?pair('源板',t.sourceFilename)+pair('板次 ID',t.boardId)+pair('源板 SHA-256',t.sourceSha256)+pair('裁剪框',formatBox(t.bbox))+cutDetails(t.cut):''
   }
 
   function importDialog(){
@@ -116,6 +124,7 @@ const boards=(()=>{
       reader.readAsDataURL(blob)
     })
   }
+  const uploads=new WeakMap();
   async function upload(form,fields){
     const file=$('#source-file').files[0];
     if(!file||!/.+\.(brd|mcm)$/i.test(file.name)||!file.size)return notify('请选择非空的 BRD 或 MCM 文件。');
@@ -123,17 +132,22 @@ const boards=(()=>{
     const status=$('#upload-status');
     status.innerHTML='<progress value="0" aria-label="分块上传"></progress><p>正在准备上传…</p>';
     const progress=status.querySelector('progress'),message=status.querySelector('p');
-    const send=async(action,payload)=>{
-      const result=await apiAction(action,payload,revision);
-      if(result.revision!==revision)throw Error('本机记录已变化，请刷新核对后重新导入。');
-      return result
-    };
+    const send=(action,payload)=>apiAction(action,payload,revision);
     let uploadId;
     try{
       busy=true;
       for(const el of form.elements)el.disabled=true;
-      ({uploadId}=await send('boardBegin',{...fields,filename:file.name,size:file.size}));
-      for(let offset=0;offset<file.size;){
+      const prior=uploads.get(form);
+      let offset=0;
+      if(prior?.file===file&&prior.name===fields.name&&prior.project===fields.project){
+        uploadId=prior.uploadId;
+        ({offset}=await send('boardOffset',{uploadId}));
+        if(!Number.isSafeInteger(offset)||offset<0||offset>file.size)throw Error('续传偏移不匹配，请重新选择文件。')
+      }else{
+        ({uploadId}=await send('boardBegin',{...fields,filename:file.name,size:file.size}));
+        uploads.set(form,{...fields,file,uploadId})
+      }
+      while(offset<file.size){
         const part=file.slice(offset,offset+3*1024*1024);
         const data=await encode(part);
         const chunk=await send('boardChunk',{uploadId,offset,data});
@@ -144,13 +158,13 @@ const boards=(()=>{
       }
       message.textContent='文件已接收，正在核对摘要…'
     }catch(err){
-      message.textContent='传输中断。请核对文件并重试。';
+      message.textContent='传输中断。保留当前文件和板次，再次点击“开始导入”可从已接收位置继续。';
       return notify(err.message)
     }finally{
       busy=false;
       for(const el of form.elements)el.disabled=false
     }
-    await request('boardFinish',{uploadId},'已接收源文件，请查看转换状态');
+    await request('boardFinish',{uploadId},'已接收源文件，可在项目首页查看转换状态');
     if(form.isConnected)message.textContent='请先刷新项目列表，核实本次导入状态。'
   }
 
@@ -272,9 +286,10 @@ const boards=(()=>{
   }
   function cutPage(){
     const {status,aedb,error,verified,evidence}=t.cut||{};
-    const active=t.mode==='active',ready=status==='ready'&&verified===true&&aedb&&evidence&&
+    const active=t.mode==='active',ready=status==='ready'&&verified===true&&aedb&&evidence&&t.cut.jobId&&t.cut.aedbSha256&&
       t.cut.boardId===t.boardId&&JSON.stringify(t.cut.bbox)===JSON.stringify(t.bbox);
-    const state=ready?'已回读 · 待复核':status==='running'?'裁剪与回读中':status==='failed'?'裁剪失败':status?'回读待核实':'待确认范围';
+    const recut=status==='failed'&&aedb;
+    const state=ready?'已回读 · 待复核':status==='running'?'裁剪与回读中':recut?'副本失效 · 需重裁':status==='failed'?'裁剪失败':status?'回读待核实':'待确认范围';
     const editable=active&&(!status||status==='failed');
     return `<div class="columns source-cut">
       <section class="panel">${head('局部预览',editable||active&&status==='ready'?btn('boards-box','调整范围','edit'): '')}
@@ -283,11 +298,11 @@ const boards=(()=>{
         ${pair('目标端',t.refdes+' · '+t.interface)+pair('P 网络',t.p)+pair('N 网络',t.n)}
         ${status==='running'?'<progress aria-label="正在裁剪和回读"></progress><p>本机正在生成独立副本。可切换任务，结果会自动更新。</p>':''}
         ${error?`<div class="banner" role="alert">${esc(error)}</div>`:''}
-        ${aedb?pair('局部 AEDB',aedb):''}${evidence?pair('回读证据',evidence):''}
+        ${cutDetails(t.cut)}
         ${ready?'<p>请在局部副本中复核切边、扇出和回流。确认后进入叠层检查。</p>':editable?'<p>确认后从整板 AEDB 派生本目标的局部副本。保留原板及其他目标。</p>':''}
-        <div class="actions pad">${editable?btn('boards-cut',status?'重试裁剪':'确认裁剪范围','board','primary'):ready&&active?btn('step','登记人工复核','check','primary'):''}</div>
+        <div class="actions pad">${editable?btn('boards-cut',recut?'按原框重新裁剪':status?'重试裁剪':'确认裁剪范围','board','primary'):ready&&active?btn('boards-review','登记人工复核','check','primary'):''}</div>
         <details class="source-detail"><summary>源板与裁剪记录</summary>${source(db.board)}
-          ${(t.cutHistory||[]).map(item=>pair(formatBox(item.bbox),item.aedb||item.error)).join('')}</details>
+          ${(t.cutHistory||[]).map(item=>pair('历史裁剪框',formatBox(item.bbox))+cutDetails(item)+(item.error?pair('异常',item.error):'')).join('')}</details>
       </div></section></div>`
   }
 
@@ -411,6 +426,13 @@ const boards=(()=>{
     if(op==='boards-import')return importDialog();
     if(op==='boards-retry')return request('boardRetry',{boardId:db.board.id});
     if(op==='boards-target')return targetDialog();
+    if(op==='boards-review'){
+      box('登记局部裁剪复核',pair('目标',t.name+' · '+t.refdes+' · '+t.interface)+pair('P / N',t.p+' / '+t.n)+details()+
+        field('复核人','reviewer','姓名或工号')+area('复核结果与证据位置')+
+        check('cutReviewed','我已在此副本中复核切边、扇出、共同平行段和回流铜，确认进入叠层检查',true),'确认复核',op);
+      Object.assign($('#form').dataset,{id:t.id,revision:db.revision,boardId:t.boardId,jobId:t.cut.jobId,aedbSha256:t.cut.aedbSha256});
+      return
+    }
     if(op==='boards-box'){
       const notice=t.cut?.status==='ready'?'<p class="banner">保存新范围后，当前副本将保留在裁剪记录中。需要另行确认裁剪，并复核新的回读结果。</p>':'';
       box('调整裁剪范围',notice+`<div class="source-plot">${mapPanel(taskData(),t.bbox,true)}</div>`,'保存范围',op);
@@ -425,6 +447,11 @@ const boards=(()=>{
     const fields=Object.fromEntries(new FormData(form));
     const op=form.dataset.op;
     if(op==='boards-import')return upload(form,fields);
+    if(op==='boards-review'){
+      const {id,revision,boardId,jobId,aedbSha256}=form.dataset;
+      return request('boardReview',{id,revision:Number(revision),boardId,jobId,aedbSha256,
+        reviewer:fields.reviewer,detail:fields.detail,cutReviewed:fields.cutReviewed==='on'},'已登记本次局部裁剪的人工复核')
+    }
     const boardId=db.board.id;
     if(op==='boards-cut')return request('boardCut',{boardId});
     const bbox=[0,1,2,3].map(i=>form.elements.namedItem('edge'+i).valueAsNumber);

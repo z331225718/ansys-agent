@@ -74,7 +74,7 @@ test("DSH tools share the active DAG and require a matching read in the same age
   const s = await read();
   assert.equal(s.dag.currentStep,"model.cut");
   await assert.rejects(update(s,"step",{agent:{}}),/先在同一会话/);
-  for (const action of ["approve","freeze","return","new","pause","resume","finish","select","upload","run","open",
+  for (const action of ["approve","boardReview","freeze","return","new","pause","resume","finish","select","upload","run","open",
                         "boardBegin","boardChunk","boardFinish","boardRetry","boardTarget","boardCut","boardBox"]) {
     await assert.rejects(update(s,action),/仅可登记/);
   }
@@ -114,8 +114,8 @@ test("a successful update cannot acknowledge another selection or a concurrent r
     event:JSON.stringify({id,revision,action:"note",detail:"合成证据",...fields})
   },exec);
   const a = await read();
-  await assert.rejects(update(a, {action:"submit", jobId:"J1", version:"R5"}), /原任务已登记.*via_workbench_status/);
-  assert.deepEqual(writes,[{id:"A",revision:3,action:"submit",jobId:"J1",version:"R5",detail:"合成证据"}]);
+  await assert.rejects(update(a, {action:"submit", intentId:"attempt-1", jobId:"J1", version:"R5"}), /原任务已登记.*via_workbench_status/);
+  assert.deepEqual(writes,[{id:"A",revision:3,action:"submit",intentId:"attempt-1",jobId:"J1",version:"R5",detail:"合成证据"}]);
   await assert.rejects(update(active), /先在同一会话/);
   await assert.rejects(update(a), /先在同一会话/);
   await assert.rejects(update(await read()), /原任务已登记/);
