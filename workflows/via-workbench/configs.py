@@ -14,6 +14,7 @@ from xml.etree import ElementTree as ET
 MAX_BYTES = 4 * 1024 * 1024
 _LOCK = threading.RLock()
 _SOURCE = "config-source.json"
+_PREVIOUS = object()  # CLI helpers may explicitly reuse a prior local binding.
 _HISTORY = "config-history"
 
 
@@ -80,6 +81,11 @@ def _bind(task_dir, source, path):
 
 
 def _locate(task_dir, model):
+    # An explicitly passed None means no current project grant. A stored binding
+    # cannot extend a revoked grant or follow a different model after rework.
+    use_bound = model is _PREVIOUS
+    if use_bound:
+        model = None
     marker = task_dir / _SOURCE
     if marker.is_file():
         info = json.loads(marker.read_bytes())
@@ -89,7 +95,13 @@ def _locate(task_dir, model):
         if info["source"] != "model" or not path.is_absolute() or path.name not in ("config.xml", "config.xlsx"):
             raise ValueError("配置文件来源记录无效，请重新导入正式配置。")
         # 旧版的来源记录仍指向原工程目录，只查找同目录的 XML，保留原文件。
-        return "model", path.with_name("config.xml")
+        path = path.with_name("config.xml")
+        if use_bound or model is not None and path == model.absolute().with_name("config.xml"):
+            if path.is_symlink():
+                raise ValueError("请使用工程目录内的普通配置文件，不接受链接。")
+            return "model", path
+    if model is not None and model.with_name("config.xml").is_symlink():
+        model = None
     path = _checker.discover(task_dir, model)
     if path is None:
         return "missing", None
@@ -152,19 +164,19 @@ def _inspect(task_dir, model, freeze, expected_hash=None):
     return result
 
 
-def inspect_config(task_dir: Path, model: Path | None = None) -> dict:
+def inspect_config(task_dir: Path, model: Path | None = _PREVIOUS) -> dict:
     """锁定首次发现的正式配置来源，此后每次重读，缺少配置时仅预览示例。"""
     with _LOCK:
         return _inspect(task_dir, model, False)
 
 
-def freeze_config(task_dir: Path, model: Path | None = None, *, expected_hash: str | None = None) -> dict:
+def freeze_config(task_dir: Path, model: Path | None = _PREVIOUS, *, expected_hash: str | None = None) -> dict:
     """重新预检，只冻结有效的正式配置。可传入用户最近核对的文件哈希。"""
     with _LOCK:
         return _inspect(task_dir, model, True, expected_hash)
 
 
-def import_config(task_dir: Path, filename: str, data: bytes) -> dict:
+def import_config(task_dir: Path, filename: str, data: bytes, *, model=_PREVIOUS) -> dict:
     """导入时忽略客户端路径。允许待补字段，文件结构错误则保留上一份正式配置。"""
     name = filename.strip().casefold() if isinstance(filename, str) else ""
     if not name.endswith(".xml") or name.endswith(".example.xml"):
@@ -173,7 +185,7 @@ def import_config(task_dir: Path, filename: str, data: bytes) -> dict:
     with _LOCK:
         target = task_dir / "config.xml"
         try:
-            source, bound = _locate(task_dir, None)
+            source, bound = _locate(task_dir, model)
             for previous in {bound, target}:
                 if previous is None or not previous.is_file():
                     continue

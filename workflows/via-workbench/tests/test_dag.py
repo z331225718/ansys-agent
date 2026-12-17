@@ -110,10 +110,12 @@ class DagTests(unittest.TestCase):
     def test_trial_rework_and_no_extra_round_after_last_sample(self):
         self.baseline(budget=2)
         for i in (1, 2):
-            for step in ("direction", "preview", "readback", "measure", "decide"):
-                status = "waiting" if step in ("measure", "decide") else "ready"
+            for step in ("direction", "preview", "readback", "submit", "measure", "decide"):
+                status = "waiting" if step in ("submit", "measure", "decide") else "ready"
                 self.assertEqual(self.position("trial." + step, status)["round"], i)
-                if step != "decide":
+                if step == "submit":
+                    self.do("submit", jobId=f"job{i}", version=f"V{i}", detail="外部记录")
+                elif step != "decide":
                     self.do("step", detail="测试")
             decision = self.result("V" + str(i), main=-14)
             if i == 1:
@@ -134,15 +136,41 @@ class DagTests(unittest.TestCase):
         self.assertEqual((info["stage"], info["recordedStage"]), ("配置预检", "逐轮优化"))
         self.assertNotIn("next", info)
         path.write_bytes(original)
-        for _ in range(3):
+        for _ in range(2):
             self.do("step", detail="测试")
+        self.do("submit", jobId="backup", version="V1", detail="提交记录")
+        self.do("step", detail="测试")
         path.write_bytes(original.replace(b'limitDb="-16"', b'limitDb="-20"'))
         dag = self.position("trial.decide", "waiting")
         self.assertIn("原快照", dag["detail"])
         self.result("V1")
         self.position("config.confirm", "waiting")
         self.freeze()
-        self.position("baseline.record", "waiting")
+        self.position("trial.direction", "ready")
+
+    def test_project_discovery_is_explicit_and_revocable(self):
+        folder = self.wb.root / "approved"
+        folder.mkdir()
+        model = folder / "demo.aedt"
+        model.touch()
+        template = ET.parse(workflow.configs.template_path()).getroot()
+        template.find("bands/primary").set("limitDb", "-18")
+        template.find("geometry").set("minCopperGapMil", "4")
+        template.find("geometry/nfp").set("maxDiameterMil", "15")
+        data = ET.tostring(template, encoding="utf-8")
+        (folder / "config.xml").write_bytes(data)
+        self.info["model"] = str(model)
+        self.reviewed()
+        self.position("config.import", "waiting")
+        wb = workflow.Workbench(self.wb.root, project_root=folder)
+        self.assertTrue(wb.state()["task"]["projectConfigAllowed"])
+        self.assertEqual(wb.state()["config"]["source"], "model")
+        self.assertTrue(wb.state()["config"]["ready"])
+        self.assertTrue(self.wb.state()["config"]["preview"])
+        self.assertFalse(workflow.Workbench(self.wb.root, project_root=folder.parent / "tasks").state()["task"]["projectConfigAllowed"])
+        self.upload()
+        self.assertEqual(wb.state()["config"]["source"], "uploaded")
+        self.assertEqual((folder / "config.xml").read_bytes(), data)
 
     def test_early_archive_does_not_imply_required_evidence(self):
         self.reviewed()

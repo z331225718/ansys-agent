@@ -20,13 +20,15 @@ def _config_position(task, config):
 
 
 def _trial_position(task, trial):
-    """登记取数时已经计入 used，最后一步仍属于本轮。"""
+    """提交时扣预算。旧版已取数记录也已扣过，两者都允许收尾。"""
     step = len(task["trial"])
     collected = step == len(trial) - 1
+    pending = task.get("submission")
+    charged = collected or bool(pending)
     used = task["used"]
     limit = task.get("frozenValues", {}).get("最大试调轮数")
-    exhausted = limit is not None and used >= limit and not collected
-    number = used if collected or exhausted else used + 1
+    exhausted = limit is not None and used >= limit and not charged
+    number = used if charged or exhausted else used + 1
     best = task["best"]["version"]
     if exhausted:
         return number, 0, "blocked", f"已用 {used} 轮，试调预算已用尽。请核对保留版 {best} 后归档或调整预算。"
@@ -35,9 +37,15 @@ def _trial_position(task, trial):
     if collected:
         return number, step, "waiting", f"本轮已取数，请与保留版 {best} 比较并登记判定。"
     if step == 3:
-        return number, step, "waiting", "等待已获授权的外部求解及取数证据。"
+        if not pending:
+            return number, step, "waiting", "请核对授权并登记已提交的外部作业。提交占一轮，补导出不重复计数。"
+        note = f"配置已变更，按原快照 {task['frozen'][:8]} 收尾。" if task["stale"] else ""
+        return number, step, "waiting", f"已登记 {pending['jobId']}，等待取数或记录中断。{note}"
     last = task["rounds"][-1]
-    if last["number"] == 0:
+    regrades = task.get("regrades") or []
+    if regrades and regrades[-1].get("snapshot") == task["frozen"] and last["snapshot"] != task["frozen"]:
+        detail = f"已按新门限重评，当前保留 {best}。请核对出发版。"
+    elif last["number"] == 0:
         detail = f"基线 {last['version']} 已登记，请核对本轮出发版。"
     else:
         detail = f"第 {last['number']} 轮判定为「{last['decision']}」。当前保留版 {best}。"
@@ -97,7 +105,7 @@ def project(task, config, phases, modeling, trial):
     substeps = (modeling, ("签收或返工",), ("导入 XML", "核对参数", "确认配置"),
                 ("登记基线",), trial, ("交付归档",))
     focus = task["phase"]
-    if task["stale"] and focus in (3, 4) and len(task["trial"]) != len(trial) - 1:
+    if task["stale"] and not task.get("submission") and focus in (3, 4) and len(task["trial"]) != len(trial) - 1:
         focus = 2
     step = 0
     number = stop = None
@@ -129,6 +137,11 @@ def project(task, config, phases, modeling, trial):
     nodes = _nodes(phases, substeps, task, focus, step, imported)
     current = nodes[focus]
     item = current["steps"][step]
+    if focus == 4 and step == 3:
+        if task.get("submission"):
+            item["label"] = "已提交，待取数"
+        else:
+            item.update(id="trial.submit", label="登记外部提交")
     headline = f"{phases[focus]} · {item['label']}"
     if focus == 4:
         headline = "试调预算已用尽" if status == "blocked" else f"第 {number} 轮 · {item['label']}"

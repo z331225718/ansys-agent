@@ -33,6 +33,15 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 同一台机器上，这一版独立工作台和 DSH 可以共用同一个本地记录目录。两个入口各自使用独立端口。页面约每五秒同步变更，填写弹窗时暂停刷新。遇到「记录已更新」先刷新并核对任务，避免重复登记。不要将不同版本或多台电脑指向同一份记录库。
 
+## 可选的工程目录授权
+
+默认由工程师手动选择优化 XML。若希望对签收工程自动检查同目录的 `config.xml`，可在安装或升级时指定一个可信的本机项目目录，并在工作台填写其中的工程绝对路径。请勿指定整个磁盘。已导入的任务 XML 优先。授权会在更新时沿用。需要撤回时单独执行第二条命令并重启 DSH。
+
+```powershell
+python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop --project-root "D:\Projects\BoardA"
+python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop --clear-project-root
+```
+
 ## 确认进度与交接
 
 - 看任务顶部的 **DAG**。它标出当前阶段、轮次、子步骤和待处理项。绿色连线显示经过的节点，跳过审模时能看到「沿用签收版」。点击已完成节点可复核记录。
@@ -44,8 +53,10 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 | DSH 原生工具 | 使用方式 |
 |---|---|
-| `via_workbench_status` | 读取当前任务的 `id`、`revision`、`dag.currentStep`、配置和最近记录。空记录库只返回任务列表和版本号。 |
-| `via_workbench_update` | 同一 Agent 先读取，核对授权和工程证据，再把含 `id`、`revision`、`action` 等字段的 JSON **字符串**传给 `event`。可登记 `note`、`step`、`abort`、`record`。详见[事件字段](../README.md#工作台与-codex-共用记录)。 |
+| `via_workbench_status` | 读取当前任务的 `id`、`revision`、`dag.currentStep`、配置、出发版、保留版、最近可比结果、在途作业和余下观察轮数。空记录库只返回任务列表和版本号。 |
+| `via_workbench_update` | 同一 Agent 先读取，核对授权和工程证据，再把含 `id`、`revision`、`action` 等字段的 JSON **字符串**传给 `event`。可登记 `note`、`step`、`submit`、`abort`、`record`。详见[事件字段](../README.md#工作台与-codex-共用记录)。 |
+
+在「登记已提交」里填写外部作业编号和版本，保存时扣一轮。之后登记取数、结果或中断均不重复扣。通过「原判定与重评」核对历史结论。换会话时先查当前任务和下一轮出发版，确认是否已有在途作业。
 
 任务变更、暂停、接手或归档后工具会拒绝旧写入。签收、返工、配置确认等由工程师在工作台完成。工具只同步记录，不连接 AEDT，也不会发起仿真。DSH 会话所用模型可以收到工具返回的工程路径、网络名和记录，请按项目要求选择模型及会话。
 

@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import sys
 
+from scoring import current_rounds
+
 
 def call(port, body=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -23,28 +25,79 @@ def call(port, body=None):
         conn.close()
 
 
+def _comparison(t):
+    """只交接本次审模和工况下可比较的记录，保留原判定和最近重评的区别。"""
+    rounds = current_rounds(t) if t["best"] else []
+    last = rounds[-1] if rounds and rounds[-1]["number"] else None
+    best = t["best"]["version"] if t["best"] else None
+    last_trial = last["version"] if last else None
+    resume = t.get("resumeVersion") if best else None
+    if not resume:
+        resume = last_trial if t["observation"] and last else best
+    # 回退再试时，实际出发版可能既不是上一轮，也不是当前保留版。
+    versions = {best, resume, *(r["version"] for r in rounds[-2:])}
+    if last:
+        versions.update((last.get("baseVersion"), last.get("comparedVersion")))
+    if t.get("submission"):
+        versions.add(t["submission"].get("baseVersion"))
+    selected = [r for r in rounds if r["version"] in versions]
+    regrade = None
+    if t.get("regrades"):
+        previous = t["regrades"][-1]
+        # 重评失败时可能没有可用的保留版，仍需交接当前配置的证据缺口。
+        if previous["snapshot"] in (t["frozen"], (t["best"] or {}).get("gradedSnapshot")):
+            regrade = {**previous, "results": [r for r in previous["results"] if r["version"] in versions]}
+    return dict(best=best, lastTrial=last_trial, resumeVersion=resume,
+                rounds=selected, lastRegrade=regrade)
+
+
+def _config_hint(t, config):
+    if config.get("preview"):
+        if t.get("projectConfigAllowed"):
+            return "当前仅预览示例。请核对任务目录和已授权的工程同目录中的 config.xml，或在网页导入已有文件。"
+        return ("当前仅预览示例。工作台未获工程目录访问权限。助手仅在另获授权后检查工程同目录的 "
+                "config.xml，也可请工程师在网页导入已有文件，核实后再补缺项。")
+    if not config.get("ready"):
+        return "请先核对当前 XML 的预检错误。"
+    return "当前 XML 已通过预检，配置确认由工程师完成。"
+
+
 def summary(state):
-    t=state["task"]
-    info=dict(revision=state["revision"],tasks=state["tasks"])
-    if t:
-        info.update({k:t[k] for k in ("id","mode","refdes","interface","p","n","model","version","design","direction","directory","stale","used","observation")})
-        phase=t["phase"]
-        info.update(stage=state["phases"][phase], latest=t["history"][-3:],
-                    config=state["config"] if phase>=2 else None,
-                    best=t["best"]["version"] if t["best"] else None)
-        dag = state.get("dag")
-        if dag:
-            info["dag"] = {key: dag[key] for key in
-                           ("current", "currentStep", "status", "headline", "detail", "round")}
-            node = next(n for n in dag["nodes"] if n["id"] == dag["current"])
-            if node["phase"] != phase:
-                info.update(recordedStage=info["stage"], stage=node["label"])
-            if dag["status"] in ("waiting", "ready"):
-                info["next"] = next(s["label"] for s in node["steps"] if s["id"] == dag["currentStep"])
-        elif phase==0:
-            info["next"]=state["modeling"][len(t["steps"])]
-        elif phase==4:
-            info["next"]=state["trialSteps"][len(t["trial"])]
+    t = state["task"]
+    info = dict(revision=state["revision"], tasks=[])
+    if not t:
+        return info
+    phase = t["phase"]
+    info["tasks"] = [{k: t[k] for k in ("id", "name", "phase", "mode", "version")}]
+    info.update({k: t.get(k) for k in (
+        "id", "name", "mode", "refdes", "interface", "p", "n", "pins", "route",
+        "model", "version", "design", "signed", "verification", "returned", "steps", "checks", "trial",
+        "direction", "directory", "stale", "used", "observation", "submission", "frozen", "frozenValues"
+    )})
+    info.update(_comparison(t))
+    info.update(stage=state["phases"][phase], latest=t["history"][-3:],
+                layerNames=[layer["name"] for layer in t.get("layers", []) if isinstance(layer, dict) and "name" in layer],
+                lastAttempt=t["attempts"][-1] if t.get("attempts") else None,
+                projectConfigAllowed=bool(t.get("projectConfigAllowed")), config=state["config"],
+                configHint=_config_hint(t, state["config"]))
+    if t.get("signed"):
+        info["signoff"] = next((entry for entry in reversed(t["history"])
+                               if entry["title"].startswith(("签收 ", "导入已审模型"))), None)
+    if t.get("submission") or len(t["trial"]) == 4:
+        info["configHint"] = "本轮已经计入预算，按提交时的 frozen 和 frozenValues 收尾，不要重复提交。" + info["configHint"]
+    dag = state.get("dag")
+    if dag:
+        info["dag"] = {key: dag[key] for key in
+                       ("current", "currentStep", "status", "headline", "detail", "round")}
+        node = next(n for n in dag["nodes"] if n["id"] == dag["current"])
+        if node["phase"] != phase:
+            info.update(recordedStage=info["stage"], stage=node["label"])
+        if dag["status"] in ("waiting", "ready"):
+            info["next"] = next(s["label"] for s in node["steps"] if s["id"] == dag["currentStep"])
+    elif phase == 0:
+        info["next"] = state["modeling"][len(t["steps"])]
+    elif phase == 4:
+        info["next"] = state["trialSteps"][len(t["trial"])]
     return info
 
 
@@ -55,12 +108,17 @@ def main():
     p.add_argument("--event",type=Path,help="记录本次事件，必须携带上次读取的 revision 与 id")
     a=p.parse_args()
     try:
-        require_action={"step","note","record","abort"}
+        require_action=("step","note","submit","record","abort")
         body=None
         if a.event:
             body=json.loads(a.event.read_bytes())
             if not isinstance(body,dict) or body.get("action") not in require_action:
-                p.error("此入口仅可登记 step、note、record 和 abort，工程师在工作台确认审模与配置")
+                p.error("此入口仅可登记 step、note、submit、record 和 abort，工程师在工作台确认审模与配置")
+            current = call(a.port)
+            task = current["task"]
+            if (not task or body.get("id") != task["id"] or body.get("revision") != current["revision"]
+                    or task["mode"] != "active" or task["phase"] == 5):
+                p.error("任务已变化、暂停、接手或归档，请重新读取后再登记")
         state=call(a.port,body)
         print(json.dumps(state if a.full else summary(state),ensure_ascii=False,indent=2))
     except (ValueError, OSError, http.client.HTTPException) as e:

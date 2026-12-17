@@ -16,7 +16,7 @@ dag = module_from_spec(dag_spec)
 dag_spec.loader.exec_module(dag)
 spec = spec_from_file_location("via_workflow", here / "workflow.py")
 workflow = module_from_spec(spec)
-with patch.dict(sys.modules, configs=Mock(), dag=dag):
+with patch.dict(sys.modules, configs=Mock(), dag=dag), patch.object(sys, "path", [str(here), *sys.path]):
     spec.loader.exec_module(workflow)
 
 
@@ -92,14 +92,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(t["rounds"][-1]["snapshot"], old["frozen"])
         self.assertTrue(t["rounds"][-1]["mainOK"])
         self.reject("step", detail="配置变化后不得直接开始下一轮")
-        self.assertEqual(self.freeze()["phase"], 3)
+        self.assertEqual(self.freeze()["phase"], 4)
 
-    def trial(self, count=4):
+    def trial(self, count=4, version="R2"):
         for i in range(count):
+            if i == 3:
+                self.submit(version)
             self.act("step", detail=f"依据 {i + 1}")
 
+    def submit(self, version):
+        return self.act("submit", jobId="job-" + version, version=version, detail="核对外部提交编号")
+
     def candidate(self, version, **changes):
-        self.trial()
+        self.trial(version=version)
         return self.act("record", **self.result(version, **changes))
 
     def local_task(self):
@@ -115,6 +120,18 @@ class WorkflowTests(unittest.TestCase):
                                            layers=[{"name": "L2"}], checks=[{"label": "已核实"}])))
         self.wb = workflow.Workbench(self.root / "本地数据", context)
         return model, edb
+
+    def test_unsigned_context_never_grants_access_after_manual_review(self):
+        context = self.root / "unverified.json"
+        context.write_text(json.dumps(dict(self.info, verified=False, sha256={"R1.aedt": "ignored"})))
+        self.wb = workflow.Workbench(self.root / "草稿", context)
+        self.assertFalse(self.task["projectConfigAllowed"])
+        for i in range(6):
+            self.act("step", detail=f"回读记录 {i}")
+        self.act("step", validated=True, detail="已核实校验结果", model=self.info["model"], version="R2")
+        signed = self.act("approve", detail="工程师人工签收")
+        self.assertFalse(signed["projectConfigAllowed"])
+        self.assertEqual(self.freeze()["phase"], 3)
 
     def test_new_task_revision_and_selection(self):
         self.reject("new", **dict(self.info, n=self.info["p"]))
@@ -195,7 +212,7 @@ class WorkflowTests(unittest.TestCase):
         raw = '<viaOptimization version="1"><!-- 待补充 --><budget maxTrials="5"/></viaOptimization>'.encode("utf-8")
         data = base64.b64encode(raw).decode("ascii")
         task = self.act("upload", filename="config.xml", data=data)
-        self.configs.import_config.assert_called_once_with(Path(task["directory"]), "config.xml", raw)
+        self.configs.import_config.assert_called_once_with(Path(task["directory"]), "config.xml", raw, model=None)
         self.assertFalse(task["frozen"])
         self.configure()
         self.reject("freeze", hash="expired")
@@ -222,6 +239,8 @@ class WorkflowTests(unittest.TestCase):
         self.baseline()
         self.trial(3)
         self.reject("record", **self.result("R2"))
+        self.reject("step", detail="未登记不能取数")
+        self.submit("R2")
         self.act("step", detail="求解证据")
         self.reject("step", detail="超出本轮")
         self.reject("record", **self.result("R1"))
@@ -246,6 +265,11 @@ class WorkflowTests(unittest.TestCase):
         budget = self.freeze()
         self.assertEqual((budget["phase"], budget["best"], budget["observation"]), (4, task["best"], 1))
         self.configure(主频段门限=-18)
+        changed = self.freeze()
+        self.assertEqual(changed["phase"], 4)
+        self.assertEqual(changed["best"]["version"], "R1")
+        self.assertTrue(changed["regrades"])
+        self.configure(分界频率=29)
         changed = self.freeze()
         self.assertEqual((changed["phase"], changed["best"], changed["observation"]), (3, None, None))
         self.assertEqual(changed["rounds"], task["rounds"])
@@ -273,6 +297,60 @@ class WorkflowTests(unittest.TestCase):
         self.freeze()
         t = self.candidate("R3", main=-17)
         self.assertEqual(t["best"]["number"], 2)
+
+    def test_only_one_region_and_real_evidence(self):
+        for change in ({"refdes":"U1, U2"}, {"refdes":"U1/U2"}, {"p":"P，P2"}, {"n":"待确认"}):
+            self.reject("new", **dict(self.info, **change))
+        self.reject("new", **self.info, reviewed=True, evidence="待核实")
+        self.act("new", **self.info)
+        for value in ("待确认", "待 确认...", "TBD", "?", "未完成", "N/A"):
+            self.reject("step", detail=value)
+        with self.assertRaises(ValueError):
+            workflow.create(dict(self.info, verified=True), context=True)
+        with self.assertRaises(ValueError):
+            workflow.create(dict(self.info, verified=True, sha256={"file":"123"}), context=True)
+
+    def test_charge_at_submission_and_finish_after_xml_change(self):
+        self.configure(最大试调轮数=1)
+        self.baseline()
+        self.trial(3)
+        self.reject("submit", version="R2", jobId="job", detail="待确认")
+        submitted = self.submit("R2")
+        self.assertEqual(submitted["used"], 1)
+        self.assertEqual(submitted["submission"]["baseVersion"], "R1")
+        self.reject("return", step=0, detail="不能丢失在途状态")
+        self.reject("submit", jobId="job-R2", version="R2", detail="重复")
+        self.configure(主频段门限=-21)
+        self.assertEqual(self.wb.state()["dag"]["currentStep"], "trial.measure")
+        after = self.act("step", detail="已补导出")
+        self.assertEqual(after["used"], 1)
+        self.reject("record", **self.result("R3", main=-19))
+        done = self.act("record", **self.result("R2", main=-19))
+        self.assertTrue(done["rounds"][-1]["mainOK"])
+        self.assertEqual(done["attempts"][-1]["status"], "recorded")
+        self.assertIsNone(done["submission"])
+        self.assertEqual(done["used"], 1)
+        self.assertEqual(self.wb.state()["dag"]["current"], "config")
+        newer = self.freeze()
+        self.assertTrue(newer["rounds"][-1]["mainOK"])
+        self.assertFalse(newer["best"]["mainOK"])
+        self.assertEqual(newer["used"], 1)
+        self.reject("step", detail="不能多派一轮")
+
+    def test_failed_job_keeps_budget_and_job_id(self):
+        self.baseline()
+        self.trial(3)
+        self.submit("R2")
+        self.act("pause")
+        self.reject("step", detail="暂停")
+        self.act("resume")
+        stopped = self.act("abort",detail="外部求解确认失败")
+        self.assertEqual(stopped["used"], 1)
+        self.assertEqual(stopped["attempts"][0]["status"], "aborted")
+        self.assertEqual(self.wb.state()["dag"]["round"], 2)
+        self.trial(3)
+        self.reject("submit", jobId="job-R2", version="R3", detail="旧作业")
+        self.assertEqual(self.submit("R3")["used"], 2)
 
     def test_wait_limit_budget_and_archive(self):
         self.configure(最大试调轮数=4)

@@ -190,6 +190,13 @@ def run(args):
         port = args.port if args.port is not None else previous.get("port", 0)
         require(type(port) is int and 0 <= port <= 65535, "端口须在 0 到 65535 之间")
         service = dict(python=sys.executable, root=str(ROOT), dataDir=str(data), port=port)
+        project = getattr(args, "project_root", None)
+        if project:
+            project = project.expanduser().resolve()
+            require(project.is_dir() and project.parent != project, "请选择具体的可信工程目录")
+            service["projectRoot"] = str(project)
+        elif not getattr(args, "clear_project_root", False) and previous.get("projectRoot"):
+            service["projectRoot"] = previous["projectRoot"]
         result.update(service=service)
         after["service.json"] = encode(service)
         if not installed:
@@ -237,6 +244,9 @@ def main():
     parser.add_argument("--profile", choices=("desktop", "web"), default="desktop")
     parser.add_argument("--home", type=Path, default=Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh"))
     parser.add_argument("--data-dir", type=Path)
+    access = parser.add_mutually_exclusive_group()
+    access.add_argument("--project-root", type=Path, help="仅在指定目录内自动查找签收工程同目录的 config.xml")
+    access.add_argument("--clear-project-root", action="store_true", help="撤回自动查找工程配置的授权")
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
     try:

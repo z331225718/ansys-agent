@@ -4,18 +4,18 @@ import argparse
 from zipfile import ZipFile, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
-WORKBENCH = """README.md .gitignore start.cmd serve.py workflow.py sync.py configs.py bundle.py
+WORKBENCH = """README.md ENGINEERING.md .gitignore evidence.py scoring.py start.cmd serve.py workflow.py sync.py configs.py bundle.py
     web/index.html web/app.js web/style.css web/geometry.js web/geometry.css
     dag.py web/dag.js web/dag.css
     dsh/README.md dsh/package.json dsh/cordis.patch.yml dsh/client.js dsh/index.js
     dsh/install.py dsh/test_install.py dsh/test_host.mjs
-    tests/test_server.py tests/test_workflow.py tests/test_configs.py tests/test_dag.py""".split()
+    tests/test_handoff.py tests/test_scoring.py tests/test_server.py tests/test_workflow.py tests/test_configs.py tests/test_dag.py""".split()
 SKILLS = {
     "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
-        references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
+        references/建模接口.md references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
     "hfss-via-optimization": """SKILL.md WORKFLOW.md agents/openai.yaml check_config.py
         config.example.xml radius_limit.py references/geometry.md references/measurement.md
-        references/native.md references/record.md""".split(),
+        references/优化接口.md references/native.md references/record.md""".split(),
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
@@ -28,6 +28,7 @@ WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
 用 Codex 打开本目录。在网页中新建任务，选择「从建模开始」或「已有签收模型」。点击「交给 Codex」复制任务指令。工作台只在本机记录进度和比较数据，不会自动修改工程或发起求解。
 
+- [工程约定与验收](workflows/via-workbench/ENGINEERING.md)
 - [工作台使用说明](workflows/via-workbench/README.md)
 - [初始建模 Skill](.agents/skills/hfss-via-opt-initial-modeling/SKILL.md)
 - [过孔优化 Skill](.agents/skills/hfss-via-optimization/SKILL.md)

@@ -179,6 +179,7 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="启动本机过孔工作台")
     parser.add_argument("--root", type=Path, default=Path(".via-workbench"), help="本地记录目录")
+    parser.add_argument("--project-root", type=Path, help="允许在此目录内自动读取签收工程旁的 config.xml")
     parser.add_argument("--context", type=Path, help="本地上下文 JSON 文件")
     parser.add_argument("--port", type=int, default=8770, help="监听端口，默认 8770")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
@@ -194,7 +195,8 @@ def main(argv=None):
         try:
             root = args.root.resolve()
             with record_lock(root):
-                server.workbench = Workbench(root, args.context.resolve() if args.context else None)
+                server.workbench = Workbench(root, args.context.resolve() if args.context else None,
+                                             project_root=args.project_root)
         except (OSError, ValueError) as exc:
             parser.error(f"无法打开本地工作台，{exc}")
         url = f"http://127.0.0.1:{server.server_port}/"

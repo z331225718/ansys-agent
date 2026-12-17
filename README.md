@@ -2,6 +2,8 @@
 
 本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。可从初始建模开始，也可从已签收的工程继续。
 
+[工程约定与验收](workflows/via-workbench/ENGINEERING.md) 记录了两项 Skill 和 DSH 共同遵循的调整规则、分段选版次序与交接场景。原生调用可查[建模接口](.agents/skills/hfss-via-opt-initial-modeling/references/建模接口.md)和[优化接口](.agents/skills/hfss-via-optimization/references/优化接口.md)。
+
 ## 在 DeepSeek Harness 中使用
 
 本机验证版本为 DSH `0.3.0-rc.3`。任务顶部的 DAG 标出当前阶段、轮次、子步骤和待处理项。左栏可打开完整工作台，也可在会话右侧查看进度、将指令追加到草稿。

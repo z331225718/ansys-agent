@@ -22,3 +22,9 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 5. **交付可恢复的版本。** 给出改动、结果、下一步三行简报，附几何尺寸、曲线和证据。说明仍超限的频段与未验证项。插损若有凹陷，提示排查谐振及地孔回流，另列加地孔建议。
 
 随附脚本只做离线预检和距离计算。联系 AEDT、读取结果、改几何时使用官方 PyAEDT-MCP、PyAEDT、PyEDB 或 AEDT 原生接口，按[接口与回读](references/native.md)核实当前版本和实际对象。
+
+## 接口与工作台交接
+
+动手前按需查看[优化接口](references/优化接口.md)，区分历史回读和只核对过 SDK 的调用示例。使用 DSH 工作台时，先调用 via_workbench_status 核对当前任务、版本、DAG 节点、暂停状态和授权。仅在证据齐全后用 via_workbench_update 登记。任务或修订号变化时重读，工程师接手或暂停时停止推进。
+
+恢复时区分保留版 best、上一试调版 lastTrial 与本轮出发版 resumeVersion。先查看 submission、最近提交和配置快照，避免重复派发。第 0 轮用 record 登记。试调按方向、预览、回读分别登记 step。经授权实际提交后立即用 submit 登记唯一 jobId、候选 version 和依据 detail，扣一轮。取数用 step，结果用 record。中断用 abort 记录原因，已扣轮数保留。按提交时的配置收尾后，再由工程师确认变更。重评时复核分界点、全带取舍依据与当前出发版。

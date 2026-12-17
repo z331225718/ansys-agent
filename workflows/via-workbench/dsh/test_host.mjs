@@ -52,7 +52,7 @@ test("DSH tools share the active DAG and require a matching read in the same age
   const s = await read();
   assert.equal(s.dag.currentStep,"model.cut");
   await assert.rejects(update(s,"step",{agent:{}}),/先在同一会话/);
-  for (const action of ["approve","freeze","return","new","pause","resume","finish"]) {
+  for (const action of ["approve","freeze","return","new","pause","resume","finish","select","upload","run","open"]) {
     await assert.rejects(update(s,action),/仅可登记/);
   }
   const n = await update(s,"note");
@@ -68,6 +68,39 @@ test("DSH tools share the active DAG and require a matching read in the same age
   assert.equal(paused.status,200,paused.body.toString());
   await assert.rejects(update(after,"note"),/暂停/);
   await assert.rejects(update(await read(),"step"),/暂停/);
+});
+
+test("a successful update cannot acknowledge another selection or a concurrent revision", async () => {
+  const registry = new Map();
+  const exec = {agent:{}};
+  let active = {id:"A", revision:3, mode:"active"};
+  const writes = [];
+  registerTools({tools:{register(tool){registry.set(tool.name,tool)}}}, {
+    async summary(){return active},
+    async call(path, data){
+      assert.equal(path,"/api/action");
+      writes.push(JSON.parse(data));
+      const committed = {...active, revision:active.revision+1};
+      active = writes.length === 1 ? {...committed, id:"B", revision:5}
+        : writes.length === 2 ? {...committed, revision:7} : committed;
+      return {status:200, body:Buffer.from(JSON.stringify(committed))};
+    }
+  });
+  const read = async () => JSON.parse(await registry.get("via_workbench_status").execute({},exec));
+  const update = ({id,revision}, fields={}) => registry.get("via_workbench_update").execute({
+    event:JSON.stringify({id,revision,action:"note",detail:"合成证据",...fields})
+  },exec);
+  const a = await read();
+  await assert.rejects(update(a, {action:"submit", jobId:"J1", version:"R5"}), /原任务已登记.*via_workbench_status/);
+  assert.deepEqual(writes,[{id:"A",revision:3,action:"submit",jobId:"J1",version:"R5",detail:"合成证据"}]);
+  await assert.rejects(update(active), /先在同一会话/);
+  await assert.rejects(update(a), /先在同一会话/);
+  await assert.rejects(update(await read()), /原任务已登记/);
+  await assert.rejects(update(active), /先在同一会话/);
+  assert.equal(JSON.parse(await update(await read())).revision,8);
+  active = {...active,mode:"manual"};
+  await assert.rejects(update(await read()), /接手/);
+  assert.equal(writes.length,3);
 });
 
 test("loopback panel filters routes and embeds only same-origin UI", async t => {

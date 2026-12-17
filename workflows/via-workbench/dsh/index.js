@@ -10,7 +10,7 @@ export const inject = [];
 const API = "/api/hfss-via";
 const assets = new Set(["/", "/index.html", "/style.css", "/app.js", "/dag.css", "/dag.js",
   "/geometry.js", "/geometry.css", "/api/template", "/api/state"]);
-const actions = new Set(["note", "step", "record", "abort"]);
+const actions = new Set(["note", "step", "submit", "record", "abort"]);
 const limit = 6 * 1024 * 1024;
 
 function localRequest(port, path, data, signal) {
@@ -36,7 +36,8 @@ export function service(spec) {
     if (opening) return opening;
     const cwd = join(spec.root, "workflows", "via-workbench");
     const p = spawn(spec.python, ["-B","-X","utf8","-u","serve.py","--dsh","--root",spec.dataDir,
-      "--port",String(spec.port)], {cwd, stdio:["pipe","pipe","pipe"], windowsHide:true, shell:false});
+      "--port",String(spec.port), ...(spec.projectRoot ? ["--project-root",spec.projectRoot] : [])],
+      {cwd, stdio:["pipe","pipe","pipe"], windowsHide:true, shell:false});
     child = p;
     let reason = "";
     p.stdin.on("error",()=>{});
@@ -141,34 +142,40 @@ const output = {schema:{type:"string"}, render:(_args,value)=>[{type:"text",text
 
 export function registerTools(ctx,local) {
   const seen = new WeakMap();
-  async function read(exec) {
-    const s=await local.summary(exec.signal);
+  function acknowledge(exec,s) {
     if(exec.agent)seen.set(exec.agent,{id:s.id,revision:s.revision});
     return JSON.stringify(s);
   }
   ctx.tools.register({
-    name:"via_workbench_status",description:"仅在用户要求跟进 HFSS 过孔工作台时读取本机当前任务、DAG 节点、配置及记录版本。不运行 AEDT。",
+    name:"via_workbench_status",description:"仅在用户要求跟进 HFSS 过孔工作台时读取当前任务、DAG、可比轮次、出发版、在途提交和配置。config 为当前 XML 预检，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
     parameters:{type:"object",properties:{},additionalProperties:false},output,
     isConcurrencySafe:()=>true,
-    async execute(_args,exec){return read(exec)}
+    async execute(_args,exec){return acknowledge(exec,await local.summary(exec.signal))}
   });
   ctx.tools.register({
     name:"via_workbench_update",
-    description:"在用户授权的过孔任务登记真实证据，不操作 AEDT。先用 via_workbench_status 核对。event 为 JSON 字符串，包含 id、revision、action。仅支持 note、step、abort（另含 detail）或 record（需结果与证据）。暂停、接手、签收和配置确认由工程师操作。",
+    description:"在用户授权的过孔任务登记真实证据，不操作 AEDT。先用 via_workbench_status 核对。event 为 JSON 字符串，包含 id、revision、action。仅支持 note、step、abort（另含 detail）、submit（jobId、version、detail，登记已提交的外部作业并计一轮）或 record（需结果与证据）。试调第四步 step 仅登记取数。暂停、接手、签收和配置确认由工程师操作。",
     parameters:{type:"object",properties:{event:{type:"string",description:"工作台事件 JSON 字符串，不能含命令。"}},required:["event"],additionalProperties:false},
     output,isConcurrencySafe:()=>false,
     async execute(args,exec) {
       const event=JSON.parse(args.event);
       const prior=seen.get(exec.agent);
       if (!prior?.id || !actions.has(event?.action) || event.id!==prior.id || event.revision!==prior.revision)
-        throw new Error("请先在同一会话读取当前任务，仅可登记 note、step、abort 或 record");
+        throw new Error("请先在同一会话读取当前任务，仅可登记 note、step、submit、abort 或 record");
       const s=await local.summary(exec.signal);
+      if(seen.get(exec.agent)!==prior)throw new Error("会话记录已更新，请重新核对");
+      seen.delete(exec.agent);
       if(s.id!==prior.id || s.revision!==prior.revision || s.mode!=="active" || s.dag?.status==="archived")
         throw new Error("任务已变化、暂停、接手或归档，请重新核对");
       const r=await local.call("/api/action",Buffer.from(JSON.stringify(event)),exec.signal);
       if(r.status!==200)throw new Error(JSON.parse(r.body).error);
-      seen.delete(exec.agent);
-      return read(exec);
+      // The global selection can change between the POST and this GET.
+      let after;
+      try {after=await local.summary(exec.signal)}
+      catch {throw new Error("原任务已登记，但回读失败。请用 via_workbench_status 重新读取，勿重复登记")}
+      if(after.id!==prior.id || after.revision!==prior.revision+1 || seen.has(exec.agent))
+        throw new Error("原任务已登记，随后任务或记录发生变化。请用 via_workbench_status 重新读取，勿重复登记");
+      return acknowledge(exec,after);
     }
   });
 }

@@ -164,9 +164,9 @@ class ServerTests(unittest.TestCase):
         ) as browser, patch.object(serve.WorkbenchServer, "serve_forever"), patch.object(serve, "record_lock"):
             serve.main(["--port", "0", "--no-browser"])
             self.assertIn("http://127.0.0.1:", output.getvalue())
-            serve.Workbench.assert_called_with(Path(".via-workbench").resolve(), None)
+            serve.Workbench.assert_called_with(Path(".via-workbench").resolve(), None, project_root=None)
             serve.main(["--port", "0", "--root", "data", "--context", "context.json", "--no-browser"])
-            serve.Workbench.assert_called_with(Path("data").resolve(), Path("context.json").resolve())
+            serve.Workbench.assert_called_with(Path("data").resolve(), Path("context.json").resolve(), project_root=None)
             serve.Workbench.reset_mock()
             with self.assertRaises(SystemExit) as caught:
                 serve.main(["--port", str(self.port)])

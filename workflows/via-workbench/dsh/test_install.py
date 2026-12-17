@@ -51,6 +51,15 @@ class InstallationTests(unittest.TestCase):
         args = dict(command=command, home=self.home, profile="web", port=None, data_dir=None)
         return install.run(Namespace(**{**args, **kwargs}))
 
+    def test_project_scope_is_opt_in_and_revocable(self):
+        installed = self.call_installer("install")
+        self.assertNotIn("projectRoot", installed["service"])
+        scoped = self.call_installer("install", project_root=self.root)
+        self.assertEqual(scoped["service"]["projectRoot"], str(self.root.resolve()))
+        self.assertTrue(self.call_installer("check")["current"])
+        cleared = self.call_installer("install", clear_project_root=True)
+        self.assertNotIn("projectRoot", cleared["service"])
+
     def test_round_trip(self):
         prior_patch = self.patch.read_bytes()
         self.assertFalse(self.call_installer("check")["installed"])

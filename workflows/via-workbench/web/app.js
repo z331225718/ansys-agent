@@ -21,7 +21,7 @@ const icons={
 const icon=k=>k?`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[k]}"/></svg>`:'';
 const btn=(id,txt,ic='',cls='')=>`<button type="button" data-action="${id}" class="btn ${cls}" aria-label="${txt}" title="${txt}">${icon(ic)}${txt}</button>`;
 const tag=(txt,c='')=>`<span class="tag ${c}">${esc(txt)}</span>`;
-const pair=(key,v)=>`<div class="pair"><span>${esc(key)}</span><strong>${esc(v||'—')}</strong></div>`;
+const pair=(key,v)=>`<div class="pair"><span>${esc(key)}</span><strong>${esc(v===0?0:v||'—')}</strong></div>`;
 const head=(title,right='')=>`<div class="head"><h2>${title}</h2>${right}</div>`;
 let db,t,c,busy=false,toastTimer;
 const modal=$('#modal');
@@ -55,6 +55,8 @@ async function request(action=null,fields={},success=''){
     notify(err.message)
   }finally{busy=false}
 }
+const currentNode=()=>db.dag.nodes.find(n=>n.id===db.dag.current);
+const verification=()=>t.verification==='digest'?'已核对文件摘要':t.verification==='manual'?'人工登记':'核验来源未记录';
 function frame(){
   const top=`<header><div class="brand"><i>${icon('logo')}</i><b>过孔优化工作台</b><span>HFSS 3D Layout</span></div>
     <div class="actions"><span class="local"><i></i>本机工作区</span>${btn('new','新建任务','plus')}</div></header>`;
@@ -63,7 +65,7 @@ function frame(){
     <div class="startgrid"><button data-action="new">${icon('board')}<strong>初始建模</strong><span>从板图或封装开始，记录七步建模及审模结果。</span></button>
     <button data-action="newReviewed">${icon('settings')}<strong>已有签收模型</strong><span>核对模型和优化配置，准备第 0 轮基线。</span></button></div>
     <p>工作记录保存在本机。登记与预检不会启动 AEDT。</p></div>`;
-  const current=db.dag?.nodes.find(n=>n.id===db.dag.current)?.phase??t.phase;
+  const current=currentNode().phase;
   return top+`<div class="layout"><aside>
     <div class="eyebrow">当前任务</div><div class="selectbox"><select aria-label="切换任务" id="tasks">${db.tasks.map(x=>`<option value="${esc(x.id)}" ${x.id===t.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>${icon('down')}</div>
     <div class="sub">${esc([t.refdes,t.interface,t.version].filter(Boolean).join('  /  '))}</div>
@@ -73,9 +75,10 @@ function frame(){
     <div class="row crumb"><div>${esc(t.name)}<span> / </span>${esc(t.interface)}${t.route?' · '+esc(t.route)+' 出线':''}</div>
     <div class="actions">${btn('reload','刷新','sync','plain')}${btn('note','备注','edit','plain')}</div></div>
     <div class="row title"><div><h1>${['初始模型建立','工程师审模','优化配置预检','第 0 轮基线','逐轮优化','交付归档'][current]}</h1>
-    ${t.signed?tag(t.signed+' 已签收','green'):''}${tag(stageStatus(),t.mode==='active'?'':'amber')}</div>
+    ${t.signed?tag(t.signed+' 已签收 · '+verification(),'green'):''}${tag(stageStatus(),t.mode==='active'?'':'amber')}</div>
     <div class="actions">${current===5?'':t.mode!=='active'?btn('resume','恢复工作','play','primary'):btn('pause','暂停','pause')+btn('manual','接手','user')}${btn('handoff','交给 '+agentName,'list','compactHandoff')}${btn('menu','更多','more')}</div></div>
     ${window.viaDag(db.dag,esc,icon)}
+    ${versionSummary()}
     ${t.mode!=='active'&&current!==5?`<div class="banner">${esc(stageStatus())}，恢复前只读。工作台不控制外部求解器。</div>`:''}
     ${t.direction?`<div class="banner">当前方向 · ${esc(t.direction)}</div>`:''}
     ${renderPage()}
@@ -86,8 +89,8 @@ function stageStatus(){
   if(t.phase===5)return '已归档';
   if(t.mode==='manual')return '工程师接手';
   if(t.mode==='paused')return '已暂停';
-  if(t.stale && db.dag?.current==='config')return '待复核配置';
-  return ['第 '+(t.steps.length+1)+' / 7 步','等待签收',c.ready?'待确认':c.preview?'待导入配置':'有待补项','待登记结果','已用 '+t.used+' 轮'][t.phase]
+  if(t.stale && db.dag.current==='config')return '待复核配置';
+  return ['第 '+(t.steps.length+1)+' / 7 步','等待签收',c.ready?'待确认':c.preview?'待导入配置':'有待补项','待登记结果','已用 '+t.used+' 轮'][currentNode().phase]
 }
 function render(){
   $('#root').innerHTML=frame();
@@ -101,7 +104,7 @@ function history(n){
 }
 function details(){
   return pair('工程位置',t.model)+pair('设计',t.design)+pair('版本',t.version)+pair('器件 / 界面',t.refdes+' · '+t.interface)+pair('P 网络',t.p)+pair('N 网络',t.n)+pair('器件引脚',t.pins)+pair('出线层',t.route)
-    +t.checks.map(e=>pair(e.label,e.value)).join('')+pair('任务目录',t.directory)
+    +(t.signed||t.verification?pair('模型核验',verification()):'')+t.checks.map(e=>pair(e.label,e.value)).join('')+pair('任务目录',t.directory)
 }
 function side(){
   if(t.layers.length)return '<section class="panel" id="diagram"></section>';
@@ -109,8 +112,9 @@ function side(){
 }
 function configHint(){
   if(t.trial.length===4)return '本轮已取数，请按原快照登记结果或记录中断，再确认新配置。';
+  if(t.submission)return '作业已提交，按提交时快照取数和判定，再复核新配置。';
   if(t.trial.length)return t.stale?'XML 已变化。可恢复原配置继续本轮，或记录本轮中断后确认新配置。':'本轮试调尚未结束。收尾或记录中断后可更换 XML。';
-  if(c.preview)return '下载示例，用记事本填写引号内的值，按 UTF-8 另存为 <b>config.xml</b> 后导入。Anti-pad 最大半径保留 auto 时，由优化 Skill 根据模型和铜间距计算。';
+  if(c.preview)return '如果没有现成配置，请下载示例，填写后按 UTF-8 另存为 <b>config.xml</b> 再导入。Anti-pad 最大半径保留 auto 时，由优化 Skill 根据模型和铜间距计算。';
   return c.ready?'确认后记录配置快照。签收与配置确认均不会触发求解。':'请按提示修改 XML，重新导入或保存原文件后刷新。';
 }
 function configPanel(){
@@ -118,6 +122,7 @@ function configPanel(){
   const status=c.ready?tag('预检通过','green'):tag(issues.length+' 项待处理','amber');
   const inTrial=t.trial.length>0;
   const act=t.mode==='active'&&t.phase!==5&&!inTrial;
+  const manualConfig=c.preview&&t.model&&!t.local&&!t.projectConfigAllowed;
   const rows=issues.map(s=>{
     const parts=s.match(/^([\w.]+)\s+(.+?)\u3000(.+)$/);
     if(!parts)return `<p>${esc(s)}</p>`;
@@ -128,32 +133,106 @@ function configPanel(){
   }).join('');
   return `<section class="panel config">${head('优化配置',status)}<div class="inner">
    <div class="sheet">${icon('file')}<div><strong>${esc(c.filename)}</strong><small>${c.preview?'示例预览 · 尚未导入正式配置':c.source==='model'?'已读取工程目录的配置':'已绑定任务目录的配置'}</small></div>${btn('values','查看','', 'plain')}</div>
+   ${manualConfig?`<div class="discovery"><p>网页只记录工程路径。可授权 DSH 先查工程同目录的 <b>config.xml</b>，或在这里直接选择已有的优化配置。请勿导入叠层 XML。</p>${act?btn('upload','导入 XML','upload','primary'):''}</div>`:''}
    ${rows?`<div class="issues">${rows}</div>`:`<div class="issues">${pair('主频段回损',band(false))+pair('高频段回损',band(true))+pair('试调预算',c.values['最大试调轮数']+' 轮')}</div>`}
    <p class="hint">${configHint()}</p>
    ${c.changed?.length?`<p>已变化 · ${esc(c.changed.join('、'))}</p>`:''}
-   <div class="configFoot">${act&&c.ready?btn('freeze','确认配置','check','primary'):''}${act?btn('upload',c.preview?'导入 XML':'更换 XML','upload',c.ready?'':'primary'):''}
+   <div class="configFoot">${act&&c.ready?btn('freeze','确认配置','check','primary'):''}${act&&!manualConfig?btn('upload',c.preview?'导入 XML':'更换 XML','upload',c.ready?'':'primary'):''}
    <a href="api/template" class="btn" download="config.example.xml">${icon('save')}下载示例</a></div></div></section>`
 }
 function band(high){
  const v=c.values,key=high?'高频段':'主频段';
  return (high?v['分界频率']:v['起始频率'])+'–'+(high?v['截止频率']:v['分界频率'])+' GHz '+v[key+'比较符']+' '+v[key+'门限']+' dB'
 }
+function geometryLimits(){
+  const v=c.values,limit=v['Anti-pad 最大半径'];
+  return pair('最小铜间距',v['最小铜间距']+' mil')+
+    pair('Anti-pad',v['调整 Anti-pad']==='是'?v['开窗形状']+' · 最大半径 '+(limit==='自动'?limit:limit+' mil'):'不调整')+
+    pair('NFP',v['调整 NFP']==='是'?'最大直径 '+v['NFP 最大直径']+' mil':'不调整')
+}
+function versionSummary(){
+  const last=t.rounds.at(-1),grade=t.regrades?.at(-1);
+  if(!t.best&&(!grade||grade.snapshot!==t.frozen))return '';
+  const items=[
+    ['最佳版',t.best?.version],
+    ['最近试调',last?.number>0?last.version:null],
+    ['下一步出发版',t.resumeVersion],
+    ['观察期',t.observation==null?'未启用':`剩余 ${t.observation} 轮`]
+  ];
+  return `<section class="panel versions" aria-label="版本交接">
+    <dl>${items.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value||'—')}</dd></div>`).join('')}</dl>
+    ${btn('decisions',grade?'原判定与重评':'查看判定','list','plain')}
+    ${grade?`<p>最近重评 · 快照 ${esc(grade.snapshot.slice(0,8))} · 最佳版 ${esc(grade.bestVersion||'待核实')}${grade.gaps.length?' · '+grade.gaps.length+' 项待补证据':''}</p>`:''}
+    </section>`
+}
+function ruling(r){
+  const verdict=value=>value==null?'未核定':value?'达标':'未达标';
+  const result=key=>(r[key]!=null&&r[key+'Freq']!=null?r[key]+' dB @ '+r[key+'Freq']+' GHz · ':'')+verdict(r[key+'OK']);
+  return `<div class="ruling"><strong>第 ${esc(r.number)} 轮 · ${esc(r.version)}</strong>
+    ${pair('主频段',result('main'))}
+    ${pair('高频段',result('high'))}
+    ${r.worst!=null?pair('全带最差值',r.worst+' dB'):''}
+    ${r.comparedVersion?pair('对照版',r.comparedVersion):''}
+    ${pair('判定',r.decision)+pair('理由',r.reason)}
+    </div>`
+}
+function decisions(){
+  const grades=(t.regrades||[]).slice().reverse().map((g,i)=>`<details ${i?'':'open'}>
+    <summary>重评 · ${esc(g.previousSnapshot.slice(0,8))} → ${esc(g.snapshot.slice(0,8))}</summary>
+    ${pair('重评最佳版',g.bestVersion)}
+    ${g.gaps.map(gap=>`<p class="gap">待补证据 · ${esc(gap)}</p>`).join('')}
+    ${g.results.map(ruling).join('')}
+    </details>`).join('');
+  const rounds=t.rounds.slice().reverse().map((r,i)=>`<details ${i?'':'open'}>
+    <summary>原判定 · 第 ${esc(r.number)} 轮 · ${esc(r.version)}</summary>
+    ${pair('配置快照',r.snapshot)}
+    ${r.baseVersion?pair('出发版',r.baseVersion):''}
+    ${r.submission?pair('外部作业',r.submission.jobId):''}
+    ${ruling(r)}
+    ${pair('本轮改动',r.change)+pair('结果与 TDR',r.result)}
+    ${r.tdrWindow?pair('观察窗口',r.tdrWindow):''}
+    ${r.tdrOffset!=null?pair('有符号偏移',r.tdrOffset+' Ω'):''}
+    ${r.tdrRipple!=null?pair('起伏',r.tdrRipple+' Ω'):''}
+    ${r.bandEvidence?pair('全带证据',r.bandEvidence):''}
+    ${pair('证据位置',r.evidence)+pair('下一步方向',r.direction)}
+    </details>`).join('');
+  return `<div class="decisions">${grades}${rounds}</div>`
+}
+function submissionInfo(){
+  const job=t.submission;
+  if(!job)return '';
+  return `<div class="submission">
+    ${tag(t.trial.length===4?'已取数 · 已计 1 轮':'已提交在途 · 已计 1 轮','green')}
+    ${pair('外部作业编号',job.jobId)+pair('候选版',job.version)+pair('提交快照',job.snapshot||t.frozen)+pair('提交依据',job.detail)}
+    <p>按提交时快照收尾，取数和登记结果不重复计数。请在外部确认作业状态。</p>
+    </div>`
+}
+function nextAction(){
+  if(t.mode!=='active'||db.dag.current==='archive')return btn('export','导出记录','save');
+  if(db.dag.current==='baseline'||t.trial.length===4)return btn('record','登记结果','plus','primary');
+  if(t.submission)return btn('step','登记取数','plus','primary');
+  if(db.dag.status==='blocked')return '';
+  if(t.trial.length===3)return btn('submit','登记已提交','plus','primary');
+  return btn('step','登记本步结果','plus','primary')
+}
 function renderPage(){
-  if(t.stale&&t.phase===4&&t.trial.length===4)return '<section class="panel"><div class="inner"><p>配置已变更，本轮已取数。请按原快照 '+esc(t.frozen.slice(0,8))+' 登记本轮结果，再复核新配置。</p><div class="actions pad">'+(t.mode==='active'?btn('record','登记结果','plus','primary')+btn('abort','记录中断'):'')+'</div></div></section>';
-  if(t.phase===2||t.stale&&t.phase!==5)return (t.stale?'<div class="banner">当前配置与快照不同。复核配置后再继续，历史结果保留原判定。</div>':'')+`<div class="columns">${side()}${configPanel()}</div>`+(t.stale&&t.trial.length&&t.mode==='active'?btn('abort','记录本轮中断'):'');
-  const active=t.mode==='active';
-  if(t.phase<2)return `<div class="columns"><section class="panel">${head('建模检查',tag(t.steps.length+' / 7'))}<div class="inner">${db.modeling.map((s,i)=>`<div class="step ${t.steps[i]?'complete':''}"><b>${t.steps[i]?icon('check'):i+1}</b><div>${s}<small>${esc(t.steps[i])}</small></div></div>`).join('')}</div></section>
-  <section class="panel">${head(t.phase?'送审资料':'目标区域')}<div class="inner">${details()}<div class="actions pad">${!active?'':t.phase?btn('approve','签收此版本','check','primary')+btn('return','退回返工'):btn('step','登记本步结果','arrow','primary')}</div></div></section></div>`;
-  const last=t.rounds.at(-1),v=c.values;
-  return `<div class="columns"><section class="panel">${head(t.phase===5?'归档结论':t.phase===3?'基线证据':'试调记录',tag(t.best?'保留 '+t.best.version:'尚无保留版'))}
-  <div class="inner">${t.phase===3?'<p>请复核所选设计、Setup、Sweep 和端口。用已获授权的结果登记基线。</p>':''}
-  ${t.phase===4?db.trialSteps.map((s,i)=>`<div class="step ${t.trial[i]?'complete':''}"><b>${t.trial[i]?icon('check'):i+1}</b><div>${s}<small>${esc(t.trial[i])}</small></div></div>`).join(''):''}
-  ${t.phase===5?pair('结论',t.history.at(-1).detail):''}
-  ${last?pair('改了什么',last.change)+pair('结果是什么',last.result)+pair('方向是什么',last.direction)+pair('决定',last.decision):''}
-  <div class="actions pad">${!active||t.phase===5?btn('export','导出记录','save'):t.phase===3||t.trial.length===4?btn('record','登记结果','plus','primary'):t.used>=v['最大试调轮数']?'已用尽试调预算':btn('step','登记本步结果','plus','primary')}
-  ${t.trial.length&&active?btn('abort','记录中断'):''}${active&&t.phase!==5?btn('finish','结束并归档'):''}</div>
+  const stage=db.dag.current,active=t.mode==='active';
+  if(stage==='config')return (t.stale?'<div class="banner">当前配置与快照不同。复核配置后再继续，历史结果保留原判定。</div>':'')+`<div class="columns config-layout">${side()}${configPanel()}</div>`+(t.trial.length&&active?btn('abort','记录本轮中断'):'');
+  if(stage==='model'||stage==='review')return `<div class="columns"><section class="panel">${head('建模检查',tag(t.steps.length+' / 7'))}<div class="inner">${db.modeling.map((s,i)=>`<div class="step ${t.steps[i]?'complete':''}"><b>${t.steps[i]?icon('check'):i+1}</b><div>${esc(s)}<small>${esc(t.steps[i])}</small></div></div>`).join('')}</div></section>
+  <section class="panel">${head(stage==='review'?'送审资料':'目标区域')}<div class="inner">${details()}<div class="actions pad">${!active?'':stage==='review'?btn('approve','签收此版本','check','primary')+btn('return','退回返工'):btn('step','登记本步结果','arrow','primary')}</div></div></section></div>`;
+  const last=t.rounds.at(-1),limit=t.frozenValues?.['最大试调轮数'];
+  return `<div class="columns"><section class="panel">${head(stage==='archive'?'归档结论':stage==='baseline'?'基线证据':'试调记录',tag('已用 '+t.used+(limit==null?'':' / '+limit)+' 轮'))}
+  <div class="inner">${stage==='baseline'?'<p>请复核所选设计、Setup、Sweep 和端口。用已获授权的结果登记基线。</p>':''}
+  ${stage==='trial'&&t.stale?`<div class="banner">配置已变更。请按原快照 ${esc(t.frozen.slice(0,8))} 收尾，再复核新配置。</div>`:''}
+  ${submissionInfo()}
+  <div class="actions trial-actions">${nextAction()}
+  ${t.trial.length&&active?btn('abort','记录中断'):''}${active&&stage!=='archive'&&!t.trial.length?btn('finish','结束并归档'):''}</div>
+  ${stage==='trial'?currentNode().steps.map((s,i)=>`<div class="step ${s.state}"><b>${s.state==='done'?icon('check'):i+1}</b><div>${esc(s.label)}<small>${esc(t.trial[i])}</small></div></div>`).join(''):''}
+  ${stage==='archive'?pair('结论',t.history.at(-1).detail):''}
+  ${last?`<div class="last-round"><strong>第 ${esc(last.number)} 轮 · ${esc(last.version)} · 原判定</strong>
+    ${pair('改了什么',last.change)+pair('结果是什么',last.result)+pair('方向是什么',last.direction)+pair('决定',last.decision)+pair('理由',last.reason)}</div>`:''}
   ${t.rounds.map(r=>pair('第 '+r.number+' 轮 · '+r.version,r.main+' / '+r.high+' dB · '+r.decision)).join('')}</div></section>
-  <section class="panel">${head('已确认配置',btn('config','查看配置','settings','plain'))}<div class="inner">${pair('配置版本',t.frozen.slice(0,8))+pair('已用轮数',String(t.used))+pair('方向',t.direction)}${details()}</div></section></div>`
+  <section class="panel">${head('已确认配置',btn('config','查看配置','settings','plain'))}<div class="inner">${pair('配置版本',t.frozen.slice(0,8))+pair('方向',t.direction)}${details()}</div></section></div>`
 }
 
 function box(title,content,submit='',action=''){
@@ -161,7 +240,7 @@ function box(title,content,submit='',action=''){
   <form id="form" data-op="${action}"><div class="dialog-body">${content}</div>${submit?`<footer>${btn('close','取消')}<button type="submit" class="btn primary">${esc(submit)}</button></footer>`:''}</form>`;
   if(!modal.open)modal.showModal();
 }
-const field=(label,key,placeholder='',required=true,type='text',value='')=>`<label>${label}<input type="${type}" ${type==='number'?'step="any"':''} name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required?'required':''}></label>`;
+const field=(label,key,placeholder='',required=true,type='text',value='',attrs='')=>`<label>${esc(label)}<input type="${type}" ${type==='number'?'step="any"':''} name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required?'required':''} ${attrs}></label>`;
 const area=(label,key='detail',required=true)=>`<label>${esc(label)}<textarea name="${key}" rows="3" ${required?'required':''}></textarea></label>`;
 const check=(key,label,required=false)=>`<label class="tick"><input type="checkbox" name="${key}" ${required?'required':''}>${esc(label)}</label>`;
 function exportTask(){
@@ -174,16 +253,16 @@ function click(op){
   if(op==='reload')return request(null,{},'已重新读取本地记录');
   if(op==='new'||op==='newReviewed'){
     const reviewed=op==='newReviewed';
-    box('新建任务',`<div class="actions">${btn('new','从建模开始','board',reviewed?'':'chosen')+btn('newReviewed','已有签收模型','check',reviewed?'chosen':'')}</div><p>每个任务只跟踪一对 P/N 在一个器件端的局部区域。</p>`+
+    box('新建任务',`<div class="actions">${btn('new','从建模开始','board',reviewed?'':'chosen')+btn('newReviewed','已有签收模型','check',reviewed?'chosen':'')}</div><p>每个任务只填一对 P/N 网络、一个器件位号和一个界面。两端请分别建任务。${reviewed?'这里登记人工签收依据，未回读工程文件。':''}</p>`+
     field('任务名称','name','例如 112G · 接收通道')+`<div class="grid2">${field('器件位号','refdes','例如 U1')}<label>目标界面<select name="interface"><option>BGA</option><option>Bump</option><option>连接器</option><option>其他</option></select></label>${field('P 网络','p','完整名称')+field('N 网络','n','完整名称')+field('P / N 引脚','pins','可选',false)+field('出线层','route','可选',false)}</div>`+
-    field(reviewed?'签收工程位置':'源文件位置（可选）','model','仅记录路径，不自动读取',reviewed)+
+    field(reviewed?'签收工程位置':'源文件位置（可选）','model','仅在已授权目录内查找优化配置',reviewed)+
     (reviewed?'<input type="hidden" name="reviewed" value="on">'+field('签收版本','version')+field('设计名','design','可选',false)+area('签收依据','evidence'):''),'创建任务','new');return
   }
   if(!t)return;
   if(op==='handoff'){
     const skill=t.phase<2?'hfss-via-opt-initial-modeling':'hfss-via-optimization';
     const read=inDSH?'先调用 via_workbench_status 核对当前任务和版本。仅在授权后用 via_workbench_update 同步真实证据。':`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
-    const prompt=`请用 ${skill} 跟进本机过孔工作台任务 ${t.id}。当前节点为 ${db.dag.currentStep}。\n${read}任务编号不匹配时请停止。请先报告当前进度和待确认项，暂不修改模型或发起求解。`;
+    const prompt=`请用 ${skill} 跟进本机过孔工作台任务 ${t.id}。当前节点为 ${db.dag.currentStep}。\n${read}任务编号不匹配时请停止。核对最佳版、最近试调版、下一步出发版（resumeVersion）、观察期和在途作业，以最新状态为准。\n配置优先使用用户指定文件，否则只在授权范围内依次检查任务目录和初始工程同目录的 config.xml。只询问缺项。请先报告进度，暂不修改模型或发起求解。`;
     return box('交给 '+agentName,`<p>${canDraft?'将指令追加到当前对话草稿，保留已有文字。':'复制指令到 '+agentName+' 对话。'}工作台不会自动发送。</p><textarea id="handoff" readonly rows="6">${esc(prompt)}</textarea><div class="actions">${canDraft?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+agentName,'list',canDraft?'':'primary')}</div>`)
   }
   if(op==='draft'&&canDraft)return window.parent.postMessage({type:'hfss-via-draft',text:$('#handoff').value},location.origin);
@@ -193,34 +272,55 @@ function click(op){
   }
   if(op.startsWith('stage')){
     const phase=Number(op.slice(5));
-    if(phase===t.phase){modal.close();window.scrollTo(0,0);return}
+    if(phase===currentNode().phase){modal.close();window.scrollTo(0,0);return}
     if(phase===2)return click('config');
     const entries=t.history.filter(it=>it.phase===phase);
     return box(db.phases[phase],(phase<=1?details():'')+(phase===0?t.steps.map((s,i)=>pair(db.modeling[i],s)).join(''):'')+entries.map(it=>pair(it.title,it.detail)).join('')+(phase>=3?t.rounds.filter(r=>(r.number===0)===(phase===3)).map(r=>pair(r.version,r.result+' · '+r.decision)).join(''):''))
   }
-  if(op==='menu')return box('任务操作',`<div class="menu">${btn('details','查看模型与端口','board')+btn('history','查看工作记录','list')+(t.phase>=2?btn('config','查看优化配置','settings'):'')+(t.mode==='active'&&t.phase!==5?btn('direction','调整方向','edit')+(t.phase>=1?btn('return','退回建模','sync'):'')+btn('finish','结束并归档','check'):'')+btn('export','导出完整记录 JSON','save')}</div>`);
+  if(op==='menu')return box('任务操作',`<div class="menu">${btn('details','查看模型与端口','board')+btn('history','查看工作记录','list')+(t.phase>=2?btn('config','查看优化配置','settings'):'')+(t.mode==='active'&&t.phase!==5?btn('direction','调整方向','edit')+(t.phase>=1&&!t.submission?btn('return','退回建模','sync'):'')+(!t.trial.length?btn('finish','结束并归档','check'):''):'')+btn('export','导出完整记录 JSON','save')}</div>`);
+  if(op==='decisions')return box('原判定与配置重评',decisions());
   if(op==='details')return box('模型与端口',details());
   if(op==='config')return box('当前配置',configPanel()+pair('当前文件',c.path)+pair('确认快照',t.frozen));
-  if(op==='history')return box('工作记录',history(t.history.length));
+  if(op==='history')return box('工作记录',(t.rounds.length||t.regrades?.length?btn('decisions','原判定与重评','list'):'')+history(t.history.length));
   if(op==='export')return exportTask();
-  if(op==='upload')return $('#xml').click();
-  if(op==='values')return box(c.preview?'模板示例值 · 未确认':'配置字段',Object.entries(c.values).map(([k,v])=>pair(k,k==='TDR 允许偏差'?Number((v*100).toPrecision(15))+' %':String(v))).join('')+pair('文件',c.path));
-  if(op==='freeze')return box('确认本次配置',pair('主频段',band(false))+pair('高频段',band(true))+pair('试调轮数',c.values['最大试调轮数'])+
-    '<p>请确认频段、制造约束和方向适用于本模型。此操作只保存快照，不启动求解。</p>'+c.impacts.map(v=>`<p>${esc(v)}</p>`).join(''),'确认配置','freeze');
-  if(op==='step'){
-    const model=t.phase===0,i=model?t.steps.length:t.trial.length, title=model?db.modeling[i]:db.trialSteps[i];
-    const hint=['明确当前位号和 P/N 引脚，记录裁剪框、保留长度与回流范围。','记录本版叠层 XML、层序、参考层和出线层映射。','核对信号与地孔的主钻刀径、背钻刀径、方向、目标层和残桩，写明单位与确认来源。','核对局部参考铜、避空和回流连通性。','确认本端焊球、Bump 或连接器模型。核实端口尺寸和交叠。','核对阻抗、线宽、切面、端口极性、参考和去嵌。','记录设计、Setup、Sweep、差分配对和 Validate 消息。此处只送审。'];
-    return box('登记 · '+title,(model?'<p>'+hint[i]+'</p>':'')+(model&&i===6?field('送审版本','version')+field('工程位置','model')+check('validated','已复核端口配对并通过 Validate',true):'')+area(model?'实际结果和证据位置':["异常位置、出发版和预期方向","层、孔心、网络、原值、目标和限制","实际铜形差异、重开回读和 Validate","外部求解记录、Setup、Sweep 和结果路径（计 1 轮）"][i]),'保存记录','step')
+  if(op==='upload'){
+    const chooser=$('#xml');
+    chooser.dataset.revision=String(db.revision);
+    return chooser.click()
   }
-  if(op==='record')return box('登记外部结果',field('可恢复模型版本','version')+`<div class="grid2">${['main','high'].map(k=>field((k==='main'?'主':'高')+'频段最差值 (dB)',k,'',true,'number')+field('频点 (GHz)',k+'Freq','',true,'number')).join('')}</div>`+
+  if(op==='values')return box(c.preview?'模板示例值 · 未确认':'配置字段',Object.entries(c.values).map(([k,v])=>pair(k,k==='TDR 允许偏差'?Number((v*100).toPrecision(15))+' %':String(v))).join('')+pair('文件',c.path));
+  if(op==='freeze')return box('确认本次配置',pair('主频段',band(false))+pair('高频段',band(true))+geometryLimits()+pair('试调轮数',c.values['最大试调轮数'])+
+    '<p>请确认频段、制造约束和方向适用于本模型。此操作只保存快照，不启动求解。</p>'+c.impacts.map(v=>`<p>${esc(v)}</p>`).join(''),'确认配置','freeze');
+  if(op==='submit')return box('登记已提交',
+    '<p>仅登记已获授权、已在外部提交的作业。保存后扣除 1 轮预算，即使中断也不退回。工作台不会发起仿真。</p>'+
+    pair('出发版',t.resumeVersion)+pair('冻结快照',t.frozen)+
+    field('外部作业编号','jobId')+field('候选版本','version')+area('提交依据、作业记录位置及工况'),'登记已提交','submit');
+  if(op==='step'){
+    const model=db.dag.current==='model',i=model?t.steps.length:t.trial.length,title=currentNode().steps[i].label;
+    const hint=['明确当前位号和 P/N 引脚，记录裁剪框、保留长度与回流范围。','记录本版叠层 XML、层序、参考层和出线层映射。','核对信号与地孔的主钻刀径、背钻刀径、方向、目标层和残桩，写明单位与确认来源。','核对局部参考铜、避空和回流连通性。','确认本端焊球、Bump 或连接器模型。核实端口尺寸和交叠。','核对阻抗、线宽、切面、端口极性、参考和去嵌。','记录设计、Setup、Sweep、差分配对和 Validate 消息。此处只送审。'];
+    const note='<p>请填写实际结果、证据位置及来源，不能用占位文字。人工登记不会自动执行原生回读。</p>';
+    return box('登记 · '+title,(model?'<p>'+hint[i]+'</p>':'')+note+
+      (t.submission?pair('外部作业编号',t.submission.jobId)+pair('候选版',t.submission.version)+'<p>本轮已计入预算，登记取数不会重复扣除。</p>':'')+
+      (model&&i===6?field('送审版本','version')+field('工程位置','model')+check('validated','已复核端口配对并通过 Validate',true):'')+
+      area(model?'实际结果和证据位置':["异常位置、出发版和预期方向","层、孔心、网络、原值、目标和限制","实际铜形差异、重开回读和 Validate","外部求解记录、Setup、Sweep 和结果路径"][i]),'保存记录','step')
+  }
+  if(op==='record')return box('登记外部结果',
+    '<p>仅登记已核实的外部证据。人工登记不执行原生回读。分界频点同时属于两个频段。</p>'+
+    field('可恢复模型版本','version','',true,'text',t.submission?.version,t.submission?'readonly':'')+
+    `<div class="grid2">${['main','high'].map(k=>field((k==='main'?'主':'高')+'频段最差值 (dB)',k,'',true,'number')+field('频点 (GHz)',k+'Freq','',true,'number')).join('')}</div>`+
     field('S4P、TDR 及收敛记录位置','evidence')+area('结果与 TDR 平坦度','result')+field('下一步方向','direction')+
-    (t.phase===4?check('flatter','TDR 更平坦且偏移受控')+check('bandBetter','最差值相当时，已确认全带更好'):'')+
+    field('TDR 观察窗口（选填）','tdrWindow','写明起止时间和单位',false)+
+    `<div class="grid2">${field('有符号偏移 (Ω)','tdrOffset','选填',false,'number')+field('起伏 (Ω)','tdrRipple','选填，非负',false,'number','','min="0"')}</div>`+
+    (db.dag.current==='trial'?check('flatter','TDR 更平坦且偏移受控')+check('bandBetter','与最佳版对照后，确认全带表现更好')+
+      '<p>两段取舍或改善接近求解波动时，请提供全带叠图和高频段证据。</p>':'')+
+    area('全带改善依据（选填）','bandEvidence',false)+
     check('dip','插损有待排查的凹陷')+check('verified','已核实收敛、端口、频段覆盖及同一 TDR 工况',true),'登记并比较','record');
   const map={
    pause:['暂停后续','暂停原因（选填）','工作台只暂停后续登记，外部在途求解需单独处理。'],
    manual:['工程师接手','交接说明（选填）','暂停工作流推进。接手后如改动固定结构，请恢复后退回建模复核。'],
    resume:['恢复工作',t.mode==='manual'?'接手期间的变更与复核结果':'说明（选填）','请核对最新模型和配置。'],
-   note:['添加备注','工作备注'],direction:['调整方向','下一步要验证什么'],abort:['中断试调','中断原因'],
+   note:['添加备注','工作备注'],direction:['调整方向','下一步要验证什么'],
+   abort:['中断试调','中断原因',t.submission||t.trial.length===4?'本轮已计入预算。登记中断不会取消外部作业，请单独核对外部状态。':'只记录工作流中断，不会操作外部求解器。'],
    finish:['结束并归档','结论、保留版及未解决风险','归档后仅可查看和导出，外部求解需另行处理。'],
    approve:['签收 '+t.version,'确认人与审模意见','签收只确认此版本，不授权求解。'],
    return:['退回建模','返工原因','会保留历史，清除本轮选版和原几何预览。']
@@ -233,16 +333,22 @@ modal.addEventListener('submit',e=>{
  e.preventDefault();
  const fields=Object.fromEntries(new FormData(e.target));
  for(const k of ['validated','reviewed','verified','flatter','dip','bandBetter'])if(k in fields)fields[k]=fields[k]==='on';
- for(const k of ['step','main','mainFreq','high','highFreq'])if(k in fields)fields[k]=Number(fields[k]);
+ for(const k of ['tdrOffset','tdrRipple','tdrWindow','bandEvidence'])if(!fields[k]?.trim())delete fields[k];
+ for(const k of ['step','main','mainFreq','high','highFreq','tdrOffset','tdrRipple'])if(k in fields)fields[k]=Number(fields[k]);
  request(e.target.dataset.op,{...fields,hash:c?.hash},'工作记录已更新')
 });
 $('#xml').onchange=e=>{
+  const revision=e.target.dataset.revision??String(db.revision);
+  delete e.target.dataset.revision;
   const file=e.target.files[0]; e.target.value='';if(!file)return;
   const name=file.name.trim().toLowerCase();
   if(!name.endsWith('.xml')||name.endsWith('.example.xml'))return notify('请将填写后的示例另存为 config.xml，再导入正式配置');
   if(file.size>4194304)return notify('配置文件最大 4 MiB');
   const reader=new FileReader();
-  reader.onload=()=>request('upload',{data:String(reader.result).split(',')[1],filename:file.name},'已读取 XML，请核对预检结果');
+  reader.onload=()=>{
+    if(revision!==String(db.revision)||busy)return notify('任务已变化或正在更新，请核对后重新选择配置');
+    request('upload',{data:String(reader.result).split(',')[1],filename:file.name},'已读取 XML，请核对预检结果')
+  };
   reader.onerror=()=>notify('无法读取 XML 文件');reader.readAsDataURL(file)
 };
 async function watch(){
@@ -253,7 +359,7 @@ async function watch(){
     if(!response.ok)throw Error();
     const fresh=await response.json();
     if(busy||modal.open||db.revision!==revision)return;
-    if(disconnected||revision!==fresh.revision||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
+    if(disconnected||revision!==fresh.revision||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
       db=fresh;t=db.task;c=db.config;disconnected=false;render();
       notify('已同步本机工作记录');
     }
