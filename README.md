@@ -4,6 +4,8 @@
 
 [工程约定与验收](workflows/via-workbench/ENGINEERING.md) 记录了两项 Skill 和 DSH 共同遵循的调整规则、分段选版次序与交接场景。原生调用可查[建模接口](.agents/skills/hfss-via-opt-initial-modeling/references/建模接口.md)和[优化接口](.agents/skills/hfss-via-optimization/references/优化接口.md)。
 
+[1.2.1 工作台修复与 1.3 建模验收](workflows/via-workbench/PLAN-1.3.md)的[本机验证范围](workflows/via-workbench/ENGINEERING.md#本轮验收边界)包括真实 BRD 裁剪、独立建模、重开与 Validate。未运行求解。升级前请先登记旧版已提交的作业，再备份记录目录。
+
 ## 在 DeepSeek Harness 中使用
 
 本机验证版本为 DSH `0.3.0-rc.3`。任务顶部的 DAG 标出当前阶段、轮次、子步骤和待处理项。左栏可打开完整工作台，也可在会话右侧查看进度、将指令追加到草稿。
