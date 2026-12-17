@@ -1,0 +1,4 @@
+interface:
+  display_name: "HFSS 3D Layout 差分过孔优化"
+  short_description: "从已审模型出发，按 TDR 调整开窗和非功能焊盘，按分段回损选版"
+  default_prompt: "用 $hfss-via-optimization 检查已审模型和优化配置，先给出各层可调范围及第一轮建议，暂不求解。"
