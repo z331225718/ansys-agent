@@ -1,8 +1,21 @@
 # HFSS 3D Layout 过孔优化工作台
 
-本分支包含独立工作台和两项 Codex Skill。每个任务对应一对差分网络和一个器件区域。可从初始建模开始，也可从已签收的工程继续。
+本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。可从初始建模开始，也可从已签收的工程继续。
 
-## 启动工作台
+## 在 DeepSeek Harness 中使用
+
+本机验证版本为 DSH `0.3.0-rc.3`。任务顶部的 DAG 标出当前阶段、轮次、子步骤和待处理项。左栏可打开完整工作台，也可在会话右侧查看进度、将指令追加到草稿。
+
+启动过一次 DSH 桌面版后完全退出。在仓库根目录执行以下命令，再启动 DSH 并打开「过孔优化」。需要 Python 3.10 或更新版本。请保留安装目录。
+
+```powershell
+python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop
+python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
+```
+
+[DSH 安装与卸载指南](workflows/via-workbench/dsh/README.md) 包含 Web 版安装、沿用已有任务、原生工具及更新步骤。插件和独立版都只登记工作进度，不会启动求解。
+
+## 独立启动工作台
 
 1. 完整检出本分支，保留 `.agents/skills`。工作台只需要 Python 3.10 或更新版本和浏览器。在 Windows 上双击根目录的 [start.cmd](start.cmd)。默认地址为 [本机工作台](http://127.0.0.1:8770/)，端口占用时可在 PowerShell 运行 `.\start.cmd --port 8771`。
 2. 选择「从建模开始」或「已有签收模型」。建模使用独立的叠层 XML。审模通过后，按[优化配置模板](.agents/skills/hfss-via-optimization/config.example.xml)填写优化约束，以 UTF-8 保存为 `config.xml` 并导入。
@@ -18,7 +31,7 @@
 
 ## 初始建模
 
-这套中文 Codex Skill 为高速差分过孔优化建立初始模型（initial model），供工程师在第 0 轮基线求解前检查。可以从 BRD 或封装开始，也可以继续修改已有 AEDT 副本。本阶段交付可打开的工程、逐项回读和校验记录，停在 **Validate**。
+这套中文 Skill 为高速差分过孔优化建立初始模型（initial model），供工程师在第 0 轮基线求解前检查。可以从 BRD 或封装开始，也可以继续修改已有 AEDT 副本。本阶段交付可打开的工程、逐项回读和校验记录，停在 **Validate**。
 
 ### 开始使用
 

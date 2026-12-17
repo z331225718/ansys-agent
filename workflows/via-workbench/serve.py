@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import math
 import sys
@@ -19,6 +20,8 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/index.html": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/dag.js": ("dag.js", "text/javascript"),
+    "/dag.css": ("dag.css", "text/css"),
     "/style.css": ("style.css", "text/css"),
     "/geometry.js": ("geometry.js", "text/javascript"),
     "/geometry.css": ("geometry.css", "text/css"),
@@ -26,6 +29,22 @@ ASSETS = {
 MAX_BODY = 6 * 1024 * 1024
 XML = "application/xml; charset=utf-8"
 JSON = "application/json; charset=utf-8"
+
+
+@contextmanager
+def record_lock(root: Path):
+    """Serialize initialization and read/modify/write across DSH and standalone hosts."""
+    root.mkdir(parents=True, exist_ok=True)
+    # Closing the handle also releases the lock after an unexpected host exit.
+    with (root / ".workbench.lock").open("a+b") as lease:
+        if sys.platform == "win32":
+            import msvcrt
+            lease.seek(0)
+            msvcrt.locking(lease.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lease, fcntl.LOCK_EX)
+        yield
 
 
 def _finite_number(text: str) -> float:
@@ -85,11 +104,14 @@ class Handler(BaseHTTPRequestHandler):
         data = json.dumps({"error": message}, ensure_ascii=False).encode("utf-8")
         self._send(status, data, JSON)
 
-    def _state(self, body: dict | None = None):
-        with self.server.lock:
+    def _state(self, body: dict | None = None, *, compact=False):
+        with self.server.lock, record_lock(self.server.workbench.root):
             workbench = self.server.workbench
             try:
                 state = workbench.state() if body is None else workbench.act(body)
+                if compact:
+                    from sync import summary
+                    state = summary(state)
             except ValueError as exc:
                 status, state = 400, {"error": str(exc) or "操作参数无效"}
             else:
@@ -133,6 +155,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._action()
         elif path == "/api/state":
             return self._state()
+        elif path == "/api/summary":
+            return self._state(compact=True)
         elif path == "/api/template":
             return self._send(200, configs.template_path().read_bytes(), XML, download=True)
         elif path in ASSETS:
@@ -158,6 +182,7 @@ def main(argv=None):
     parser.add_argument("--context", type=Path, help="本地上下文 JSON 文件")
     parser.add_argument("--port", type=int, default=8770, help="监听端口，默认 8770")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    parser.add_argument("--dsh", action="store_true", help="由本机 DSH 管理服务生命周期")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("端口号必须在 0 到 65535 之间")
@@ -167,12 +192,21 @@ def main(argv=None):
         parser.error(f"无法监听 127.0.0.1:{args.port}，请确认端口未被占用或用 --port 指定其他端口")
     with server:
         try:
-            server.workbench = Workbench(args.root.resolve(), args.context.resolve() if args.context else None)
+            root = args.root.resolve()
+            with record_lock(root):
+                server.workbench = Workbench(root, args.context.resolve() if args.context else None)
         except (OSError, ValueError) as exc:
             parser.error(f"无法打开本地工作台，{exc}")
         url = f"http://127.0.0.1:{server.server_port}/"
-        print(f"工作台已启动 {url}  按 Ctrl+C 停止服务", flush=True)
-        if not args.no_browser:
+        if args.dsh:
+            def parent_monitor():
+                sys.stdin.buffer.read()
+                server.shutdown()
+            threading.Thread(target=parent_monitor, daemon=True).start()
+            print(json.dumps({"service":"via-workbench", "port":server.server_port}), flush=True)
+        else:
+            print(f"工作台已启动 {url}  按 Ctrl+C 停止服务", flush=True)
+        if not args.dsh and not args.no_browser:
             webbrowser.open(url)
         try:
             server.serve_forever()

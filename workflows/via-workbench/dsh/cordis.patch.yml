@@ -1,0 +1,11 @@
+- insert:
+    - id: via-workbench
+      name: "@local/dsh-via-workbench"
+    - id: via-workbench-skills
+      name: "@deepseek-ai/dsh-skill-filesystem"
+      config:
+        providerName: via-workbench-skills
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs:
+          - __SKILL_DIR__

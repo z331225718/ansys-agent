@@ -1,0 +1,199 @@
+"""只用临时目录及合成的 DSH profile 验证离线安装和卸载。"""
+from argparse import Namespace
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = spec_from_file_location("via_installer", Path(__file__).with_name("install.py"))
+install = module_from_spec(spec)
+spec.loader.exec_module(install)
+
+
+class InstallationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="过孔工作台 空格-")
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.profile = self.home / "profiles/web"
+        self.profile.mkdir(parents=True)
+        self.package = self.profile / "package.json"
+        self.original = b'{"dependencies":{"old":"1"},"dsh":{"profile":{"bundles":["old"]}}}\r\n'
+        self.package.write_bytes(self.original)
+        self.patch = self.profile / "cordis.patch.yml"
+        self.patch.write_text("- insert:\n    - id: another\n", encoding="utf-8")
+        self.link = self.profile / "node_modules" / install.NAME
+        self.bundle = self.profile / install.BUNDLE
+        self.root = self.home / "repo"
+        self.source = self.root / "workflows/via-workbench/dsh"
+        self.source.mkdir(parents=True)
+        self.source.joinpath("package.json").write_bytes(install.encode({"name": install.NAME}))
+        self.source.joinpath("cordis.patch.yml").write_bytes(
+            b'- insert:\n    - id: via-workbench\n      dir: __SKILL_DIR__\n')
+        self.source.joinpath("index.js").write_bytes(b"host")
+        self.source.joinpath("client.js").write_bytes(b"client")
+        self.source.parent.joinpath("serve.py").touch()
+        self.skills = self.root / ".agents/skills"
+        for name in (install.INITIAL, install.OPTIMIZE):
+            skill = self.skills / name
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").touch()
+            (skill / "WORKFLOW.md").touch()
+        for name in ("config.example.xml", "check_config.py", "radius_limit.py"):
+            (self.skills / install.OPTIMIZE / name).touch()
+        mock = patch.multiple(install, HERE=self.source, ROOT=self.root)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def call_installer(self, command, **kwargs):
+        args = dict(command=command, home=self.home, profile="web", port=None, data_dir=None)
+        return install.run(Namespace(**{**args, **kwargs}))
+
+    def test_round_trip(self):
+        prior_patch = self.patch.read_bytes()
+        self.assertFalse(self.call_installer("check")["installed"])
+        self.assertFalse(self.bundle.exists())
+        data = self.home / "模型与记录"
+        data.mkdir()
+        record = data / "workbench.json"
+        record.write_bytes(b"history")
+        outcome = self.call_installer("install", port=9192, data_dir=data)
+        self.assertTrue(outcome["changed"])
+        self.assertTrue(self.call_installer("check")["current"])
+        self.assertFalse(self.call_installer("install")["changed"])
+        self.assertEqual(self.link.resolve(), self.bundle)
+        self.assertEqual(json.loads((self.link / "service.json").read_bytes()), outcome["service"])
+        self.assertEqual(outcome["service"]["dataDir"], str(data))
+        self.assertEqual(outcome["service"]["port"], 9192)
+        self.assertEqual(outcome["service"]["root"], str(self.root))
+        template = (self.link / "cordis.patch.yml").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(template.split("dir: ")[1]), str(self.root / ".agents/skills"))
+        pkg = json.loads(self.package.read_bytes())
+        self.assertEqual(pkg["dsh"]["profile"]["bundles"], ["old", install.NAME])
+        self.assertEqual(pkg["dependencies"][install.NAME], install.DEP)
+        self.assertTrue(self.call_installer("uninstall")["changed"])
+        self.assertEqual(self.package.read_bytes(), self.original)
+        self.assertEqual(self.patch.read_bytes(), prior_patch)
+        self.assertEqual(record.read_bytes(), b"history")
+        self.assertFalse(self.bundle.exists())
+        self.assertFalse(install.exists(self.link))
+        self.assertFalse(self.call_installer("uninstall")["changed"])
+
+    def test_upgrade_repair_and_unrelated_edits(self):
+        self.call_installer("install")
+        install.disconnect(self.link, self.bundle)
+        self.assertFalse(self.call_installer("check")["current"])
+        self.call_installer("install")
+        (self.source / "index.js").write_bytes(b"new")
+        self.assertFalse(self.call_installer("check")["current"])
+        self.call_installer("install")
+        self.assertEqual((self.link / "index.js").read_bytes(), b"new")
+        pkg = json.loads(self.package.read_bytes())
+        pkg["dependencies"]["other"] = "local"
+        pkg["dsh"]["profile"]["bundles"].append("other")
+        self.package.write_bytes(install.encode(pkg))
+        self.call_installer("uninstall")
+        clean = json.loads(self.package.read_bytes())
+        self.assertEqual(clean["dsh"]["profile"]["bundles"], ["old", "other"])
+        self.assertEqual(clean["dependencies"], {"old": "1", "other": "local"})
+
+    def test_requires_two_isolated_skills(self):
+        for name in (install.INITIAL, install.OPTIMIZE):
+            entry = self.skills / name / "SKILL.md"
+            entry.unlink()
+            with self.assertRaisesRegex(ValueError, name):
+                self.call_installer("install")
+            entry.touch()
+        extra = self.skills / "private-skill"
+        extra.mkdir()
+        (extra / "SKILL.md").touch()
+        with self.assertRaisesRegex(ValueError, "private-skill"):
+            self.call_installer("install")
+        self.assertEqual(self.package.read_bytes(), self.original)
+        self.assertFalse(self.bundle.exists())
+
+    def test_check_detects_additional_skills_without_blocking_uninstall(self):
+        self.call_installer("install")
+        nested = self.skills / install.INITIAL / "references"
+        nested.mkdir()
+        (nested / "SKILL.md").touch()
+        with self.assertRaisesRegex(ValueError, "其他 Skill"):
+            self.call_installer("check")
+        self.call_installer("uninstall")
+        self.assertEqual(self.package.read_bytes(), self.original)
+        self.assertTrue((nested / "SKILL.md").is_file())
+
+    def test_desktop_and_web_are_independent(self):
+        desktop = self.home / "profiles/desktop"
+        desktop.mkdir()
+        (desktop / "package.json").write_bytes(self.original)
+        other = desktop / "node_modules/@local/dsh-another-plugin"
+        other.mkdir(parents=True)
+        (other / "index.js").write_bytes(b"unrelated")
+        web = self.call_installer("install")
+        web_pkg = self.package.read_bytes()
+        desk = self.call_installer("install", profile="desktop")
+        self.assertNotEqual(web["service"]["dataDir"], desk["service"]["dataDir"])
+        for result in (web, desk):
+            data = Path(result["service"]["dataDir"])
+            data.mkdir(parents=True)
+            (data / "workbench.json").write_bytes(b"history")
+        self.assertTrue(self.call_installer("check", profile="desktop")["current"])
+        self.call_installer("uninstall", profile="desktop")
+        self.assertEqual((desktop / "package.json").read_bytes(), self.original)
+        self.assertEqual((other / "index.js").read_bytes(), b"unrelated")
+        self.assertEqual(self.package.read_bytes(), web_pkg)
+        self.assertTrue(self.call_installer("check")["current"])
+        self.call_installer("uninstall")
+        for result in (web, desk):
+            self.assertEqual((Path(result["service"]["dataDir"]) / "workbench.json").read_bytes(), b"history")
+
+    def test_foreign_modules_are_untouched(self):
+        self.link.mkdir(parents=True)
+        for op in ("install", "uninstall"):
+            with self.assertRaises(ValueError):
+                self.call_installer(op)
+        self.assertTrue(self.link.is_dir())
+        self.assertEqual(self.package.read_bytes(), self.original)
+
+    def test_refuse_overwriting_user_plugin_edits(self):
+        self.call_installer("install")
+        (self.link / "index.js").write_bytes(b"local")
+        for op in ("install", "uninstall", "check"):
+            with self.assertRaises(ValueError):
+                self.call_installer(op)
+        self.assertEqual((self.link / "index.js").read_bytes(), b"local")
+        (self.link / "index.js").write_bytes(b"host")
+        self.call_installer("uninstall")
+
+    def test_missing_profile_patch_conflict_and_bad_port(self):
+        with self.assertRaises(ValueError):
+            self.call_installer("install", profile="desktop")
+        with self.assertRaises(ValueError):
+            self.call_installer("install", port=65536)
+        self.patch.write_text("- insert:\n    - id: via-workbench\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.call_installer("install")
+        self.assertEqual(self.package.read_bytes(), self.original)
+        self.assertFalse(self.bundle.exists())
+
+    def test_rollback_if_package_is_locked(self):
+        atomic = install.atomic
+
+        def locked(path, data):
+            if path == self.package:
+                raise PermissionError("locked")
+            atomic(path, data)
+
+        with patch.object(install, "atomic", side_effect=locked), self.assertRaises(PermissionError):
+            self.call_installer("install")
+        self.assertEqual(self.package.read_bytes(), self.original)
+        self.assertFalse(self.bundle.exists())
+        self.assertFalse(install.exists(self.link))
+        self.assertFalse((self.profile / install.MANIFEST).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

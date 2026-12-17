@@ -10,9 +10,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 
-spec = spec_from_file_location("via_workflow", Path(__file__).resolve().parents[1] / "workflow.py")
+here = Path(__file__).resolve().parents[1]
+dag_spec = spec_from_file_location("via_dag", here / "dag.py")
+dag = module_from_spec(dag_spec)
+dag_spec.loader.exec_module(dag)
+spec = spec_from_file_location("via_workflow", here / "workflow.py")
 workflow = module_from_spec(spec)
-with patch.dict(sys.modules, configs=Mock()):
+with patch.dict(sys.modules, configs=Mock(), dag=dag):
     spec.loader.exec_module(workflow)
 
 

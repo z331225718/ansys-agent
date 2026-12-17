@@ -6,7 +6,10 @@ from zipfile import ZipFile, ZIP_DEFLATED
 HERE = Path(__file__).resolve().parent
 WORKBENCH = """README.md .gitignore start.cmd serve.py workflow.py sync.py configs.py bundle.py
     web/index.html web/app.js web/style.css web/geometry.js web/geometry.css
-    tests/test_server.py tests/test_workflow.py tests/test_configs.py""".split()
+    dag.py web/dag.js web/dag.css
+    dsh/README.md dsh/package.json dsh/cordis.patch.yml dsh/client.js dsh/index.js
+    dsh/install.py dsh/test_install.py dsh/test_host.mjs
+    tests/test_server.py tests/test_workflow.py tests/test_configs.py tests/test_dag.py""".split()
 SKILLS = {
     "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
         references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
@@ -17,7 +20,11 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
-请完整解压，保留 .agents 目录。在 Windows 上安装 Python 3.10 或更新版本，双击根目录的 start.cmd 即可使用。已经有其他工作台使用 8770 端口时，在本目录的 PowerShell 中运行 `.\\start.cmd --port 8771`。
+完整解压并保留 .agents 目录，安装 Python 3.10 或更新版本。工作台顶部 DAG 标出当前阶段、子步骤和待处理事项。
+
+**DeepSeek Harness** 首次运行桌面版后完全退出。在解压根目录的 PowerShell 中运行 `python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop`，重新启动 DSH，在左栏打开「过孔优化」。保留解压目录。详见 [DSH 安装与使用](workflows/via-workbench/dsh/README.md)。
+
+**独立模式** 在 Windows 上双击根目录的 start.cmd。已经有其他工作台使用 8770 端口时，在本目录的 PowerShell 中运行 `.\\start.cmd --port 8771`。
 
 用 Codex 打开本目录。在网页中新建任务，选择「从建模开始」或「已有签收模型」。点击「交给 Codex」复制任务指令。工作台只在本机记录进度和比较数据，不会自动修改工程或发起求解。
 
@@ -28,7 +35,7 @@ WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
 使用普通文本编辑器填写优化配置，按 UTF-8 另存为 `config.xml` 再导入。预检只需 Python 标准库，无需 Office。叠层 XML 请另行保留。
 
-本地记录存放在 `workflows/via-workbench/.via-workbench`。对外分享请使用未使用过的原始分发包。
+独立模式的记录存放在 `workflows/via-workbench/.via-workbench`。DSH 默认将记录保存在对应 profile 的独立数据目录。对外分享请使用未使用过的原始分发包。
 """
 
 

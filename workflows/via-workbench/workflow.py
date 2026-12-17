@@ -13,6 +13,7 @@ import tempfile
 import uuid
 
 import configs
+from dag import project
 
 PHASES = ["初始建模", "人工审模", "配置预检", "第 0 轮基线", "逐轮优化", "交付归档"]
 MODELING = ["局部裁剪", "叠层与材料", "孔径与背钻", "局部电源铜皮", "器件端口", "走线端口", "求解设置"]
@@ -166,6 +167,7 @@ class Workbench:
             task["directory"] = str(folder)
             task["stale"] = bool(task["frozen"] and (not c["ready"] or c["snapshot"] != task["frozen"]))
         return dict(revision=db["revision"], task=task, config=c, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
+                    dag=project(task, c, PHASES, MODELING, TRIAL),
                     tasks=[{k:t[k] for k in ("id","name","phase","mode","version")} for t in db["tasks"].values()])
 
     def act(self, body):

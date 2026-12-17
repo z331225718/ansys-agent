@@ -1,0 +1,105 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {mkdtemp, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {setTimeout as sleep} from "node:timers/promises";
+import {handler, registerTools, service} from "./index.js";
+
+async function fixture(t, copies=1) {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const dataDir = await mkdtemp(join(tmpdir(), "via-workbench-"));
+  const hosts = Array.from({length:copies}, () =>
+    service({root, dataDir, python:process.env.VIA_PYTHON || "python", port:0}));
+  t.after(async () => {
+    for (const local of hosts) local.close();
+    for (const local of hosts) {
+      for(let i=0;i<60 && local.running;i++) await sleep(50);
+      assert.equal(local.running, false);
+      await assert.rejects(local.start(), /插件已卸载/);
+    }
+    await rm(dataDir, {recursive:true, force:true, maxRetries:4});
+  });
+  return copies===1 ? hosts[0] : hosts;
+}
+
+test("two hosts cannot publish the same revision twice", async t => {
+  const hosts = await fixture(t,2);
+  await Promise.all(hosts.map(host=>host.start()));
+  const body = Buffer.from(JSON.stringify({action:"new",revision:0,name:"示例",interface:"BGA",refdes:"U1",p:"P",n:"N"}));
+  const results = await Promise.all(hosts.map(host=>host.call("/api/action",body)));
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,400]);
+  const [a,b] = await Promise.all(hosts.map(host=>host.summary()));
+  assert.equal(a.revision,1);
+  assert.equal(a.id,b.id);
+});
+
+test("DSH tools share the active DAG and require a matching read in the same agent", async t => {
+  const local = await fixture(t);
+  const registry = new Map();
+  registerTools({tools:{register(tool){registry.set(tool.name, tool)}}},local);
+  const exec = {agent:{}, signal:AbortSignal.timeout(15000)};
+  const read = async () => JSON.parse(await registry.get("via_workbench_status").execute({},exec));
+  const update = async (s, action, x=exec) => JSON.parse(await registry.get("via_workbench_update")
+    .execute({event:JSON.stringify({id:s.id, revision:s.revision, action, detail:"合成记录"})},x));
+  const empty = await read();
+  assert.equal(empty.tasks.length,0);
+  const created = await local.call("/api/action", Buffer.from(JSON.stringify({
+    action:"new", revision:empty.revision, name:"示例", interface:"BGA", refdes:"U1", p:"P", n:"N"
+  })));
+  assert.equal(created.status,200,created.body.toString());
+  const s = await read();
+  assert.equal(s.dag.currentStep,"model.cut");
+  await assert.rejects(update(s,"step",{agent:{}}),/先在同一会话/);
+  for (const action of ["approve","freeze","return","new","pause","resume","finish"]) {
+    await assert.rejects(update(s,action),/仅可登记/);
+  }
+  const n = await update(s,"note");
+  assert.equal(n.revision,s.revision+1);
+  await assert.rejects(update(s,"step"),/先在同一会话/);
+  const after = await update(n,"step");
+  assert.equal(after.dag.currentStep,"model.stackup");
+  const ui = JSON.parse((await local.call("/api/state")).body);
+  assert.equal(ui.dag.currentStep,after.dag.currentStep);
+  const paused = await local.call("/api/action",Buffer.from(JSON.stringify({
+    action:"pause",id:after.id,revision:after.revision
+  })));
+  assert.equal(paused.status,200,paused.body.toString());
+  await assert.rejects(update(after,"note"),/暂停/);
+  await assert.rejects(update(await read(),"step"),/暂停/);
+});
+
+test("loopback panel filters routes and embeds only same-origin UI", async t => {
+  const local = await fixture(t);
+  const serve = handler(local);
+  async function send(path, method="GET", headers={}, remoteAddress="127.0.0.1", body={}) {
+    const res={writeHead(status,values){this.status=status;this.headers=values}, end(body){this.body=body}};
+    const req={method,headers:{host:"localhost:7890",...headers},socket:{remoteAddress},url:"/api/hfss-via"+path,
+      async *[Symbol.asyncIterator](){yield Buffer.from(JSON.stringify(body))}};
+    await serve(req,res);
+    return res;
+  }
+  assert.equal((await send("/status","GET",{},"192.0.2.1")).status,403);
+  assert.equal((await send("/status","GET",{host:"remote.test"})).status,403);
+  assert.equal((await send("/status","GET",{origin:"http://localhost:8080"})).status,403);
+  assert.equal((await send("/ui/api/action","POST")).status,403);
+  assert.equal((await send("/ui/../../service.json")).status,404);
+  assert.equal((await send("/start","POST")).status,404);
+  assert.equal(local.running,false);
+  assert.equal((await send("/start","POST",{"x-via-workbench":"1"})).status,200);
+  const ui = await send("/ui/?agent=dsh");
+  assert.equal(ui.status,200);
+  assert.match(ui.headers["Content-Security-Policy"],/frame-ancestors 'self'/);
+  assert.match(ui.body.toString(),/dag.js/);
+  assert.equal((await send("/ui/dag.css")).status,200);
+  assert.equal((await send("/ui/api/summary")).status,404);
+  const headers = {host:"127.0.0.1:7890","x-via-workbench":"1","content-type":"application/json"};
+  assert.equal((await send("/ui/api/action","POST",{...headers,origin:"https://other.test"})).status,403);
+  assert.equal((await send("/ui/api/action","OPTIONS",headers)).status,404);
+  const forwarded = await send("/ui/api/action","POST",headers,"127.0.0.1",{
+    action:"new",revision:0,name:"桌面转发",interface:"BGA",refdes:"U1",p:"P",n:"N"
+  });
+  assert.equal(forwarded.status,200);
+  assert.equal(JSON.parse(forwarded.body).dag.currentStep,"model.cut");
+});

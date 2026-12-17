@@ -1,4 +1,4 @@
-"""本机工作台的 Codex 入口，不执行模型操作。"""
+"""本机工作台的 Agent 入口，只同步工作记录，不执行模型操作。"""
 import argparse
 import http.client
 import json
@@ -32,9 +32,18 @@ def summary(state):
         info.update(stage=state["phases"][phase], latest=t["history"][-3:],
                     config=state["config"] if phase>=2 else None,
                     best=t["best"]["version"] if t["best"] else None)
-        if phase==0:
+        dag = state.get("dag")
+        if dag:
+            info["dag"] = {key: dag[key] for key in
+                           ("current", "currentStep", "status", "headline", "detail", "round")}
+            node = next(n for n in dag["nodes"] if n["id"] == dag["current"])
+            if node["phase"] != phase:
+                info.update(recordedStage=info["stage"], stage=node["label"])
+            if dag["status"] in ("waiting", "ready"):
+                info["next"] = next(s["label"] for s in node["steps"] if s["id"] == dag["currentStep"])
+        elif phase==0:
             info["next"]=state["modeling"][len(t["steps"])]
-        if phase==4:
+        elif phase==4:
             info["next"]=state["trialSteps"][len(t["trial"])]
     return info
 

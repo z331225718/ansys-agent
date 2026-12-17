@@ -1,0 +1,142 @@
+"""从本机任务和本轮证据推导在流程图中的位置，不创建、推进或模拟求解任务。"""
+
+STAGES = ("model", "review", "config", "baseline", "trial", "archive")
+STEP_IDS = (
+    ("cut", "stackup", "drill", "copper", "component", "trace", "setup"),
+    ("approve",), ("import", "check", "confirm"), ("record",),
+    ("direction", "preview", "readback", "measure", "decide"), ("finish",),
+)
+
+
+def _config_position(task, config):
+    if not config["ready"]:
+        count = sum(len(items) for items in config.get("errors", {}).values())
+        if config.get("preview"):
+            return 0, "waiting", f"请核对 {count} 项提示，导入正式的 config.xml。"
+        return 1, "blocked", f"XML 有 {count} 项待处理。请核对参数，保存后重新预检。"
+    if task["stale"]:
+        return 2, "waiting", "当前配置与已确认快照不同。请复核变更后再继续，历史判定保留。"
+    return 2, "waiting", "预检通过，等待工程师确认配置快照。"
+
+
+def _trial_position(task, trial):
+    """登记取数时已经计入 used，最后一步仍属于本轮。"""
+    step = len(task["trial"])
+    collected = step == len(trial) - 1
+    used = task["used"]
+    limit = task.get("frozenValues", {}).get("最大试调轮数")
+    exhausted = limit is not None and used >= limit and not collected
+    number = used if collected or exhausted else used + 1
+    best = task["best"]["version"]
+    if exhausted:
+        return number, 0, "blocked", f"已用 {used} 轮，试调预算已用尽。请核对保留版 {best} 后归档或调整预算。"
+    if collected and task["stale"]:
+        return number, step, "waiting", f"配置已变更，本轮已取数。先按原快照 {task['frozen'][:8]} 登记，再复核新配置。"
+    if collected:
+        return number, step, "waiting", f"本轮已取数，请与保留版 {best} 比较并登记判定。"
+    if step == 3:
+        return number, step, "waiting", "等待已获授权的外部求解及取数证据。"
+    last = task["rounds"][-1]
+    if last["number"] == 0:
+        detail = f"基线 {last['version']} 已登记，请核对本轮出发版。"
+    else:
+        detail = f"第 {last['number']} 轮判定为「{last['decision']}」。当前保留版 {best}。"
+    return number, step, "ready", detail
+
+
+def _nodes(labels, substeps, task, focus, step, imported):
+    nodes = []
+    archived = focus == 5
+    if archived:
+        # 可从任一步结束。只用当前审模周期的有效证据，不能把历史轮次当成已完成。
+        complete = (imported or len(task["steps"]) == len(substeps[0]), task.get("signed"),
+                    task["frozen"], task["best"], task["best"] and task["rounds"][-1]["number"] > 0)
+    for phase, (key, label, names) in enumerate(zip(STAGES, labels, substeps)):
+        if phase == focus:
+            state = "current"
+        elif phase == 1 and imported:
+            state = "skipped"
+        elif archived:
+            state = "done" if complete[phase] else "skipped"
+        else:
+            state = "done" if phase < focus else "pending"
+        steps = []
+        for i, (sid, title) in enumerate(zip(STEP_IDS[phase], names)):
+            sub = state
+            if state == "current" and i != step:
+                sub = "done" if i < step else "pending"
+            if phase == 0 and imported:
+                sub = "skipped"
+            elif phase == 0 and archived and i < len(task["steps"]):
+                sub = "done"
+            steps.append(dict(id=f"{key}.{sid}", label=title, state=sub))
+        nodes.append(dict(id=key, phase=phase, label=label, state=state, steps=steps))
+    return nodes
+
+
+def _edges(nodes, imported, stop):
+    # 仅在当前路径叠加前向分支。返工与新一轮重定位当前节点，不增加指向前驱的环。
+    jumps = {}
+    if imported:
+        jumps[0] = (2, "沿用签收版")
+    if stop is not None and (stop < 4 or nodes[4]["state"] == "skipped"):
+        jumps[stop] = (5, "提前归档")
+    edges = []
+    for start in range(5):
+        end, label = jumps.get(start, (start + 1, ""))
+        if nodes[start]["state"] == "skipped" and start not in jumps:
+            continue
+        edges.append({"from": STAGES[start], "to": STAGES[end],
+                      "state": nodes[end]["state"], "label": label})
+    return edges
+
+
+def project(task, config, phases, modeling, trial):
+    if not task:
+        return None
+    substeps = (modeling, ("签收或返工",), ("导入 XML", "核对参数", "确认配置"),
+                ("登记基线",), trial, ("交付归档",))
+    focus = task["phase"]
+    if task["stale"] and focus in (3, 4) and len(task["trial"]) != len(trial) - 1:
+        focus = 2
+    step = 0
+    number = stop = None
+    if focus == 0:
+        step = len(task["steps"])
+        status = "ready"
+        detail = "请按检查项登记本步结果和证据。"
+        if task.get("returned"):
+            detail = f"{task['returned']} 已退回返工。请复核受影响的步骤，使用新版号送审。"
+    elif focus == 1:
+        status, detail = "waiting", f"等待工程师签收 {task['version']} 或指定返工步骤。"
+    elif focus == 2:
+        if task["trial"]:
+            number = task["used"] + 1
+            step, status = 1, "blocked"
+            detail = (f"第 {number} 轮停在「{trial[len(task['trial'])]}」。"
+                      "请恢复原配置继续，或先记录本轮中断，再确认新配置。")
+        else:
+            step, status, detail = _config_position(task, config)
+    elif focus == 3:
+        number = 0
+        status, detail = "waiting", "请核对端口、频段与 TDR 工况，登记已验证的基线结果。"
+    elif focus == 4:
+        number, step, status, detail = _trial_position(task, trial)
+    else:
+        stop = task["history"][-1]["phase"]
+        status, detail = "archived", f"从「{phases[stop]}」结束，记录已归档。"
+    imported = bool(task.get("signed") and not task["steps"])
+    nodes = _nodes(phases, substeps, task, focus, step, imported)
+    current = nodes[focus]
+    item = current["steps"][step]
+    headline = f"{phases[focus]} · {item['label']}"
+    if focus == 4:
+        headline = "试调预算已用尽" if status == "blocked" else f"第 {number} 轮 · {item['label']}"
+    elif focus == 5:
+        headline = "交付归档 · 已归档"
+    if task["mode"] in ("paused", "manual") and focus != 5:
+        status = task["mode"]
+        detail = ("工作已暂停。" if status == "paused" else "工程师已接手。") + "恢复后再继续。" + detail
+    return dict(current=current["id"], currentStep=item["id"], status=status,
+                headline=headline, detail=detail, round=number, nodes=nodes,
+                edges=_edges(nodes, imported, stop))

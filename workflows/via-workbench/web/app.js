@@ -1,5 +1,9 @@
 "use strict";
 const $=s=>document.querySelector(s);
+const inDSH=window.parent!==window && new URLSearchParams(location.search).get('agent')==='dsh';
+const canDraft=inDSH && new URLSearchParams(location.search).get('draft')==='1';
+const agentName=inDSH?'DSH':'Codex';
+document.body.classList.toggle('dsh',inDSH);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icons={
   logo:"M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5M12 7h.1",
@@ -35,13 +39,17 @@ async function request(action=null,fields={},success=''){
   if(busy)return;
   busy=true;
   try{
-    const response=await fetch(action?'/api/action':'/api/state',action?{method:'POST',headers:{'Content-Type':'application/json'},
+    const response=await fetch(action?'api/action':'api/state',action?{method:'POST',headers:{'Content-Type':'application/json','x-via-workbench':'1'},
       body:JSON.stringify({id:t?.id,revision:db.revision,action,...fields})}:{});
     const state=await response.json();
     if(!response.ok)throw Error(state.error||'无法保存');
+    const moved=t?.id!==state.task?.id || db?.dag?.currentStep!==state.dag?.currentStep ||
+      db?.dag?.status!==state.dag?.status || db?.dag?.round!==state.dag?.round;
     db=state;t=db.task;c=db.config;disconnected=false;
     if(modal.open)modal.close();
-    render();if(success)notify(success)
+    render();
+    if(action && moved)window.scrollTo(0,0);
+    if(success)notify(success)
   }catch(err){
     if(!db)$('#root').innerHTML='<main><h2>无法连接本机工作台</h2><p>请检查启动窗口后刷新。</p>'+btn('reload','刷新','sync')+'</main>';
     notify(err.message)
@@ -55,20 +63,19 @@ function frame(){
     <div class="startgrid"><button data-action="new">${icon('board')}<strong>初始建模</strong><span>从板图或封装开始，记录七步建模及审模结果。</span></button>
     <button data-action="newReviewed">${icon('settings')}<strong>已有签收模型</strong><span>核对模型和优化配置，准备第 0 轮基线。</span></button></div>
     <p>工作记录保存在本机。登记与预检不会启动 AEDT。</p></div>`;
-  const current=t.phase;
+  const current=db.dag?.nodes.find(n=>n.id===db.dag.current)?.phase??t.phase;
   return top+`<div class="layout"><aside>
     <div class="eyebrow">当前任务</div><div class="selectbox"><select aria-label="切换任务" id="tasks">${db.tasks.map(x=>`<option value="${esc(x.id)}" ${x.id===t.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>${icon('down')}</div>
     <div class="sub">${esc([t.refdes,t.interface,t.version].filter(Boolean).join('  /  '))}</div>
-    <div class="rule"></div><div class="eyebrow">工作流程</div>
-    <nav>${db.phases.map((label,i)=>`<button class="stage ${i<current?'done':''} ${i===current?'active':''}" data-action="stage${i}" ${i>current?'disabled':''}>
-    <b>${i<current?icon('check'):'0'+(i+1)}</b><span>${label}${i===current?`<small>${esc(stageStatus())}</small>`:''}</span></button>`).join('')}</nav>
-    <div class="rule"></div>${btn('details','模型与端口','board','flat')+btn('history','工作记录','clock','flat')+btn('handoff','交给 Codex','list','flat')+btn('export','导出记录','save','flat')}
+    <div class="rule"></div><div class="eyebrow">任务资料</div>
+    ${btn('details','模型与端口','board','flat')+btn('history','工作记录','clock','flat')+btn('handoff','交给 '+agentName,'list','flat')+btn('export','导出记录','save','flat')}
     <div class="asidefoot">${esc(t.id)}<br>本地记录 · 无求解连接</div></aside><main id="content">
     <div class="row crumb"><div>${esc(t.name)}<span> / </span>${esc(t.interface)}${t.route?' · '+esc(t.route)+' 出线':''}</div>
     <div class="actions">${btn('reload','刷新','sync','plain')}${btn('note','备注','edit','plain')}</div></div>
     <div class="row title"><div><h1>${['初始模型建立','工程师审模','优化配置预检','第 0 轮基线','逐轮优化','交付归档'][current]}</h1>
     ${t.signed?tag(t.signed+' 已签收','green'):''}${tag(stageStatus(),t.mode==='active'?'':'amber')}</div>
-    <div class="actions">${current===5?'':t.mode!=='active'?btn('resume','恢复工作','play','primary'):btn('pause','暂停','pause')+btn('manual','接手','user')}${btn('menu','更多','more')}</div></div>
+    <div class="actions">${current===5?'':t.mode!=='active'?btn('resume','恢复工作','play','primary'):btn('pause','暂停','pause')+btn('manual','接手','user')}${btn('handoff','交给 '+agentName,'list','compactHandoff')}${btn('menu','更多','more')}</div></div>
+    ${window.viaDag(db.dag,esc,icon)}
     ${t.mode!=='active'&&current!==5?`<div class="banner">${esc(stageStatus())}，恢复前只读。工作台不控制外部求解器。</div>`:''}
     ${t.direction?`<div class="banner">当前方向 · ${esc(t.direction)}</div>`:''}
     ${renderPage()}
@@ -79,10 +86,13 @@ function stageStatus(){
   if(t.phase===5)return '已归档';
   if(t.mode==='manual')return '工程师接手';
   if(t.mode==='paused')return '已暂停';
+  if(t.stale && db.dag?.current==='config')return '待复核配置';
   return ['第 '+(t.steps.length+1)+' / 7 步','等待签收',c.ready?'待确认':c.preview?'待导入配置':'有待补项','待登记结果','已用 '+t.used+' 轮'][t.phase]
 }
 function render(){
   $('#root').innerHTML=frame();
+  if(inDSH)window.parent.postMessage({type:'hfss-via-location',headline:db.dag?.headline||'本机工作台',
+    detail:db.dag?.detail||''},location.origin);
   if($('#diagram'))window.renderViaGeometry($('#diagram'),t.layers);
   if($('#tasks'))$('#tasks').onchange=e=>request('select',{id:e.target.value});
 }
@@ -122,7 +132,7 @@ function configPanel(){
    <p class="hint">${configHint()}</p>
    ${c.changed?.length?`<p>已变化 · ${esc(c.changed.join('、'))}</p>`:''}
    <div class="configFoot">${act&&c.ready?btn('freeze','确认配置','check','primary'):''}${act?btn('upload',c.preview?'导入 XML':'更换 XML','upload',c.ready?'':'primary'):''}
-   <a href="/api/template" class="btn" download="config.example.xml">${icon('save')}下载示例</a></div></div></section>`
+   <a href="api/template" class="btn" download="config.example.xml">${icon('save')}下载示例</a></div></div></section>`
 }
 function band(high){
  const v=c.values,key=high?'高频段':'主频段';
@@ -172,11 +182,14 @@ function click(op){
   if(!t)return;
   if(op==='handoff'){
     const skill=t.phase<2?'hfss-via-opt-initial-modeling':'hfss-via-optimization';
-    const prompt=`请用 $${skill} 跟进本机过孔工作台任务 ${t.id}（${t.name}）。先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令，按工作台说明同步记录。先报告当前进度和待确认项，暂不修改模型或发起求解。`;
-    return box('交给 Codex',`<p>在打开工作台文件夹的 Codex 会话里发送这段话。工作台不会自动发消息。</p><textarea id="handoff" readonly rows="6">${esc(prompt)}</textarea>`+btn('copy','复制给 Codex','list','primary'))
+    const read=inDSH?'先调用 via_workbench_status 核对当前任务和版本。仅在授权后用 via_workbench_update 同步真实证据。':`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
+    const prompt=`请用 ${skill} 跟进本机过孔工作台任务 ${t.id}。当前节点为 ${db.dag.currentStep}。\n${read}任务编号不匹配时请停止。请先报告当前进度和待确认项，暂不修改模型或发起求解。`;
+    return box('交给 '+agentName,`<p>${canDraft?'将指令追加到当前对话草稿，保留已有文字。':'复制指令到 '+agentName+' 对话。'}工作台不会自动发送。</p><textarea id="handoff" readonly rows="6">${esc(prompt)}</textarea><div class="actions">${canDraft?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+agentName,'list',canDraft?'':'primary')}</div>`)
   }
+  if(op==='draft'&&canDraft)return window.parent.postMessage({type:'hfss-via-draft',text:$('#handoff').value},location.origin);
   if(op==='copy'){
-    const el=$('#handoff');el.select();navigator.clipboard.writeText(el.value).then(()=>{modal.close();notify('已复制，粘贴到 Codex 即可')}).catch(()=>notify('请按 Ctrl+C 复制选中文本'));return
+    const el=$('#handoff');el.select();if(!navigator.clipboard)return notify('请按 Ctrl+C 复制选中文本');
+    navigator.clipboard.writeText(el.value).then(()=>{modal.close();notify('已复制，粘贴到 '+agentName+' 即可')}).catch(()=>notify('请按 Ctrl+C 复制选中文本'));return
   }
   if(op.startsWith('stage')){
     const phase=Number(op.slice(5));
@@ -236,7 +249,7 @@ async function watch(){
   if(busy||modal.open||document.hidden||!db)return;
   const revision=db.revision;
   try{
-    const response=await fetch('/api/state');
+    const response=await fetch('api/state');
     if(!response.ok)throw Error();
     const fresh=await response.json();
     if(busy||modal.open||db.revision!==revision)return;
@@ -248,5 +261,10 @@ async function watch(){
     disconnected=true;const status=$('.local');if(status)status.textContent='本机服务已断开';
   }
 }
+if(canDraft)window.addEventListener('message',e=>{
+  if(e.source!==window.parent||e.origin!==location.origin||e.data?.type!=='hfss-via-draft-result'||!modal.open||!$('#handoff'))return;
+  if(e.data.ok)modal.close();
+  notify(e.data.ok?'已追加到当前草稿，请核对后发送。':'当前对话不支持追加，请复制指令。');
+});
 setInterval(watch,5000);
 request();

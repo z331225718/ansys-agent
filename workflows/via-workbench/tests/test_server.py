@@ -22,6 +22,9 @@ with patch.dict(sys.modules, workflow=SimpleNamespace(Workbench=Mock()), configs
 class ServerTests(unittest.TestCase):
     def setUp(self):
         self.workbench = Mock()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.workbench.root = Path(directory.name)
         self.workbench.state.return_value = {"name": "本机记录"}
         logs = patch.object(serve.Handler, "log_message")
         logs.start()
@@ -158,7 +161,7 @@ class ServerTests(unittest.TestCase):
         output = io.StringIO()
         with patch("sys.stdout", output), patch("sys.stderr", io.StringIO()), patch.object(
             serve.webbrowser, "open"
-        ) as browser, patch.object(serve.WorkbenchServer, "serve_forever"):
+        ) as browser, patch.object(serve.WorkbenchServer, "serve_forever"), patch.object(serve, "record_lock"):
             serve.main(["--port", "0", "--no-browser"])
             self.assertIn("http://127.0.0.1:", output.getvalue())
             serve.Workbench.assert_called_with(Path(".via-workbench").resolve(), None)

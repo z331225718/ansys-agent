@@ -1,0 +1,18 @@
+{
+  "name": "@local/dsh-via-workbench",
+  "version": "1.0.0",
+  "description": "HFSS 3D Layout 过孔优化工作台和任务 DAG",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "inject": [], "external": ["react"] }
+  }
+}

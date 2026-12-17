@@ -1,0 +1,33 @@
+"use strict";
+// Render the same DAG consumed by the agent. Only a click can open evidence.
+window.viaDag=function(dag,esc,icon){
+  if(!dag)return '';
+  const labels={ready:'可继续',waiting:'待操作',paused:'已暂停',manual:'人工接手',archived:'已归档',blocked:'需处理'};
+  const nodes=dag.nodes;
+  const current=nodes.find(n=>n.id===dag.current);
+  const point=key=>nodes.findIndex(n=>n.id===key);
+  const branch=dag.edges.find(e=>point(e.to)-point(e.from)>1);
+  const route=dag.edges.map(e=>{
+    const start=point(e.from),end=point(e.to);
+    if(end<=start)return '';
+    const type=e.state==='pending'?'future':'reached';
+    if(end===start+1)return `<i aria-hidden="true" style="--at:${end}" class="connector ${type}"></i>`;
+    return `<i class="jump ${type}" style="--at:${start+.5};--span:${end-start}"><span>${esc(e.label)}</span></i>`;
+  }).join('');
+  const names={current:'当前',done:'已完成',skipped:'已跳过',pending:'尚未开始'};
+  const graph=nodes.map((n,i)=>{
+    const done=n.state==='done'||(n.state==='current'&&dag.status==='archived');
+    return `<button type="button" data-action="stage${i}" class="vertex ${n.state}"
+      title="${esc(n.label)} · ${names[n.state]}" ${n.state==='current'?'aria-current="step"':''}
+      ${['skipped','pending'].includes(n.state)?'disabled':''}><b>${done?icon('check'):n.state==='skipped'?'–':String(i+1).padStart(2,'0')}</b>
+      <span>${esc(n.label)}</span></button>`;
+  }).join('');
+  const steps=current.steps.map((s,i)=>`<li class="${s.state}" ${s.id===dag.currentStep?'aria-current="step"':''}>
+    <i>${s.state==='done'?icon('check'):i+1}</i>${esc(s.label)}</li>`).join('');
+  return `<section class="dag panel ${dag.status}" aria-label="任务 DAG">
+    <div class="dag-title" role="status"><strong>DAG</strong><b>${esc(dag.headline)}</b><span>${labels[dag.status]}</span>
+    <code>${esc(dag.currentStep)}</code></div>
+    <nav class="graph ${branch?'branch':''}" aria-label="查看流程节点">${route}${graph}</nav>
+    <div class="dag-info">${current.steps.length>1?`<ol>${steps}</ol>`:''}<p>${esc(dag.detail)}</p></div>
+  </section>`;
+};

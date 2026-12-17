@@ -1,0 +1,152 @@
+// DSH browser entry. No external dependencies beyond the host's React.
+window.__ModuleLoader__.load({
+  id: "@local/dsh-via-workbench",
+  factory: (require) => {
+    const React = require("react");
+    const h = React.createElement;
+    const id = "via-workbench";
+    const title = "过孔优化";
+    const api = "/api/hfss-via";
+
+    function ViaIcon() {
+      return h("svg", {
+        width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+        strokeWidth: 1.7, strokeLinecap: "round", "aria-hidden": true
+      },
+      h("rect", { x: 2, y: 6, width: 20, height: 12, rx: 6 }),
+      h("circle", { cx: 8, cy: 12, r: 2.3 }),
+      h("circle", { cx: 16, cy: 12, r: 2.3 }),
+      h("path", { d: "M8 2v4m8 12v4" }));
+    }
+
+    const actionStyle = {
+      display: "inline-flex", alignItems: "center", gap: 5, background: "transparent",
+      color: "inherit", border: "1px solid #81949d52", borderRadius: 7, cursor: "pointer",
+      padding: "4px 9px", fontSize: 12, whiteSpace: "nowrap"
+    };
+    function OpenInChat({ openWorkbench }) {
+      return h("button", {
+        type: "button", style: actionStyle, title: "在当前对话右侧打开过孔优化工作台",
+        "aria-label": "打开过孔优化工作台", onClick: openWorkbench
+      }, h(ViaIcon), title);
+    }
+
+    function Workbench({ appendDraft, sessionKey }) {
+      const frame = React.useRef(null);
+      const [attempt, retry] = React.useReducer(n => n + 1, 0);
+      const [status, update] = React.useState(null);
+      React.useEffect(() => {
+        const controller = new AbortController();
+        let next;
+        update(null);
+        async function check(start) {
+          const signal = controller.signal;
+          try {
+            const response = await fetch(api + (start ? "/start" : "/status"), {
+              method: start ? "POST" : "GET", cache: "no-store", signal,
+              headers: { "x-via-workbench": "1" }
+            });
+            const body = await response.json();
+            if (signal.aborted) return;
+            if (!response.ok || !body.running) throw new Error(body.error || "工作台服务未运行");
+            update(body);
+            next = setTimeout(() => check(false), 8000);
+          } catch (error) {
+            if (!signal.aborted) update({ error: error.message || "无法连接工作台" });
+          }
+        }
+        check(true);
+        return () => { controller.abort(); clearTimeout(next); };
+      }, [attempt]);
+
+      React.useEffect(() => {
+        function onMessage(event) {
+          const target = frame.current?.contentWindow;
+          if (!target || event.origin !== location.origin || event.source !== target) return;
+          if (event.data?.type === "hfss-via-location") {
+            const { headline, detail } = event.data;
+            if (typeof headline === "string" && typeof detail === "string") {
+              update(s => s?.running ? { ...s, summary: { ...s.summary, dag: { headline, detail } } } : s);
+            }
+            return;
+          }
+          if (!appendDraft || event.data?.type !== "hfss-via-draft") return;
+          const text = event.data.text;
+          let ok = false;
+          try {
+            if (document.visibilityState === "visible" && typeof text === "string" &&
+                text.trim() && text.length <= 8192) {
+              ok = appendDraft(text) === "applied";
+            }
+          } catch {
+            // DSH can dispose the binding while switching conversations.
+            ok = false;
+          }
+          target.postMessage({ type: "hfss-via-draft-result", ok }, location.origin);
+        }
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
+      }, [appendDraft]);
+
+      const dag = status?.summary?.dag;
+      if (!status?.running) {
+        return h("div", { style: { padding: 24, lineHeight: 1.7, overflowWrap: "anywhere" } },
+          h("strong", null, title),
+          h("p", { role: "status" }, status?.error || "正在连接本机工作台…"),
+          status?.error && h("button", { type: "button", style: actionStyle, onClick: retry }, "重试"));
+      }
+      return h("div", {
+        style: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0,
+          height: "100%", width: "100%", flex: 1 }
+      },
+      h("div", {
+        style: { display: "flex", alignItems: "center", gap: 10, fontSize: 12,
+          padding: "6px 12px", borderBottom: "1px solid #81949d44" }
+      },
+      h("span", {
+        title: dag?.detail || "", style: { flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }
+      }, dag?.headline || "本机工作台"),
+      h("button", { type: "button", style: actionStyle, onClick: retry }, "重新连接")),
+      h("iframe", {
+        key: sessionKey, ref: frame, title: "过孔优化工作台",
+        src: api + "/ui/?agent=dsh" + (appendDraft ? "&draft=1" : ""),
+        style: { border: 0, width: "100%", minHeight: 0, flex: 1, background: "#f3f6f8" }
+      }));
+    }
+
+    function registerChat(ctx) {
+      const sidebar = ctx.sidebarRight;
+      ctx.effect(() => ctx.sidebarRightTabs.register({
+        id, kind: id, priority: "extension", title: () => title,
+        guide: [{ id, order: 52, title: () => title, description: () => "查看过孔任务和当前 DAG 节点", icon: ViaIcon }]
+      }), "via-workbench: conversation tab");
+      ctx.slots.inject("sidebar.right.pane.tab", () => ctx.slots.register({
+        name: "sidebar.right.pane.tab", key: id,
+        inject: sessionId => ({
+          sessionKey: sessionId,
+          appendDraft(text) {
+            if (!sessionId || sidebar.mounted.getSnapshot() !== sessionId) return "blocked";
+            const binding = ctx.sessions.binding(sessionId);
+            return binding?.ctx.get("conversation")?.input.requestDraftInitialization(
+              binding, { prompt: text, whenDraftExists: "append" }
+            );
+          }
+        })
+      }, Workbench));
+      ctx.slots.inject("conversation.session.header.utilities", () => ctx.slots.register({
+        name: "conversation.session.header.utilities", id, order: 32,
+        inject: sessionId => ({ openWorkbench: () => sidebar.openTabIn(sessionId, id) })
+      }, OpenInChat));
+    }
+
+    function apply(ctx) {
+      ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: id }, Workbench));
+      ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
+        name: "sidebar.panellist", id, order: 34, label: () => title
+      }, ViaIcon));
+      // Keep the top-level page available on profiles without the conversation UI.
+      ctx.inject(["sidebarRight", "sidebarRightTabs", "sessions"], registerChat);
+    }
+    return { inject: ["slots"], apply };
+  }
+});

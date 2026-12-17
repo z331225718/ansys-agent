@@ -1,0 +1,161 @@
+"""在临时任务里验证流程图位置、实际分支和 Agent 摘要。"""
+import base64
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+
+here = Path(__file__).resolve().parents[1]
+with patch.dict(sys.modules), patch.object(sys, "path", [str(here), *sys.path]):
+    for name in ("dag", "configs", "workflow", "sync"):
+        sys.modules.pop(name, None)
+    import workflow
+    import sync
+
+
+class DagTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.wb = workflow.Workbench(Path(tmp.name))
+        self.info = dict(name="测试", p="P", n="N", refdes="U1", interface="BGA",
+                         model="example.aedt", version="V0", evidence="已签收")
+
+    def do(self, action, **fields):
+        db = self.wb.read()
+        state = self.wb.act(dict(id=db["current"], revision=db["revision"], action=action, **fields))
+        return state["dag"]
+
+    def position(self, expected, status):
+        state = self.wb.state()
+        dag = state["dag"]
+        self.assertEqual((dag["currentStep"], dag["status"]), (expected, status))
+        self.assertEqual(sync.summary(state)["dag"]["currentStep"], expected)
+        nodes = dag["nodes"]
+        self.assertEqual(len(nodes), 6)
+        self.assertEqual([n["id"] for n in nodes if n["state"] == "current"], [dag["current"]])
+        self.assertEqual([s["id"] for n in nodes for s in n["steps"] if s["state"] == "current"], [expected])
+        order = {node["id"]: node["phase"] for node in nodes}
+        reachable = {"model"}
+        for edge in dag["edges"]:
+            self.assertLess(order[edge["from"]], order[edge["to"]])
+            if edge["from"] in reachable:
+                reachable.add(edge["to"])
+        self.assertIn("archive", reachable)
+        self.assertIn(dag["current"], reachable)
+        self.assertEqual(json.loads(json.dumps(dag)), dag)
+        return dag
+
+    def upload(self, limit=-16, budget=3):
+        elem = ET.parse(workflow.configs.template_path()).getroot()
+        elem.find("bands/primary").set("limitDb", str(limit))
+        elem.find("geometry").set("minCopperGapMil", "4")
+        elem.find("geometry/nfp").set("maxDiameterMil", "15")
+        elem.find("budget").set("maxTrials", str(budget))
+        data = base64.b64encode(ET.tostring(elem, encoding="utf-8")).decode("ascii")
+        self.do("upload", data=data, filename="config.xml")
+
+    def freeze(self):
+        return self.do("freeze", hash=self.wb.state()["config"]["hash"])
+
+    def result(self, version, main=-18):
+        return self.do("record", version=version, main=main, high=-11, mainFreq=10,
+                       highFreq=35, evidence="测试", result="结果", direction="方向", verified=True)
+
+    def reviewed(self):
+        self.do("new", **self.info, reviewed=True)
+
+    def baseline(self, budget=3):
+        self.reviewed()
+        self.upload(budget=budget)
+        self.freeze()
+        self.result("V0")
+
+    def test_model_review_return_and_pause(self):
+        self.assertIsNone(self.wb.state()["dag"])
+        self.do("new", **self.info)
+        self.position("model.cut", "ready")
+        for _ in range(6):
+            self.do("step", detail="测试")
+        self.position("model.setup", "ready")
+        self.do("step", detail="测试", validated=True, version="V0", model=self.info["model"])
+        self.position("review.approve", "waiting")
+        self.do("return", step=2, detail="复核主钻")
+        self.assertIn("返工", self.position("model.drill", "ready")["detail"])
+        self.do("pause")
+        self.position("model.drill", "paused")
+        self.do("resume")
+        self.do("manual")
+        self.position("model.drill", "manual")
+        self.assertNotIn("next", sync.summary(self.wb.state()))
+
+    def test_import_branch_confirmation_and_no_projection_on_disk(self):
+        self.reviewed()
+        dag = self.position("config.import", "waiting")
+        self.assertEqual(dag["edges"][0]["to"], "config")
+        self.assertEqual(dag["nodes"][1]["state"], "skipped")
+        self.upload(limit="")
+        self.position("config.check", "blocked")
+        self.upload()
+        self.position("config.confirm", "waiting")
+        self.freeze()
+        self.assertEqual(self.position("baseline.record", "waiting")["round"], 0)
+        self.assertNotIn("dag", self.wb.read())
+        self.assertEqual(self.wb.state(), workflow.Workbench(self.wb.root).state())
+
+    def test_trial_rework_and_no_extra_round_after_last_sample(self):
+        self.baseline(budget=2)
+        for i in (1, 2):
+            for step in ("direction", "preview", "readback", "measure", "decide"):
+                status = "waiting" if step in ("measure", "decide") else "ready"
+                self.assertEqual(self.position("trial." + step, status)["round"], i)
+                if step != "decide":
+                    self.do("step", detail="测试")
+            decision = self.result("V" + str(i), main=-14)
+            if i == 1:
+                self.assertIn("回到 V0", decision["detail"])
+        self.assertEqual(self.position("trial.direction", "blocked")["round"], 2)
+        self.assertNotIn("next", sync.summary(self.wb.state()))
+
+    def test_config_change_before_or_after_collection(self):
+        self.baseline()
+        path = Path(self.wb.state()["task"]["directory"]) / "config.xml"
+        original = path.read_bytes()
+        self.do("step", detail="判断")
+        path.write_bytes(b"<broken")
+        dag = self.position("config.check", "blocked")
+        self.assertEqual(dag["round"], 1)
+        self.assertIn("方案预览", dag["detail"])
+        info = sync.summary(self.wb.state())
+        self.assertEqual((info["stage"], info["recordedStage"]), ("配置预检", "逐轮优化"))
+        self.assertNotIn("next", info)
+        path.write_bytes(original)
+        for _ in range(3):
+            self.do("step", detail="测试")
+        path.write_bytes(original.replace(b'limitDb="-16"', b'limitDb="-20"'))
+        dag = self.position("trial.decide", "waiting")
+        self.assertIn("原快照", dag["detail"])
+        self.result("V1")
+        self.position("config.confirm", "waiting")
+        self.freeze()
+        self.position("baseline.record", "waiting")
+
+    def test_early_archive_does_not_imply_required_evidence(self):
+        self.reviewed()
+        self.do("finish", detail="停止")
+        dag = self.position("archive.finish", "archived")
+        self.assertEqual([n["state"] for n in dag["nodes"][2:5]], ["skipped"] * 3)
+        self.assertIn("提前归档", [edge["label"] for edge in dag["edges"]])
+        self.baseline()
+        self.do("finish", detail="仅检查基线")
+        dag = self.position("archive.finish", "archived")
+        self.assertEqual(dag["nodes"][3]["state"], "done")
+        self.assertEqual(dag["nodes"][4]["state"], "skipped")
+
+
+if __name__ == "__main__":
+    unittest.main()
