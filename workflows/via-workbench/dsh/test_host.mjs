@@ -35,6 +35,28 @@ test("two hosts cannot publish the same revision twice", async t => {
   assert.equal(a.id,b.id);
 });
 
+test("two hosts share chunk offsets without publishing a partial board", async t => {
+  const hosts = await fixture(t,2);
+  const post = (host, fields) => host.call("/api/action",Buffer.from(JSON.stringify({revision:0,...fields})));
+  await Promise.all(hosts.map(host=>host.start()));
+  const chunk = Buffer.alloc(3*1024*1024, 65);
+  const first = await post(hosts[0],{action:"boardBegin",project:"测试",name:"V1",
+    filename:"example.BRD",size:chunk.length+1});
+  assert.equal(first.status,200);
+  const {uploadId,revision} = JSON.parse(first.body);
+  assert.equal(revision,0);
+  const responses = await Promise.all(hosts.map(host=>post(host,
+    {action:"boardChunk",uploadId,offset:0,data:chunk.toString("base64")})));
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,400]);
+  assert.deepEqual(JSON.parse(responses.find(r=>r.status===200).body),{offset:chunk.length,revision:0});
+  const incomplete = await post(hosts[1],{action:"boardFinish",uploadId});
+  assert.equal(incomplete.status,400);
+  assert.match(JSON.parse(incomplete.body).error,/完整接收/);
+  const state = JSON.parse((await hosts[0].call("/api/state")).body);
+  assert.equal(state.revision,0);
+  assert.deepEqual(state.boards,[]);
+});
+
 test("DSH tools share the active DAG and require a matching read in the same agent", async t => {
   const local = await fixture(t);
   const registry = new Map();
@@ -52,7 +74,8 @@ test("DSH tools share the active DAG and require a matching read in the same age
   const s = await read();
   assert.equal(s.dag.currentStep,"model.cut");
   await assert.rejects(update(s,"step",{agent:{}}),/先在同一会话/);
-  for (const action of ["approve","freeze","return","new","pause","resume","finish","select","upload","run","open"]) {
+  for (const action of ["approve","freeze","return","new","pause","resume","finish","select","upload","run","open",
+                        "boardBegin","boardChunk","boardFinish","boardRetry","boardTarget","boardCut","boardBox"]) {
     await assert.rejects(update(s,action),/仅可登记/);
   }
   const n = await update(s,"note");
@@ -126,6 +149,8 @@ test("loopback panel filters routes and embeds only same-origin UI", async t => 
   assert.match(ui.headers["Content-Security-Policy"],/frame-ancestors 'self'/);
   assert.match(ui.body.toString(),/dag.js/);
   assert.equal((await send("/ui/dag.css")).status,200);
+  assert.equal((await send("/ui/boards.css")).status,200);
+  assert.equal((await send("/ui/boards.js")).status,200);
   assert.equal((await send("/ui/api/summary")).status,404);
   const headers = {host:"127.0.0.1:7890","x-via-workbench":"1","content-type":"application/json"};
   assert.equal((await send("/ui/api/action","POST",{...headers,origin:"https://other.test"})).status,403);

@@ -1,0 +1,261 @@
+"""Offline PyEDB workers. All coordinates exposed to the workbench are in mm."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import math
+from pathlib import Path
+import shutil
+
+
+def _output(path: Path) -> Path:
+    path = Path(path).resolve()
+    path.mkdir(parents=True, exist_ok=True)
+    if any(path.iterdir()):
+        raise ValueError("原生操作需要独立的空输出目录，已有工程不会覆盖")
+    return path
+
+
+def _database(path: Path) -> Path:
+    path = Path(path).resolve()
+    definition = path / "edb.def"
+    if path.suffix.lower() != ".aedb" or not definition.is_file() or not definition.stat().st_size:
+        raise ValueError(f"未找到有效的 AEDB 数据库文件 {definition}")
+    return path
+
+
+@contextmanager
+def _open(path: Path, *, readonly: bool):
+    try:
+        from pyedb import Edb
+    except ImportError as exc:
+        raise RuntimeError(f"请使用装有 PyEDB 0.80.2 的 Python 及本机 Ansys 2026 R1。{exc}") from exc
+    try:
+        db = Edb(edbpath=str(path), version="2026.1", grpc=False, isreadonly=readonly)
+    except Exception as exc:
+        raise RuntimeError(f"PyEDB 打开 {path.name} 失败，请检查本机 Ansys 2026 R1 和转换日志。{exc}") from exc
+    if db is None:
+        raise RuntimeError(f"PyEDB 无法打开 {path.name}")
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def _mm(value) -> float:
+    number = round(value.ToDouble() * 1000, 9)
+    if not math.isfinite(number):
+        raise ValueError("EDB 坐标无效")
+    return number
+
+
+def _pins(layout, preview=None):
+    for pad in layout.PadstackInstances:
+        if not pad.IsLayoutPin():
+            if preview is not None:
+                _preview_via(pad, preview)
+            continue
+        component = pad.GetComponent()
+        if not component or component.IsNull():
+            continue
+        name, refdes = pad.GetName(), component.GetName()
+        net = pad.GetNet().GetName()
+        if not name or not refdes or not net:
+            continue
+        ok, point, _ = pad.GetPositionAndRotationValue()
+        if not ok:
+            raise ValueError(f"无法读取 {refdes}.{name} 的位置")
+        transform = component.GetTransform()
+        if transform is not None:
+            point = transform.TransformPoint(point)
+        yield net, dict(refdes=refdes, pin=name, x=_mm(point.X), y=_mm(point.Y),
+                        layer=component.GetPlacementLayer().GetName())
+
+
+def _preview_via(pad, preview):
+    net = pad.GetNet().GetName()
+    if not net or not pad.GetComponent().IsNull():
+        return
+    vias = preview["vias"].setdefault(net, [])
+    if len(vias) >= 256:
+        preview["previewTruncated"].add(net)
+        return
+    ok, point, _ = pad.GetPositionAndRotationValue()
+    valid, start, stop = pad.GetLayerRange()
+    if ok and valid and start.GetName() != stop.GetName():
+        vias.append(dict(x=_mm(point.X), y=_mm(point.Y), start=start.GetName(), stop=stop.GetName()))
+
+
+def _copper(layout, layers, preview=None):
+    point_counts = {}
+    for primitive in layout.Primitives:
+        if primitive.IsVoid() or primitive.GetLayer().GetName() not in layers:
+            continue
+        net = primitive.GetNet().GetName()
+        if preview is not None and net and hasattr(primitive, "GetCenterLine"):
+            count = point_counts.get(net, 0)
+            if count < 4096:
+                points = []
+                for point in primitive.GetCenterLine().Points:
+                    if point.IsArc():
+                        continue
+                    if count >= 4096:
+                        preview["previewTruncated"].add(net)
+                        break
+                    points.append([_mm(point.X), _mm(point.Y)])
+                    count += 1
+                point_counts[net] = count
+                if len(points) > 1:
+                    preview["paths"].setdefault(net, []).append(
+                        dict(layer=primitive.GetLayer().GetName(), points=points)
+                    )
+            else:
+                preview["previewTruncated"].add(net)
+        polygon = primitive.GetPolygonData()
+        if polygon is None or polygon.IsNull():
+            continue
+        box = polygon.GetBBox()
+        yield net, (
+            _mm(box.Item1.X), _mm(box.Item1.Y), _mm(box.Item2.X), _mm(box.Item2.Y)
+        )
+
+
+def _index(db, *, include_preview=True) -> dict:
+    layout = db.layout.core
+    design = db.active_cell.GetName()
+    layers = list(db.stackup.signal_layers)
+    nets = {net.GetName(): [] for net in layout.Nets if net.GetName()}
+    if not design or not nets or not layers:
+        raise ValueError("整板回读缺少活动设计、网络或导体层")
+    xmin = ymin = math.inf
+    xmax = ymax = -math.inf
+    preview = dict(paths={}, vias={}, previewTruncated=set()) if include_preview else None
+    for net, pin in _pins(layout, preview):
+        nets[net].append(pin)
+        xmin, ymin = min(xmin, pin["x"]), min(ymin, pin["y"])
+        xmax, ymax = max(xmax, pin["x"]), max(ymax, pin["y"])
+    if not any(nets.values()):
+        raise ValueError("整板未读到已连接的器件引脚")
+    for _, (x, y, xx, yy) in _copper(layout, set(layers), preview):
+        xmin, ymin = min(xmin, x), min(ymin, y)
+        xmax, ymax = max(xmax, xx), max(ymax, yy)
+    if xmin >= xmax or ymin >= ymax:
+        raise ValueError("整板几何范围无效")
+    index = dict(design=design, layers=layers, nets=nets, bounds=[xmin, ymin, xmax, ymax], unit="mm")
+    if preview:
+        preview["previewTruncated"] = sorted(preview["previewTruncated"])
+        index.update(preview)
+    return index
+
+
+def read_index(aedb: Path) -> dict:
+    """Read an existing AEDB using the .NET backend in read-only mode."""
+    with _open(_database(aedb), readonly=True) as db:
+        return _index(db)
+
+
+def import_board(source: Path, output_dir: Path) -> dict:
+    """Translate an isolated copy, close, then reopen to build the index."""
+    source = Path(source).resolve()
+    suffix = source.suffix.lower()
+    if suffix not in (".brd", ".mcm") or not source.is_file() or not source.stat().st_size:
+        raise ValueError("需要非空的 BRD 或 MCM 文件")
+    output = _output(output_dir)
+    local = output / ("board" + suffix)
+    shutil.copyfile(source, local)
+    try:
+        with _open(local, readonly=False) as db:
+            aedb = _database(output / "board.aedb")
+            if Path(db.edbpath).resolve() != aedb:
+                raise RuntimeError("转换结果未落在本次导入目录")
+    finally:
+        local.unlink(missing_ok=True)
+    return {"aedb": str(aedb), "index": read_index(aedb)}
+
+
+def _bbox(target):
+    required = ("p", "n", "refdes", "pPin", "nPin")
+    if any(not isinstance(target.get(key), str) or not target[key].strip() for key in required):
+        raise ValueError("缺少 P/N 网名、器件或明确引脚")
+    if target["p"] == target["n"] or target["pPin"] == target["nPin"]:
+        raise ValueError("P/N 需要两个不同的网络和引脚")
+    box = target.get("bbox")
+    if not isinstance(box, (tuple, list)) or len(box) != 4 or not all(
+        type(v) in (int, float) and math.isfinite(v) for v in box
+    ):
+        raise ValueError("矩形裁剪范围应为四个有限毫米数")
+    x, y, xx, yy = box
+    if x >= xx or y >= yy:
+        raise ValueError("矩形裁剪范围必须有正的宽度和高度")
+    return list(box)
+
+
+def _anchors(index, target, box):
+    pins = []
+    for side in ("p", "n"):
+        net, ref, pin = target[side], target["refdes"], target[side + "Pin"]
+        matches = [entry for entry in index["nets"].get(net, ())
+                   if entry["refdes"] == ref and entry["pin"] == pin]
+        if len(matches) != 1 or matches[0]["layer"] not in index["layers"]:
+            raise ValueError(f"无法唯一确认 {net} 的器件引脚 {ref}.{pin} 和所在导体层")
+        point = matches[0]
+        if not (box[0] < point["x"] < box[2] and box[1] < point["y"] < box[3]):
+            raise ValueError(f"请让裁剪框完整包含引脚中心 {ref}.{pin}")
+        pins.append(point)
+    return pins
+
+
+def _verify(db, target, box, before):
+    after = _index(db, include_preview=False)
+    if _anchors(after, target, box) != _anchors(before, target, box):
+        raise RuntimeError("裁剪后器件引脚位置或层发生变化")
+    if before["layers"] != after["layers"] or before["design"] != after["design"]:
+        raise RuntimeError("裁剪后设计或导体层不一致")
+    if set(before["nets"]) - set(after["nets"]):
+        raise RuntimeError("整板网络表在裁剪后不完整")
+    x, y, xx, yy = after["bounds"]
+    # Tolerate numerical noise at boolean intersections (1 nm).
+    if x < box[0]-1e-6 or y < box[1]-1e-6 or xx > box[2]+1e-6 or yy > box[3]+1e-6:
+        raise RuntimeError("回读仍有越界的铜或引脚中心，不能确认矩形裁剪完成")
+    counts = {}
+    for net, (x, y, xx, yy) in _copper(db.layout.core, set(after["layers"])):
+        if x < xx and y < yy:
+            counts[net] = counts.get(net, 0) + 1
+    p, n = target["p"], target["n"]
+    if not counts.get(p) or not counts.get(n):
+        raise RuntimeError("裁剪后 P/N 必须同时有实际铜图元，请复核扇出与裁剪范围")
+    evidence = (
+        f"PyEDB 已重开 {after['design']}，矩形 {box} mm，全网裁剪，"
+        f"局部 {len(counts)} 网共 {sum(counts.values())} 个铜图元。"
+        f"{target['refdes']} 的 {target['pPin']} ({p}) 和 {target['nPin']} ({n}) "
+        f"位置与层一致，P/N 铜图元分别为 {counts[p]}、{counts[n]}。切边、扇出和回流待人工复核。"
+    )
+    return {"verified": True, "evidence": evidence, "bounds": after["bounds"], "copperCounts": counts}
+
+
+def cut_board(aedb: Path, output_dir: Path, target: dict) -> dict:
+    """Clip an isolated copy of the entire layout and verify the persisted result."""
+    aedb = _database(aedb)
+    box = _bbox(target)
+    if Path(output_dir).resolve().is_relative_to(aedb):
+        raise ValueError("禁止在整板 AEDB 内创建裁剪目录")
+    local = _output(output_dir) / "cut.aedb"
+    shutil.copytree(aedb, local)
+    with _open(local, readonly=False) as db:
+        before = _index(db, include_preview=False)
+        _anchors(before, target, box)
+        x, y, xx, yy = box
+        left, bottom, right, top = before["bounds"]
+        if x < left or y < bottom or xx > right or yy > top:
+            raise ValueError("裁剪范围超出整板边界")
+        # PyEDB 0.80.2 clips every net when both lists are empty with a custom extent.
+        extent = db.cutout(
+            signal_nets=[], reference_nets=[], extent_type="Polygon", expansion_size=0.0,
+            custom_extent=[[x, y], [xx, y], [xx, yy], [x, yy], [x, y]], custom_extent_units="mm",
+            use_pyaedt_cutout=True, number_of_threads=1, keep_voids=True,
+        )
+        if not extent or not db.save():
+            raise RuntimeError("PyEDB 矩形裁剪或保存失败")
+    with _open(_database(local), readonly=True) as db:
+        verified = _verify(db, target, box, before)
+    return {"aedb": str(local), **verified}

@@ -1,6 +1,6 @@
 # 在 DeepSeek Harness 中使用过孔优化工作台
 
-适用于本机运行的 DeepSeek Harness（DSH）。在 Windows 的 DSH `0.3.0-rc.3` 上验证了 Web 界面、原生工具和会话草稿。桌面版与 Web 版使用独立的 profile，请为实际使用的入口安装。需要 Python 3.10 或更新版本，插件运行只用 Python 标准库和 DSH 自带的运行时。
+适用于本机运行的 DeepSeek Harness（DSH）。在 Windows 的 DSH `0.3.0-rc.3` 上验证了 Web 界面、原生工具和会话草稿。桌面版与 Web 版使用独立的 profile，请为实际使用的入口安装。需要 Python 3.10 或更新版本，记录、预检只需 Python 标准库和 DSH 自带的运行时。导入与裁剪另需[板图原生环境](../BOARD-NATIVE.md)。
 
 ## 桌面版安装
 
@@ -12,7 +12,7 @@ git clone --single-branch --branch codex/si-channel-skill https://github.com/z33
 Set-Location hfss-via
 ```
 
-3. 在分发包或分支根目录执行以下命令。安装器会记下当前 Python 和源码目录的绝对路径。请保留该目录和 Python 环境。
+3. 在分发包或分支根目录执行以下命令。安装器会记下当前 Python 和源码目录的绝对路径。请保留该目录和 Python 环境。要从 BRD/MCM 开始，请先激活配好 PyEDB 的环境，用同一个 Python 执行安装。可用 `python -c "import pyedb; print(pyedb.__version__)"` 核对。本版实测 Windows、PyEDB 0.80.2、Ansys 2026 R1 与 Cadence 数据提取环境。
 
 ```powershell
 python --version
@@ -20,7 +20,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop
 python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
 ```
 
-4. 看到 `installed`、`linked`、`current` 都为 `true` 后启动桌面版。在左栏打开 **过孔优化**。在聊天界面也可选 **打开右侧边栏 → 过孔优化**。没有任务时选择「从建模开始」或「已有签收模型」。
+4. 看到 `installed`、`linked`、`current` 都为 `true` 后启动桌面版。在左栏打开 **过孔优化**。在聊天界面也可选 **打开右侧边栏 → 过孔优化**。进入「项目与源板」，选择「导入源板」或已有板次，然后「新建优化目标」。从任务页点「项目首页」可返回。已有局部工程或已签收模型可直接继续。详见[从源板开始](../README.md#从源板开始)。
 
 ## 继续现有任务
 

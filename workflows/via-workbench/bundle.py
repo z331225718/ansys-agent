@@ -4,15 +4,17 @@ import argparse
 from zipfile import ZipFile, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
-WORKBENCH = """README.md ENGINEERING.md .gitignore evidence.py scoring.py start.cmd serve.py workflow.py sync.py configs.py bundle.py
+WORKBENCH = """README.md ENGINEERING.md BOARD-PLAN.md BOARD-NATIVE.md .gitignore evidence.py scoring.py start.cmd serve.py workflow.py sync.py configs.py bundle.py
+    boards.py board_jobs.py board_native.py web/boards.js web/boards.css
     web/index.html web/app.js web/style.css web/geometry.js web/geometry.css
     dag.py web/dag.js web/dag.css
     dsh/README.md dsh/package.json dsh/cordis.patch.yml dsh/client.js dsh/index.js
     dsh/install.py dsh/test_install.py dsh/test_host.mjs
+    tests/test_boards.py tests/test_board_jobs.py tests/test_board_native.py
     tests/test_handoff.py tests/test_scoring.py tests/test_server.py tests/test_workflow.py tests/test_configs.py tests/test_dag.py""".split()
 SKILLS = {
     "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
-        references/建模接口.md references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
+        references/源板与裁剪.md references/建模接口.md references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
     "hfss-via-optimization": """SKILL.md WORKFLOW.md agents/openai.yaml check_config.py
         config.example.xml radius_limit.py references/geometry.md references/measurement.md
         references/优化接口.md references/native.md references/record.md""".split(),
@@ -20,14 +22,16 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
-完整解压并保留 .agents 目录，安装 Python 3.10 或更新版本。工作台顶部 DAG 标出当前阶段、子步骤和待处理事项。
+完整解压并保留 .agents 目录，安装 Python 3.10 或更新版本。若要导入 BRD/MCM 或执行 Cutout，请使用已配好 PyEDB 与本机 AEDT 转换器的 Python 环境。
 
 **DeepSeek Harness** 首次运行桌面版后完全退出。在解压根目录的 PowerShell 中运行 `python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop`，重新启动 DSH，在左栏打开「过孔优化」。保留解压目录。详见 [DSH 安装与使用](workflows/via-workbench/dsh/README.md)。
 
 **独立模式** 在 Windows 上双击根目录的 start.cmd。已经有其他工作台使用 8770 端口时，在本目录的 PowerShell 中运行 `.\\start.cmd --port 8771`。
 
-用 Codex 打开本目录。在网页中新建任务，选择「从建模开始」或「已有签收模型」。点击「交给 Codex」复制任务指令。工作台只在本机记录进度和比较数据，不会自动修改工程或发起求解。
+从首页导入 BRD/MCM 或打开已有源板，在同一板次下按真实 P/N、器件和引脚建立多个独立目标。确认范围后，工作台在本机生成局部 AEDB。核对切边、扇出、回流后再继续建模。已有局部或已签收模型可直接继续。工作台不启动求解。
 
+- [导入和裁剪说明](workflows/via-workbench/BOARD-NATIVE.md)
+- [源板与多目标计划](workflows/via-workbench/BOARD-PLAN.md)
 - [工程约定与验收](workflows/via-workbench/ENGINEERING.md)
 - [工作台使用说明](workflows/via-workbench/README.md)
 - [初始建模 Skill](.agents/skills/hfss-via-opt-initial-modeling/SKILL.md)

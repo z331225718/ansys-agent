@@ -65,8 +65,25 @@ def _config_hint(t, config):
 def summary(state):
     t = state["task"]
     info = dict(revision=state["revision"], tasks=[])
+    dag = state.get("dag")
+    if dag:
+        info["dag"] = {key: dag[key] for key in
+                       ("current", "currentStep", "status", "headline", "detail", "round")}
+    board = state.get("board")
+    if board:
+        info["board"] = {k: board.get(k) for k in (
+            "id", "project", "name", "filename", "size", "sha256", "status", "error",
+            "aedb", "design", "netCount", "pinCount", "bounds")}
     if not t:
+        if board and dag:
+            info.update(stage="源板", next=dag["detail"])
+        elif state.get("boards"):
+            info.update(stage="项目首页", next="请选择一个源板或已有任务后再登记。")
         return info
+    if t.get("boardId"):
+        info.update({k: t.get(k) for k in (
+            "boardId", "sourceFilename", "sourceSha256", "pPin", "nPin", "anchorPins", "bbox", "cut")})
+        info["unit"] = "mm"
     phase = t["phase"]
     info["tasks"] = [{k: t[k] for k in ("id", "name", "phase", "mode", "version")}]
     info.update({k: t.get(k) for k in (
@@ -85,15 +102,14 @@ def summary(state):
                                if entry["title"].startswith(("签收 ", "导入已审模型"))), None)
     if t.get("submission") or len(t["trial"]) == 4:
         info["configHint"] = "本轮已经计入预算，按提交时的 frozen 和 frozenValues 收尾，不要重复提交。" + info["configHint"]
-    dag = state.get("dag")
     if dag:
-        info["dag"] = {key: dag[key] for key in
-                       ("current", "currentStep", "status", "headline", "detail", "round")}
         node = next(n for n in dag["nodes"] if n["id"] == dag["current"])
         if node["phase"] != phase:
             info.update(recordedStage=info["stage"], stage=node["label"])
         if dag["status"] in ("waiting", "ready"):
             info["next"] = next(s["label"] for s in node["steps"] if s["id"] == dag["currentStep"])
+        if dag["currentStep"] == "model.cut" and t.get("boardId") and t["mode"] == "active":
+            info["next"] = dag["detail"]
     elif phase == 0:
         info["next"] = state["modeling"][len(t["steps"])]
     elif phase == 4:

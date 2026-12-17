@@ -1,0 +1,139 @@
+"""从只读索引选择差分网络及一个器件端。所有坐标均为毫米。"""
+from __future__ import annotations
+
+from math import isfinite
+from pathlib import Path
+import re
+
+from evidence import evidence, require, text
+
+
+def search(index, body):
+    query = text(body, "q", "网名", optional=True).casefold()
+    matches = [name for name in index["nets"] if query in name.casefold()]
+    # 完整匹配优先，保证从建议回查时不会被前 80 项截断。
+    matches.sort(key=lambda name: (name.casefold() != query, not name.casefold().startswith(query),
+                                   name.casefold(), name))
+    return dict(nets=matches[:80], total=len(matches))
+
+
+# 仅识别末尾或明确的差分标记，避免将信号主名称中的 P/N 当作极性。
+_MARK = re.compile(r"(?:^(?![PN]\d)|[_./\d-]|TX|RX|CLK|DATA|DQS|D)([PN])(?=$|[0-9\[<_./-])|([+-])$", re.I)
+
+
+def polarity(name):
+    matches = list(_MARK.finditer(name))
+    if not matches:
+        return None, None
+    mark = matches[-1]
+    token = (mark[1] or mark[2]).upper()
+    offset = mark.start(1 if mark[1] else 2)
+    return ("P" if token in ("P", "+") else "N"), (name[:offset] + "*" + name[offset + 1:]).casefold()
+
+
+def pair(index, body):
+    p = text(body, "p", "P 网络")
+    n = text(body, "n", "N 网络")
+    nets = index["nets"]
+    require(p != n and p in nets and n in nets, "请从当前源板选取两条不同的真实网络")
+    p_role, p_key = polarity(p)
+    n_role, n_key = polarity(n)
+    require(p_role != "N" and n_role != "P", "所选网络的 P/N 极性与网名冲突，请重新核对")
+    if p_key and n_key:
+        require(p_key == n_key, "网名指向不同差分对，请核对通道和极性")
+    warnings = [] if p_key and n_key else ["网名无法确认配对，请核对差分通道和 P/N 极性。"]
+    p_pins, n_pins = nets[p], nets[n]
+    common = {pin["refdes"] for pin in p_pins} & {pin["refdes"] for pin in n_pins}
+    require(common, "P/N 没有共同器件端，请核对网名和串联器件")
+    return dict(pPins=p_pins, nPins=n_pins, bounds=index["bounds"], warnings=warnings,
+                paths={net: index.get("paths", {}).get(net, []) for net in (p, n)},
+                vias={net: index.get("vias", {}).get(net, []) for net in (p, n)},
+                previewTruncated=[net for net in (p, n) if net in index.get("previewTruncated", [])])
+
+
+def anchor(pins, refdes, number):
+    selected = [pin for pin in pins if pin["refdes"] == refdes and pin["pin"] == number]
+    require(len(selected) == 1, "请明确选择同一器件上与 P/N 对应的唯一引脚")
+    return selected[0]
+
+
+def selection(index, body):
+    data = pair(index, body)
+    ref = text(body, "refdes", "器件位号")
+    p_num = text(body, "pPin", "P 引脚")
+    n_num = text(body, "nPin", "N 引脚")
+    require(p_num != n_num, "P/N 不能是同一个器件引脚")
+    p = anchor(data["pPins"], ref, p_num)
+    n = anchor(data["nPins"], ref, n_num)
+    require(p.get("layer") in index["layers"] and p["layer"] == n.get("layer"),
+            "所选引脚位于不同器件层，请核对 Bump 和 BGA 界面")
+    interface = evidence(body, "interface", "器件界面")
+    require(not re.search(r"[,，、;；/|+&]|bump.*bga|bga.*bump", interface, re.I),
+            "请明确选择一个器件界面")
+    bbox = body.get("bbox")
+    require(isinstance(bbox, list) and len(bbox) == 4
+            and all(type(v) is int or (type(v) is float and isfinite(v)) for v in bbox),
+            "裁剪框需要四个有限的毫米坐标")
+    xmin, ymin, xmax, ymax = bbox
+    left, bottom, right, top = data["bounds"]
+    require(left <= xmin < xmax <= right and bottom <= ymin < ymax <= top,
+            "裁剪框越界或边界顺序不正确，请按源板毫米范围调整")
+
+    def inside(pin):
+        return xmin <= pin["x"] <= xmax and ymin <= pin["y"] <= ymax
+
+    require(all(xmin < pin["x"] < xmax and ymin < pin["y"] < ymax for pin in (p, n)),
+            "裁剪框必须完整包含所选 P/N 引脚中心，请给切边留出余量")
+    p_refs = {x["refdes"] for x in data["pPins"] if x is not p and inside(x)}
+    n_refs = {x["refdes"] for x in data["nPins"] if x is not n and inside(x)}
+    require(not p_refs.intersection(n_refs), "裁剪框还包含另一对器件端引脚，请缩小范围并另建目标")
+    other = [dict(pin, net=body[key].strip())
+             for key, selected in (("p", p), ("n", n))
+             for pin in data[key + "Pins"] if pin is not selected]
+    return dict(pPin=p_num, nPin=n_num, bbox=bbox, anchorPins=[p, n], otherPins=other)
+
+
+def check_binding(task, board):
+    require(task.get("boardId") == board["id"] and board.get("status") == "ready"
+            and board.get("sha256") and task.get("sourceSha256") == board["sha256"],
+            "请核实当前目标所属的源板及版次")
+
+
+def check_edit(task, board, index, body):
+    check_binding(task, board)
+    require(task["mode"] == "active" and task["phase"] == 0 and not task["steps"],
+            "请在当前目标的局部裁剪步骤操作，暂停或接手期间请先恢复工作")
+    status = (task.get("cut") or {}).get("status")
+    editing = body["action"] == "boardBox"
+    require(status in (None, "failed") or (status == "ready" and editing),
+            "当前裁剪正在执行或已回读，请先核对结果")
+    bbox = body.get("bbox") if editing else task["bbox"]
+    require(status != "ready" or bbox != task["bbox"], "裁剪框没有变化，已保留原回读结果")
+    selected = selection(index, dict(task, bbox=bbox))
+    require(selected["anchorPins"] == task["anchorPins"], "源板引脚已变化，请核对版次并重新选择")
+    return bbox
+
+
+def reset_cut(task):
+    if task.get("cut"):
+        task["cutHistory"].append(task["cut"])
+        task["cut"] = None
+
+
+def accepted_model(folder: Path, task, sha):
+    """仅在用户确认时绑定本任务该次原生回读的副本。"""
+    cut = task.get("cut") or {}
+    require(cut.get("status") == "ready" and cut.get("verified") is True and cut.get("evidence")
+            and cut.get("boardId") == task["boardId"] and cut.get("bbox") == task["bbox"]
+            and cut.get("aedb") and re.fullmatch(r"[\w-]+", cut.get("jobId", "")),
+            "请先执行当前区域的裁剪并核实原生回读结果")
+    output = folder / "cuts" / cut["jobId"] / "output"
+    model = Path(cut["aedb"])
+    try:
+        db = (model / "edb.def").resolve()
+        valid = (model.is_absolute() and model.suffix.lower() == ".aedb" and db.is_relative_to(output)
+                 and db.is_file() and db.stat().st_size > 0 and sha(db) == cut.get("aedbSha256"))
+    except (OSError, ValueError, RuntimeError):
+        valid = False
+    require(valid, "当前目标的局部 AEDB 不可用或摘要已变化，请核对裁剪记录和副本路径")
+    return str(model)

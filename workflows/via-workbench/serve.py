@@ -25,6 +25,8 @@ ASSETS = {
     "/style.css": ("style.css", "text/css"),
     "/geometry.js": ("geometry.js", "text/javascript"),
     "/geometry.css": ("geometry.css", "text/css"),
+    "/boards.js": ("boards.js", "text/javascript"),
+    "/boards.css": ("boards.css", "text/css"),
 }
 MAX_BODY = 6 * 1024 * 1024
 XML = "application/xml; charset=utf-8"

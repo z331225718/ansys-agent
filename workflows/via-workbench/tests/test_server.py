@@ -94,7 +94,7 @@ class ServerTests(unittest.TestCase):
     def test_static_assets_and_download_only(self):
         with tempfile.TemporaryDirectory() as folder:
             web = Path(folder)
-            for name in ("index.html", "style.css", "app.js", "private.txt"):
+            for name in ("index.html", "style.css", "app.js", "boards.js", "boards.css", "private.txt"):
                 (web / name).write_bytes(name.encode())
             template = web / "config.example.xml"
             xml = '<!-- 过孔优化配置 --><viaOptimization version="1"/>'.encode("utf-8")
@@ -102,7 +102,8 @@ class ServerTests(unittest.TestCase):
             with patch.object(serve, "WEB", web), patch.object(
                 serve.configs, "template_path", return_value=template, create=True
             ):
-                for route, name in (("/", "index.html"), ("/app.js?v=1", "app.js"), ("/style.css", "style.css")):
+                for route, name in (("/", "index.html"), ("/app.js?v=1", "app.js"), ("/style.css", "style.css"),
+                                    ("/boards.js", "boards.js"), ("/boards.css", "boards.css")):
                     status, _, data = self.request(route)
                     self.assertEqual((status, data), (200, name.encode()))
                 status, headers, data = self.request("/api/template?file=private.txt")

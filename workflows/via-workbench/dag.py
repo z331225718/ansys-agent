@@ -8,6 +8,39 @@ STEP_IDS = (
 )
 
 
+def board_progress(board):
+    """还没有当前目标时，展示源板进度，不伪造建模任务。"""
+    if not board:
+        return None
+    ready = board["status"] == "ready"
+    if ready:
+        status, title = "ready", "选择优化目标"
+        detail = "从真实网络核对 P/N、器件端、引脚和裁剪框，或打开已有目标。"
+    elif board["status"] == "failed":
+        status, title = "blocked", "源板导入失败"
+        detail = (board.get("error") or "未取得有效索引。") + " 请处理后重试导入。"
+    else:
+        status, title = "waiting", "源板转换与回读中"
+        detail = "等待本机进程生成并核对整板索引，请勿重复导入。"
+    steps = [dict(id="board.import", label="导入与回读", state="done" if ready else "current"),
+             dict(id="board.target", label="选择优化目标", state="current" if ready else "pending")]
+    node = dict(id="board", phase=-1, label="源板", state="current", steps=steps)
+    return dict(current="board", currentStep=steps[int(ready)]["id"], status=status, round=None,
+                headline=f"{board['name']} · {title}", detail=detail, nodes=[node], edges=[])
+
+
+def _cut_position(task):
+    cut = task.get("cut") or {}
+    if cut.get("status") == "running":
+        return "waiting", "裁剪与回读中", "等待本机进程回读独立副本，请勿重复派发。"
+    if cut.get("status") == "failed":
+        detail = cut.get("error") or "未取得有效裁剪结果。"
+        return "blocked", "裁剪失败", detail + " 请核对源板与范围，修正后重试。"
+    if cut.get("status") == "ready" and cut.get("verified") and cut.get("evidence"):
+        return "waiting", "复核局部裁剪", "已回读局部副本。请人工核对切边、扇出和回流，登记复核依据。"
+    return "ready", "确认范围并裁剪", "请核对毫米坐标、共同平行段和回流范围，在工作台明确执行裁剪。"
+
+
 def _config_position(task, config):
     if not config["ready"]:
         count = sum(len(items) for items in config.get("errors", {}).values())
@@ -142,6 +175,8 @@ def project(task, config, phases, modeling, trial):
             item["label"] = "已提交，待取数"
         else:
             item.update(id="trial.submit", label="登记外部提交")
+    if focus == 0 and step == 0 and task.get("boardId"):
+        status, item["label"], detail = _cut_position(task)
     headline = f"{phases[focus]} · {item['label']}"
     if focus == 4:
         headline = "试调预算已用尽" if status == "blocked" else f"第 {number} 轮 · {item['label']}"

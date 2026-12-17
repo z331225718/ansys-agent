@@ -1,0 +1,337 @@
+"""本机源板上传与独立原生作业。调用方持有记录锁并负责保存 db。"""
+from __future__ import annotations
+
+import base64
+from functools import lru_cache
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import uuid
+
+from evidence import require, text
+
+
+CHUNK = 3 * 1024 * 1024
+MAX_BOARD = 8 * 1024**3
+START_GRACE = 60
+
+
+def _id(value):
+    require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", value), "记录编号无效")
+    return value
+
+
+def _local(root, *parts):
+    path = root.joinpath(*parts)
+    require(path.is_relative_to(root) and ".." not in path.parts and path.resolve() == path,
+            "工作台路径包含链接或超出记录目录")
+    return path
+
+
+def _board(root, key):
+    return _local(root, "boards", _id(key))
+
+
+def _cut(root, key, job):
+    return _local(root, "tasks", _id(key), "cuts", _id(job))
+
+
+def _write(path, value):
+    # Single publisher per file. A poll can see either no result or a complete result.
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("xb") as stream:
+        stream.write(json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
+    tmp.replace(path)
+
+
+def _sha(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _source(folder, filename):
+    return _local(folder, "source" + Path(filename).suffix.lower())
+
+
+def _begin(root, body):
+    fields = {}
+    for key, label in (("project", "项目名称"), ("name", "板次名称")):
+        value = text(body, key, label)
+        require(len(value) <= 120, f"{label}最长 120 字")
+        fields[key] = value
+    filename = body.get("filename")
+    require(isinstance(filename, str) and len(filename) <= 255
+            and re.fullmatch(r'[^/\\:*?"<>|\x00-\x1f]+\.(brd|mcm)', filename, re.I),
+            "请选择单个本机 .brd 或 .mcm 文件，只需文件名")
+    size = body.get("size")
+    require(type(size) is int and 0 < size <= MAX_BOARD, "请选择非空且不超过 8 GiB 的源文件")
+    key = uuid.uuid4().hex[:16]
+    folder = _board(root, key)
+    folder.mkdir(parents=True)
+    _source(folder, filename).touch(exist_ok=False)
+    _write(folder / "upload.json", dict(fields, filename=filename, size=size))
+    return key
+
+
+def _receive(root, db, body):
+    key = _id(body.get("uploadId"))
+    # On Windows two differently cased IDs would otherwise name the same upload.
+    require(re.fullmatch(r"[0-9a-f]{16}", key), "上传编号无效")
+    folder = _board(root, key)
+    info = _local(folder, "upload.json")
+    require(key not in db["boards"] and info.is_file(), "上传编号无效或已经接收")
+    meta = json.loads(info.read_bytes())
+    source = _source(folder, meta["filename"])
+    stat = source.stat()
+    require(source.is_file() and stat.st_nlink == 1, "源文件异常，请重新上传")
+    if body["action"] == "boardChunk":
+        offset, encoded = body.get("offset"), body.get("data")
+        require(type(offset) is int and offset == stat.st_size, "文件分块偏移不匹配，请按顺序上传")
+        require(isinstance(encoded, str) and 0 < len(encoded) <= 4 * CHUNK // 3, "每块须为非空且不超过 3 MiB")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except ValueError as exc:
+            raise ValueError("文件分块 base64 格式错误") from exc
+        end = offset + len(raw)
+        require(raw and end <= meta["size"], "文件分块超出声明的大小")
+        with source.open("ab") as stream:
+            stream.write(raw)
+        return {"revision": db["revision"], "offset": end}
+    require(stat.st_size == meta["size"], "文件尚未完整接收")
+    board = dict(meta, id=key, source=str(source), sha256="", aedb="", netCount=0, pinCount=0,
+                 design="", layers=[], bounds=[])
+    db["boards"][key] = board
+    _import(root, db, board)
+
+
+def _start(job, request, record):
+    job.mkdir(parents=True)
+    _write(job / "request.json", request)
+    record.update(jobId=job.name, error="")
+    try:
+        with (job / "worker.log").open("xb") as log:
+            script = Path(__file__).resolve()
+            proc = subprocess.Popen([sys.executable, "-B", "-X", "utf8", "-u", str(script), str(job)],
+                                    cwd=script.parent, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        threading.Thread(target=proc.wait, daemon=True).start()
+    except OSError as exc:
+        record.update(status="failed", error=f"无法启动本机 Python 进程，{exc}")
+        _write(job / "result.json", {"error": record["error"]})
+
+
+def _request(board):
+    return {k: board[k] for k in ("id", "filename", "size", "sha256")}
+
+
+def _import(root, db, board):
+    folder = _board(root, board["id"])
+    board.update(status="importing")
+    _start(folder / uuid.uuid4().hex[:16], dict(_request(board), kind="import"), board)
+    db.update(current=None, boardId=board["id"])
+
+
+def _start_cut(root, db, board, body):
+    tid = _id(body.get("id"))
+    task = db["tasks"].get(tid)
+    require(task and tid == db.get("current") and task.get("boardId") == board["id"]
+            and board["status"] == "ready" and task.get("sourceSha256") == board["sha256"],
+            "请核对当前目标与源板版本")
+    require(task["mode"] == "active" and task["phase"] == 0 and not task["steps"], "请返回局部裁剪阶段")
+    old = task.get("cut")
+    require(not old or old["status"] == "failed", "已发起裁剪，请勿重复操作")
+    target = {k: task[k] for k in ("p", "n", "refdes", "pPin", "nPin", "interface", "bbox")}
+    request = dict(_request(board), kind="cut", target=target, aedb=board["aedb"],
+                   importId=board["jobId"], aedbSha256=board["aedbSha256"])
+    cut = dict(status="running", verified=False, evidence="", aedb="", bbox=target["bbox"], boardId=board["id"])
+    _start(_cut(root, tid, uuid.uuid4().hex[:16]), request, cut)
+    if old:
+        task.setdefault("cutHistory", []).append(old)
+    task["cut"] = cut
+
+
+def action(root: Path, db: dict, body: dict):
+    """Begin/Chunk 只持久化暂存文件，其他变更由 Workbench 写入新修订。"""
+    try:
+        op = body["action"]
+        if op == "boardBegin":
+            return {"revision": db["revision"], "uploadId": _begin(root, body)}
+        boards = db.setdefault("boards", {})
+        if op in ("boardChunk", "boardFinish"):
+            return _receive(root, db, body)
+        board = boards.get(_id(body.get("boardId")))
+        require(board, "找不到这一版源板")
+        if op == "boardRetry":
+            require(board["status"] == "failed", "仅失败的导入可重试")
+            _import(root, db, board)
+        elif op == "boardCut":
+            _start_cut(root, db, board, body)
+        else:
+            raise ValueError("未知源板操作")
+    except OSError as exc:
+        raise ValueError(f"本机文件操作失败，{exc}") from exc
+
+
+@lru_cache(maxsize=1)
+def _parse_index(data):
+    # Index consumers are read-only. Cache by content so replacing a file cannot
+    # bypass the digest check, even with preserved timestamps.
+    return json.loads(data)
+
+
+def load_index(root: Path, board: dict) -> dict:
+    try:
+        folder = _board(root, board["id"])
+        data = _local(folder, _id(board.get("jobId")), "index.json").read_bytes()
+        require(hashlib.sha256(data).hexdigest() == board.get("indexSha256"), "源板索引已变化，请重新导入")
+        return _parse_index(data)
+    except OSError as exc:
+        raise ValueError(f"读取源板索引失败，{exc}") from exc
+
+
+def _aedb(job, value):
+    path = Path(value)
+    parent = _local(job, "output")
+    definition = _local(parent, path, "edb.def")
+    require(path.is_absolute() and path.is_relative_to(parent) and path.suffix.lower() == ".aedb"
+            and definition.is_file() and definition.stat().st_size > 0 and definition.stat().st_nlink == 1,
+            "未找到本次作业目录内独立的 AEDB/edb.def")
+    return path
+
+
+def _run(job, request, result):
+    """仅在子进程中加载 PyEDB、读写整板和处理大索引。"""
+    importing = request["kind"] == "import"
+    root = job.parents[2 if importing else 3]
+    folder = _board(root, request["id"])
+    source = _source(folder, request["filename"])
+    digest = _sha(source)
+    require(source.stat().st_size == request["size"] and request["sha256"] in ("", digest),
+            "原始文件已变化，请重新导入为新板次")
+    output = job / "output"
+    output.mkdir()
+    if importing:
+        result["sha256"] = digest
+        from board_native import import_board
+        native = import_board(source, output)
+        aedb = _aedb(job, native["aedb"])
+        index = native["index"]
+        nets, bounds = index["nets"], index["bounds"]
+        count = sum(map(len, nets.values()))
+        require(nets and count and index["layers"] and index["design"] and len(bounds) == 4
+                and all(math.isfinite(x) for x in bounds)
+                and bounds[0] < bounds[2] and bounds[1] < bounds[3], "整板回读的网络、引脚、层或范围不完整")
+        _write(job / "index.json", index)
+        require(_sha(source) == digest, "转换过程中原始文件已变化，请重新导入")
+        result.update(aedb=str(aedb), aedbSha256=_sha(aedb / "edb.def"), netCount=len(nets), pinCount=count,
+                      indexSha256=_sha(job / "index.json"), bounds=bounds, design=index["design"], layers=index["layers"])
+    else:
+        require(request["kind"] == "cut", "未知原生操作")
+        whole = _aedb(_local(folder, _id(request["importId"])), request["aedb"])
+        require(_sha(whole / "edb.def") == request["aedbSha256"], "整板 AEDB 已变化，请重新导入")
+        from board_native import cut_board
+        native = cut_board(whole, output, request["target"])
+        aedb = _aedb(job, native["aedb"])
+        require(native.get("verified") is True and isinstance(native.get("evidence"), str)
+                and native["evidence"].strip(), "局部 AEDB 回读证据不完整")
+        require(_sha(source) == digest and _sha(whole / "edb.def") == request["aedbSha256"],
+                "裁剪过程中原始文件或整板 AEDB 已变化，请重新导入")
+        result.update(aedb=str(aedb), aedbSha256=_sha(aedb / "edb.def"), verified=True,
+                      evidence=native["evidence"])
+        for key in ("bounds", "copperCounts"):
+            if key in native:
+                result[key] = native[key]
+
+
+def _acquire(lease, wait):
+    # A kernel-held lock survives host restarts and is released even on native crashes.
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(lease.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(lease, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+
+
+def _worker(job):
+    with (job / "lease").open("a+b") as lease:
+        _acquire(lease, True)
+        if (job / "result.json").exists() or (job / "started").exists():
+            return
+        (job / "started").touch(exist_ok=False)
+        result = {}
+        try:
+            _run(job, json.loads((job / "request.json").read_bytes()), result)
+        except Exception as exc:
+            traceback.print_exc()
+            result["error"] = f"{type(exc).__name__} · {exc}"[:2000]
+        _write(job / "result.json", result)
+
+
+def _poll(root, record, task_id=None):
+    try:
+        job = (_cut(root, task_id, record["jobId"]) if task_id is not None
+               else _local(_board(root, record["id"]), _id(record["jobId"])))
+        with _local(job, "lease").open("a+b") as lease:
+            try:
+                _acquire(lease, False)
+            except (BlockingIOError, PermissionError):
+                return False
+            path = _local(job, "result.json")
+            if not path.exists():
+                age = time.time() - (job / "request.json").stat().st_mtime
+                if not (job / "started").exists() and age < START_GRACE:
+                    return False
+                _write(path, {"error": f"本机进程中断或未启动，请查看 {job / 'worker.log'} 并重试"})
+            result = json.loads(path.read_bytes())
+            if result.get("error"):
+                record.update(status="failed", error=result["error"])
+                if result.get("sha256"):
+                    record["sha256"] = result["sha256"]
+            else:
+                _aedb(job, result["aedb"])
+                if record["status"] == "running":
+                    require(result["verified"] is True and result["evidence"].strip(), "缺少裁剪回读证据")
+                    keys = ("aedb", "aedbSha256", "verified", "evidence")
+                else:
+                    require(_local(job, "index.json").is_file(), "缺少整板索引")
+                    keys = ("sha256", "aedb", "aedbSha256", "indexSha256", "netCount", "pinCount",
+                            "bounds", "design", "layers")
+                record.update({key: result[key] for key in keys}, status="ready")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        record.update(status="failed", error=f"无法回读本机作业，{exc}")
+    return True
+
+
+def refresh(root: Path, db: dict) -> bool:
+    changed = False
+    for board in db.get("boards", {}).values():
+        if board.get("status") == "importing":
+            changed |= _poll(root, board)
+    for task in db.get("tasks", {}).values():
+        cut = task.get("cut")
+        if cut and cut["status"] == "running":
+            changed |= _poll(root, cut, task["id"])
+        elif cut and cut["status"] == "ready" and task["phase"] == 0 and not task["steps"]:
+            # A lost copy before human acceptance must not strand the first step.
+            try:
+                _aedb(_cut(root, task["id"], cut["jobId"]), cut["aedb"])
+            except (OSError, ValueError) as exc:
+                cut.update(status="failed", verified=False, error=f"局部副本不可用，请重新裁剪。{exc}")
+                changed = True
+    return changed
+
+
+if __name__ == "__main__":
+    _worker(Path(sys.argv[1]).resolve(strict=True))

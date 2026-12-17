@@ -35,15 +35,25 @@ function notify(msg){
   const el=$('#toast');el.textContent=msg;el.classList.add('show');clearTimeout(toastTimer);
   toastTimer=setTimeout(()=>el.classList.remove('show'),4000)
 }
+async function apiAction(action,fields={},revision=db.revision){
+  const response=await fetch('api/action',{method:'POST',headers:{'Content-Type':'application/json','x-via-workbench':'1'},
+    body:JSON.stringify({id:t?.id,revision,action,...fields})});
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error||'无法保存');
+  return result
+}
 async function request(action=null,fields={},success=''){
   if(busy)return;
   busy=true;
   try{
-    const response=await fetch(action?'api/action':'api/state',action?{method:'POST',headers:{'Content-Type':'application/json','x-via-workbench':'1'},
-      body:JSON.stringify({id:t?.id,revision:db.revision,action,...fields})}:{});
-    const state=await response.json();
-    if(!response.ok)throw Error(state.error||'无法保存');
-    const moved=t?.id!==state.task?.id || db?.dag?.currentStep!==state.dag?.currentStep ||
+    let state;
+    if(action)state=await apiAction(action,fields);
+    else{
+      const response=await fetch('api/state');
+      state=await response.json();
+      if(!response.ok)throw Error(state.error||'无法读取记录')
+    }
+    const moved=t?.id!==state.task?.id || db?.board?.id!==state.board?.id || db?.dag?.currentStep!==state.dag?.currentStep ||
       db?.dag?.status!==state.dag?.status || db?.dag?.round!==state.dag?.round;
     db=state;t=db.task;c=db.config;disconnected=false;
     if(modal.open)modal.close();
@@ -59,19 +69,16 @@ const currentNode=()=>db.dag.nodes.find(n=>n.id===db.dag.current);
 const verification=()=>t.verification==='digest'?'已核对文件摘要':t.verification==='manual'?'人工登记':'核验来源未记录';
 function frame(){
   const top=`<header><div class="brand"><i>${icon('logo')}</i><b>过孔优化工作台</b><span>HFSS 3D Layout</span></div>
-    <div class="actions"><span class="local"><i></i>本机工作区</span>${btn('new','新建任务','plus')}</div></header>`;
-  if(!t)return top+`<div class="welcome"><div class="stamp">${icon('logo')}</div><small>HFSS 3D LAYOUT</small>
-    <h1>开始一条差分通道的工作记录</h1><p>选择一对 P/N 和一个器件区域。从初始建模开始，或直接导入已签收的模型信息。</p>
-    <div class="startgrid"><button data-action="new">${icon('board')}<strong>初始建模</strong><span>从板图或封装开始，记录七步建模及审模结果。</span></button>
-    <button data-action="newReviewed">${icon('settings')}<strong>已有签收模型</strong><span>核对模型和优化配置，准备第 0 轮基线。</span></button></div>
-    <p>工作记录保存在本机。登记与预检不会启动 AEDT。</p></div>`;
+    <div class="actions"><span class="local"><i></i>本机工作区</span>${t||db.board?btn('boards-home','项目首页','logo'):btn('reload','刷新','sync')}</div></header>`;
+  if(!t)return top+boards.home();
   const current=currentNode().phase;
   return top+`<div class="layout"><aside>
-    <div class="eyebrow">当前任务</div><div class="selectbox"><select aria-label="切换任务" id="tasks">${db.tasks.map(x=>`<option value="${esc(x.id)}" ${x.id===t.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>${icon('down')}</div>
+    <div class="eyebrow">当前任务</div><div class="selectbox"><select aria-label="切换任务" id="tasks">${db.tasks.map(x=>`<option value="${esc(x.id)}" ${x.id===t.id?'selected':''}>${esc(boards.taskLabel(x))}</option>`).join('')}</select>${icon('down')}</div>
     <div class="sub">${esc([t.refdes,t.interface,t.version].filter(Boolean).join('  /  '))}</div>
     <div class="rule"></div><div class="eyebrow">任务资料</div>
     ${btn('details','模型与端口','board','flat')+btn('history','工作记录','clock','flat')+btn('handoff','交给 '+agentName,'list','flat')+btn('export','导出记录','save','flat')}
     <div class="asidefoot">${esc(t.id)}<br>本地记录 · 无求解连接</div></aside><main id="content">
+    ${boards.origin()}
     <div class="row crumb"><div>${esc(t.name)}<span> / </span>${esc(t.interface)}${t.route?' · '+esc(t.route)+' 出线':''}</div>
     <div class="actions">${btn('reload','刷新','sync','plain')}${btn('note','备注','edit','plain')}</div></div>
     <div class="row title"><div><h1>${['初始模型建立','工程师审模','优化配置预检','第 0 轮基线','逐轮优化','交付归档'][current]}</h1>
@@ -94,8 +101,9 @@ function stageStatus(){
 }
 function render(){
   $('#root').innerHTML=frame();
-  if(inDSH)window.parent.postMessage({type:'hfss-via-location',headline:db.dag?.headline||'本机工作台',
-    detail:db.dag?.detail||''},location.origin);
+  boards.bind();
+  if(inDSH)window.parent.postMessage({type:'hfss-via-location',headline:db.dag?.headline||boards.headline(),
+    detail:db.dag?.detail||boards.next()},location.origin);
   if($('#diagram'))window.renderViaGeometry($('#diagram'),t.layers);
   if($('#tasks'))$('#tasks').onchange=e=>request('select',{id:e.target.value});
 }
@@ -103,8 +111,8 @@ function history(n){
   return `<div class="history">${t.history.slice(-n).reverse().map(it=>`<div><time>${esc(it.time.slice(5,16).replace('T',' '))}</time><strong>${esc(it.title)}</strong><span>${esc(it.detail)}</span></div>`).join('')}</div>`
 }
 function details(){
-  return pair('工程位置',t.model)+pair('设计',t.design)+pair('版本',t.version)+pair('器件 / 界面',t.refdes+' · '+t.interface)+pair('P 网络',t.p)+pair('N 网络',t.n)+pair('器件引脚',t.pins)+pair('出线层',t.route)
-    +(t.signed||t.verification?pair('模型核验',verification()):'')+t.checks.map(e=>pair(e.label,e.value)).join('')+pair('任务目录',t.directory)
+  return pair('工程位置',t.model)+pair('设计',t.design)+pair('版本',t.version)+pair('器件 / 界面',t.refdes+' · '+t.interface)+pair('P 网络',t.p)+pair('N 网络',t.n)+pair('器件引脚',t.boardId?t.pPin+' / '+t.nPin:t.pins)+pair('出线层',t.route)
+    +boards.details()+(t.signed||t.verification?pair('模型核验',verification()):'')+t.checks.map(e=>pair(e.label,e.value)).join('')+pair('任务目录',t.directory)
 }
 function side(){
   if(t.layers.length)return '<section class="panel" id="diagram"></section>';
@@ -218,6 +226,7 @@ function nextAction(){
 function renderPage(){
   const stage=db.dag.current,active=t.mode==='active';
   if(stage==='config')return (t.stale?'<div class="banner">当前配置与快照不同。复核配置后再继续，历史结果保留原判定。</div>':'')+`<div class="columns config-layout">${side()}${configPanel()}</div>`+(t.trial.length&&active?btn('abort','记录本轮中断'):'');
+  if(t.boardId&&stage==='model'&&!t.steps.length)return boards.cutPage();
   if(stage==='model'||stage==='review')return `<div class="columns"><section class="panel">${head('建模检查',tag(t.steps.length+' / 7'))}<div class="inner">${db.modeling.map((s,i)=>`<div class="step ${t.steps[i]?'complete':''}"><b>${t.steps[i]?icon('check'):i+1}</b><div>${esc(s)}<small>${esc(t.steps[i])}</small></div></div>`).join('')}</div></section>
   <section class="panel">${head(stage==='review'?'送审资料':'目标区域')}<div class="inner">${details()}<div class="actions pad">${!active?'':stage==='review'?btn('approve','签收此版本','check','primary')+btn('return','退回返工'):btn('step','登记本步结果','arrow','primary')}</div></div></section></div>`;
   const last=t.rounds.at(-1),limit=t.frozenValues?.['最大试调轮数'];
@@ -248,21 +257,22 @@ function exportTask(){
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='via-'+t.id+'.json';a.click();
   setTimeout(()=>URL.revokeObjectURL(url),5000)
 }
-function click(op){
+function click(op,button){
   if(op==='close')return modal.close();
   if(op==='reload')return request(null,{},'已重新读取本地记录');
+  if(op.startsWith('boards-'))return boards.click(op,button);
   if(op==='new'||op==='newReviewed'){
     const reviewed=op==='newReviewed';
     box('新建任务',`<div class="actions">${btn('new','从建模开始','board',reviewed?'':'chosen')+btn('newReviewed','已有签收模型','check',reviewed?'chosen':'')}</div><p>每个任务只填一对 P/N 网络、一个器件位号和一个界面。两端请分别建任务。${reviewed?'这里登记人工签收依据，未回读工程文件。':''}</p>`+
     field('任务名称','name','例如 112G · 接收通道')+`<div class="grid2">${field('器件位号','refdes','例如 U1')}<label>目标界面<select name="interface"><option>BGA</option><option>Bump</option><option>连接器</option><option>其他</option></select></label>${field('P 网络','p','完整名称')+field('N 网络','n','完整名称')+field('P / N 引脚','pins','可选',false)+field('出线层','route','可选',false)}</div>`+
-    field(reviewed?'签收工程位置':'源文件位置（可选）','model','仅在已授权目录内查找优化配置',reviewed)+
+    field(reviewed?'签收工程位置':'局部工程位置（可选）','model','仅在已授权目录内查找优化配置',reviewed)+
     (reviewed?'<input type="hidden" name="reviewed" value="on">'+field('签收版本','version')+field('设计名','design','可选',false)+area('签收依据','evidence'):''),'创建任务','new');return
   }
   if(!t)return;
   if(op==='handoff'){
     const skill=t.phase<2?'hfss-via-opt-initial-modeling':'hfss-via-optimization';
     const read=inDSH?'先调用 via_workbench_status 核对当前任务和版本。仅在授权后用 via_workbench_update 同步真实证据。':`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
-    const prompt=`请用 ${skill} 跟进本机过孔工作台任务 ${t.id}。当前节点为 ${db.dag.currentStep}。\n${read}任务编号不匹配时请停止。核对最佳版、最近试调版、下一步出发版（resumeVersion）、观察期和在途作业，以最新状态为准。\n配置优先使用用户指定文件，否则只在授权范围内依次检查任务目录和初始工程同目录的 config.xml。只询问缺项。请先报告进度，暂不修改模型或发起求解。`;
+    const prompt=`请用 ${skill} 跟进本机过孔工作台任务 ${t.id}。当前节点为 ${db.dag.currentStep}。\n${boards.handoff()}${read}任务编号不匹配时请停止。核对最佳版、最近试调版、下一步出发版（resumeVersion）、观察期和在途作业，以最新状态为准。\n配置优先使用用户指定文件，否则只在授权范围内依次检查任务目录和初始工程同目录的 config.xml。只询问缺项。请先报告进度，暂不修改模型或发起求解。`;
     return box('交给 '+agentName,`<p>${canDraft?'将指令追加到当前对话草稿，保留已有文字。':'复制指令到 '+agentName+' 对话。'}工作台不会自动发送。</p><textarea id="handoff" readonly rows="6">${esc(prompt)}</textarea><div class="actions">${canDraft?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+agentName,'list',canDraft?'':'primary')}</div>`)
   }
   if(op==='draft'&&canDraft)return window.parent.postMessage({type:'hfss-via-draft',text:$('#handoff').value},location.origin);
@@ -300,6 +310,7 @@ function click(op){
     const hint=['明确当前位号和 P/N 引脚，记录裁剪框、保留长度与回流范围。','记录本版叠层 XML、层序、参考层和出线层映射。','核对信号与地孔的主钻刀径、背钻刀径、方向、目标层和残桩，写明单位与确认来源。','核对局部参考铜、避空和回流连通性。','确认本端焊球、Bump 或连接器模型。核实端口尺寸和交叠。','核对阻抗、线宽、切面、端口极性、参考和去嵌。','记录设计、Setup、Sweep、差分配对和 Validate 消息。此处只送审。'];
     const note='<p>请填写实际结果、证据位置及来源，不能用占位文字。人工登记不会自动执行原生回读。</p>';
     return box('登记 · '+title,(model?'<p>'+hint[i]+'</p>':'')+note+
+      (model&&i===0&&t.boardId?pair('局部副本',t.cut.aedb)+check('cutReviewed','已人工复核切边、扇出、共同平行段和回流铜',true):'')+
       (t.submission?pair('外部作业编号',t.submission.jobId)+pair('候选版',t.submission.version)+'<p>本轮已计入预算，登记取数不会重复扣除。</p>':'')+
       (model&&i===6?field('送审版本','version')+field('工程位置','model')+check('validated','已复核端口配对并通过 Validate',true):'')+
       area(model?'实际结果和证据位置':["异常位置、出发版和预期方向","层、孔心、网络、原值、目标和限制","实际铜形差异、重开回读和 Validate","外部求解记录、Setup、Sweep 和结果路径"][i]),'保存记录','step')
@@ -328,9 +339,12 @@ function click(op){
   const d=map[op];if(!d)return;
   box(d[0],(d[2]?`<p>${esc(d[2])}</p>`:'')+(op==='return'?`<label>返回步骤<select name="step">${db.modeling.map((s,i)=>`<option value="${i}">${i+1} · ${s}</option>`).join('')}</select></label>`:'')+area(d[1],'detail',!d[1].includes('选填')),d[0],op)
 }
-document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(b&&!busy)click(b.dataset.action)});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(b&&!busy)click(b.dataset.action,b)});
+modal.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
 modal.addEventListener('submit',e=>{
  e.preventDefault();
+ if(busy)return;
+ if(e.target.dataset.op.startsWith('boards-'))return boards.submit(e.target);
  const fields=Object.fromEntries(new FormData(e.target));
  for(const k of ['validated','reviewed','verified','flatter','dip','bandBetter'])if(k in fields)fields[k]=fields[k]==='on';
  for(const k of ['tdrOffset','tdrRipple','tdrWindow','bandEvidence'])if(!fields[k]?.trim())delete fields[k];

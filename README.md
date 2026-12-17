@@ -1,6 +1,6 @@
 # HFSS 3D Layout 过孔优化工作台
 
-本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。可从初始建模开始，也可从已签收的工程继续。
+本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已签收模型可直接继续。
 
 [工程约定与验收](workflows/via-workbench/ENGINEERING.md) 记录了两项 Skill 和 DSH 共同遵循的调整规则、分段选版次序与交接场景。原生调用可查[建模接口](.agents/skills/hfss-via-opt-initial-modeling/references/建模接口.md)和[优化接口](.agents/skills/hfss-via-optimization/references/优化接口.md)。
 
@@ -15,12 +15,12 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop
 python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
 ```
 
-[DSH 安装与卸载指南](workflows/via-workbench/dsh/README.md) 包含 Web 版安装、沿用已有任务、原生工具及更新步骤。插件和独立版都只登记工作进度，不会启动求解。
+[DSH 安装与卸载指南](workflows/via-workbench/dsh/README.md) 包含 Web 版安装、沿用已有任务、原生工具及更新步骤。插件和独立版都能在本机导入、裁剪和回读，均不会启动求解。原生操作需用装有 PyEDB 的 Python 安装插件，并配好 [Ansys 与 Cadence 转换环境](workflows/via-workbench/BOARD-NATIVE.md)。已在真实 BRD 验证，MCM 尚待真实样本验证。
 
 ## 独立启动工作台
 
-1. 完整检出本分支，保留 `.agents/skills`。工作台只需要 Python 3.10 或更新版本和浏览器。在 Windows 上双击根目录的 [start.cmd](start.cmd)。默认地址为 [本机工作台](http://127.0.0.1:8770/)，端口占用时可在 PowerShell 运行 `.\start.cmd --port 8771`。
-2. 选择「从建模开始」或「已有签收模型」。建模使用独立的叠层 XML。审模通过后，按[优化配置模板](.agents/skills/hfss-via-optimization/config.example.xml)填写优化约束，以 UTF-8 保存为 `config.xml` 并导入。
+1. 完整检出本分支，保留 `.agents/skills`。日常记录和配置预检只需要 Python 3.10 或更新版本和浏览器。在 Windows 上双击根目录的 [start.cmd](start.cmd)。默认地址为 [本机工作台](http://127.0.0.1:8770/)，端口占用时可在 PowerShell 运行 `.\start.cmd --port 8771`。
+2. 选择「导入源板」、已有板次、「从局部工程开始」或「已有签收模型」。建模使用独立的叠层 XML。审模通过后，按[优化配置模板](.agents/skills/hfss-via-optimization/config.example.xml)填写优化约束，以 UTF-8 保存为 `config.xml` 并导入。
 3. 用 Codex 打开仓库根目录，选择工作台的「交给 Codex」复制任务指令。工作台提供预检、记录和逐轮对比。确认配置不会修改模型或提交求解。
 
 | 入口 | 用途 |

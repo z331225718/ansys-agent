@@ -1,4 +1,4 @@
-"""工作台持久化。只记录给定的工程证据，不调用 AEDT。"""
+"""工作台记录与任务切换。原生导入和裁剪由独立进程执行。"""
 from __future__ import annotations
 
 import argparse
@@ -12,8 +12,10 @@ import sys
 import tempfile
 import uuid
 
+import board_jobs
+import boards
 import configs
-from dag import project
+from dag import board_progress, project
 from evidence import evidence, require, text
 from scoring import record, regrade
 
@@ -60,6 +62,16 @@ def create(body, context=False):
     else:
         log(t, "建立任务", t["refdes"] + " · " + t["interface"] + " · 单个器件区域")
     return t
+
+
+def create_target(board, index, body):
+    selected = boards.selection(index, body)
+    # 目标的网名和引脚已匹配索引，不能同时传入用户自填的工程位置和签收信息。
+    fields = {k: body.get(k, "") for k in ("name", "p", "n", "refdes", "interface", "route")}
+    task = create(dict(fields, design=index["design"], pins=f"{selected['pPin']} / {selected['nPin']}"))
+    task.update(boardId=board["id"], project=board["project"], sourceFilename=board["filename"],
+                sourceSha256=board["sha256"], cut=None, cutHistory=[], **selected)
+    return task
 
 
 def sha(path):
@@ -173,7 +185,7 @@ class Workbench:
         self.root.mkdir(parents=True, exist_ok=True)
         self.file = self.root / "workbench.json"
         if not self.file.exists():
-            db = dict(revision=0, current=None, tasks={})
+            db = dict(revision=0, current=None, tasks={}, boards={}, boardId=None)
             if context:
                 t = create(json.loads(Path(context).read_bytes()), context=True)
                 db["tasks"][t["id"]] = t
@@ -182,8 +194,17 @@ class Workbench:
 
     def read(self):
         db = json.loads(self.file.read_bytes())
+        db.setdefault("boards", {})
+        db.setdefault("boardId", None)
         for task in db["tasks"].values():
             migrate_task(task)
+        return db
+
+    def refreshed(self):
+        db = self.read()
+        if board_jobs.refresh(self.root, db):
+            db["revision"] += 1
+            self.write(db)
         return db
 
     def write(self, db):
@@ -197,8 +218,9 @@ class Workbench:
         return self.root / "tasks" / t["id"], model
 
     def state(self):
-        db = self.read()
+        db = self.refreshed()
         task = db["tasks"].get(db["current"])
+        board = db["boards"].get(db["boardId"])
         c = {}
         if task:
             folder, model = self.locations(task)
@@ -207,27 +229,78 @@ class Workbench:
             task["projectConfigAllowed"] = model is not None
             task["stale"] = bool(task["frozen"] and (not c["ready"] or c["snapshot"] != task["frozen"]))
         return dict(revision=db["revision"], task=task, config=c, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
-                    dag=project(task, c, PHASES, MODELING, TRIAL),
-                    tasks=[{k:t[k] for k in ("id","name","phase","mode","version")} for t in db["tasks"].values()])
+                    dag=project(task, c, PHASES, MODELING, TRIAL) if task else board_progress(board),
+                    board=board, boards=list(db["boards"].values()),
+                    tasks=[{k:t.get(k) for k in ("id","name","phase","mode","version","boardId",
+                                                 "p","n","refdes","interface")}
+                           for t in db["tasks"].values()])
 
     def act(self, body):
-        db = self.read()
+        db = self.refreshed()
         require(type(body) is dict and type(body.get("revision")) is int and db["revision"] == body.get("revision"), "记录已更新，请刷新后重试")
         op = body.get("action")
-        if op == "new":
-            t = create(body)
+        if op in ("boardOpen", "boardHome"):
+            board_id = None
+            if op == "boardOpen":
+                board_id = text(body, "boardId", "源板")
+                require(board_id in db["boards"], "找不到这版源板")
+            db.update(boardId=board_id, current=None)
+        elif op in ("boardBegin", "boardChunk", "boardFinish", "boardRetry", "boardCut"):
+            if op == "boardCut":
+                self.edit_region(db, body)
+            result = board_jobs.action(self.root, db, body)
+            if result is not None:
+                return result
+        elif op == "boardBox":
+            self.edit_region(db, body)
+        elif op in ("boardSearch", "boardPins", "boardTarget"):
+            board = self.selected_board(db, body)
+            require(board["status"] == "ready", "请等待源板导入和索引回读成功")
+            index = board_jobs.load_index(self.root, board)
+            if op != "boardTarget":
+                query = boards.search if op == "boardSearch" else boards.pair
+                return dict(revision=db["revision"], **query(index, body))
+            t = create_target(board, index, body)
             db["tasks"][t["id"]] = t
             db["current"] = t["id"]
+        elif op == "new":
+            t = create(body)
+            db["tasks"][t["id"]] = t
+            db.update(current=t["id"], boardId=None)
         elif op == "select":
             target = text(body,"id","任务")
             require(target in db["tasks"], "找不到这个任务")
             db["current"] = target
+            db["boardId"] = db["tasks"][target].get("boardId")
         else:
             require(db["current"] and body.get("id")==db["current"], "请重新选择任务")
-            self.change(db["tasks"][db["current"]], body, op)
+            task = db["tasks"][db["current"]]
+            if task.get("boardId"):
+                require(task["boardId"] == db["boardId"] == body.get("boardId", db["boardId"]),
+                        "任务和源板不一致，请重新选择任务")
+                if op == "step" and task["phase"] == 0 and not task["steps"]:
+                    boards.check_binding(task, self.selected_board(db, task))
+            self.change(task, body, op)
         db["revision"] += 1
         self.write(db)
         return self.state()
+
+    @staticmethod
+    def selected_board(db, body):
+        board_id = text(body, "boardId", "源板")
+        require(board_id == db["boardId"] and board_id in db["boards"], "请重新选择当前源板")
+        return db["boards"][board_id]
+
+    def edit_region(self, db, body):
+        board = self.selected_board(db, body)
+        task = db["tasks"].get(db["current"])
+        require(task and body.get("id") == task["id"], "请重新选择当前目标")
+        index = board_jobs.load_index(self.root, board)
+        bbox = boards.check_edit(task, board, index, body)
+        if body["action"] == "boardBox":
+            boards.reset_cut(task)
+            task["bbox"] = bbox
+            log(task, "调整裁剪框", f"{bbox} mm")
 
     def change(self,t,b,op):
         phase = t["phase"]
@@ -249,6 +322,8 @@ class Workbench:
         elif op == "step" and phase==0:
             i = len(t["steps"])
             detail = evidence(b,"detail","实际结果与证据")
+            if i == 0 and t.get("boardId"):
+                t["model"] = boards.accepted_model(folder, t, sha)
             if i==6:
                 require(b.get("validated") is True,"核实配对和 Validate 结果再提交审模")
                 require(evidence(b,"version","送审版本") != t.get("returned"), "返工后请给出新的送审版本号")
@@ -266,6 +341,9 @@ class Workbench:
             i = b.get("step")
             require(type(i) is int and 0<=i<7,"请选择返工步骤")
             log(t,"退回 "+MODELING[i],text(b,"detail","返工原因"))
+            if i == 0 and t.get("boardId"):
+                boards.reset_cut(t)
+                t["model"] = ""
             if t["trial"]:
                 log(t,"中断当前试调"," / ".join(t["trial"]))
             t.update(phase=0, returned=t["version"], steps=(t["steps"] or ["沿用此前签收记录"]*7)[:i], frozen="",signed="",
@@ -318,6 +396,7 @@ class Workbench:
                 log(t, TRIAL[i], detail)
         elif op=="finish":
             require(not t["trial"], "先收尾本轮或记录中断")
+            require((t.get("cut") or {}).get("status") != "running", "请等裁剪回读完成后再归档")
             log(t,"结束并归档",text(b,"detail","结论或停止原因"))
             t["phase"]=5
         else:
@@ -331,8 +410,13 @@ def text_filename_data(b):
 
 
 if __name__=="__main__":
+    # 读取状态可能接收后台完成的结果，命令行与两种服务宿主共用同一记录锁。
+    from serve import record_lock
+
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root",type=Path,required=True)
     params=parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    print(json.dumps(Workbench(params.root).state(),ensure_ascii=False,indent=2))
+    with record_lock(params.root.resolve()):
+        state = Workbench(params.root).state()
+    print(json.dumps(state,ensure_ascii=False,indent=2))

@@ -1,0 +1,442 @@
+"use strict";
+// Board pages share the task workspace's revision, modal, dispatcher and read-only polling.
+const boards=(()=>{
+  const labels={importing:'转换与索引中',ready:'索引可用',failed:'导入失败'};
+  const headline=()=>db.board?`${db.board.project} / ${db.board.name} · ${labels[db.board.status]}`:'项目首页';
+  const next=()=>({ready:'选择差分网络和器件端，创建优化目标。',importing:'正在生成整板 AEDB，重开后核对网络和引脚。',failed:'核对转换器和原始文件后重试。'}[db.board?.status]||'导入 BRD 或 MCM，或继续已有任务。');
+  const stateTag=b=>tag(labels[b.status]||'已接收',b.status==='ready'?'green':'amber');
+  const size=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KiB':(n/1048576).toFixed(1)+' MiB';
+  const formatBox=b=>b?`(${b[0]}, ${b[1]}) → (${b[2]}, ${b[3]}) mm`:'';
+  const source=b=>pair('原始文件',b.filename)+pair('文件大小',size(b.size))+pair('SHA-256',b.sha256)+pair('板次 ID',b.id)+pair('整板 AEDB',b.aedb);
+  const tasksFor=id=>db.tasks.filter(x=>id?x.boardId===id:!x.boardId);
+  function taskList(id){
+    const tasks=tasksFor(id);
+    const rows=tasks.slice().reverse().map(x=>{
+      const state={paused:'已暂停',manual:'已接手'}[x.mode]||db.phases[x.phase];
+      return `<button class="source-line" data-action="boards-task" data-id="${esc(x.id)}">
+        <span><strong>${esc(x.name)}</strong><small>${esc([x.refdes,x.interface,x.p,x.n,x.version].filter(Boolean).join(' · ')||x.id)}</small></span>
+        ${tag(state)}${icon('arrow')}</button>`
+    }).join('');
+    if(!id&&!rows)return '';
+    return `<section class="panel">${head(id?'优化目标':'独立任务',tag(tasks.length+' 项'))}
+      ${rows||'<div class="inner"><p>还没有优化目标。每个目标对应一对 P/N 和一个器件端，两端请分别创建。</p></div>'}</section>`
+  }
+  function home(){
+    if(db.board)return boardPage(db.board);
+    const list=(db.boards||[]).slice().reverse();
+    const projects=new Map();
+    for(const b of list){
+      if(!projects.has(b.project))projects.set(b.project,[]);
+      projects.get(b.project).push(b)
+    }
+    const rows=Array.from(projects,([project,items])=>`<section class="panel">${head(esc(project),tag(items.length+' 个板次'))}
+      ${items.map(b=>`<button class="source-line" data-action="boards-open" data-id="${esc(b.id)}">
+        <span><strong>${esc(b.name)}</strong><small>${esc(b.filename)} · ${esc((b.sha256||b.id).slice(0,10))} · ${tasksFor(b.id).length} 个目标</small></span>
+        ${stateTag(b)}${icon('arrow')}</button>`).join('')}</section>`).join('');
+    return `<main class="board-home">
+      <div class="source-intro ${list.length?'populated':''}">
+        <div><h1>项目与源板</h1><p>导入 PCB 或封装，从同一板次创建多个独立的优化目标。</p></div>
+        ${btn('boards-import','导入源板','upload','primary')}
+        ${list.length?'':`<svg viewBox="0 0 250 130" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5">
+          <defs><pattern id="pads" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="11" cy="11" r="4"/></pattern></defs>
+          <rect x="0" y="4" width="85" height="124" fill="url(#pads)" stroke="none"/>
+          <path d="M81 33h43l40 40h84M81 55h34l40 40h93" stroke-width="4"/>
+          <path d="M81 11h84l35 35h48M81 77h25l40 40h102M81 99h16l29 29"/>
+        </svg>`}
+      </div>
+      <div class="source-columns"><div class="source-stack">${rows}${taskList(null)}</div>
+      <section class="panel source-legacy">${head('已有模型')}
+        <button class="source-line" data-action="new">${icon('board')}<span><strong>从局部工程开始</strong><small>登记建模步骤、Validate 和送审资料</small></span>${icon('arrow')}</button>
+        <button class="source-line" data-action="newReviewed">${icon('check')}<span><strong>已有签收模型</strong><small>沿用已签收版，进入优化配置预检</small></span>${icon('arrow')}</button>
+      </section></div>
+      <p class="source-foot">文件和工作记录保存在本机。导入和裁剪不会启动求解。</p>
+    </main>`
+  }
+  function boardPage(b){
+    const ready=b.status==='ready',failed=b.status==='failed';
+    const stats=[['设计',b.design],['网络',b.netCount],['引脚',b.pinCount],['信号层',b.layers?.length]];
+    const steps=db.dag?.nodes.find(node=>node.id==='board')?.steps||[];
+    return `<main class="board-home source-stack">
+      <div class="row crumb"><div>${esc(b.project)}<span>/</span>${esc(b.filename)}</div>${btn('reload','刷新','sync','plain')}</div>
+      <div class="row source-title"><div><h1>${esc(b.name)}</h1>${stateTag(b)}</div>
+        ${ready?btn('boards-target','新建优化目标','plus','primary'):failed?btn('boards-retry','重试导入','sync','primary'):''}</div>
+      <section class="panel"><div class="inner">
+        <ol class="source-steps" aria-label="源板 DAG">${steps.map((s,i)=>`<li class="${esc(s.state)}" ${s.state==='current'?'aria-current="step"':''}><i>${s.state==='done'?icon('check'):i+1}</i>${esc(s.label)}</li>`).join('')}</ol>
+        ${ready?`<dl class="source-stats">${stats.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v??'—')}</dd></div>`).join('')}</dl>`
+          :failed?`<div class="banner" role="alert">${esc(b.error||'未读到有效索引')}</div>`:'<progress aria-label="正在转换源板"></progress>'}
+        <p>${next()}</p>
+        <details class="source-detail"><summary>源板记录 · ${esc((b.sha256||b.id).slice(0,12))}</summary>
+          ${source(b)}${ready?pair('索引范围',formatBox(b.bounds))+pair('层名',b.layers?.join(' · ')):''}</details>
+      </div></section>
+      ${taskList(b.id)}
+      <div class="actions">${btn('boards-import','导入另一板次','upload')}</div>
+    </main>`
+  }
+  function origin(){
+    if(!t.boardId)return '';
+    const b=db.board;
+    return `<div class="source-origin">
+      <button data-action="boards-open" data-id="${esc(t.boardId)}">${icon('board')}${esc(b?[b.project,b.name].join(' / '):t.sourceFilename)}</button>
+      ${b?.status==='ready'?btn('boards-target','新建优化目标','plus','plain'):''}</div>`
+  }
+  function taskLabel(item){
+    const source=db.boards?.find(b=>b.id===item.boardId);
+    return source?[item.name,source.project,source.name,item.interface].filter(Boolean).join(' · '):item.name
+  }
+  function handoff(){
+    if(!t.boardId)return '';
+    const cut=t.cut?.status==='ready'?'已有回读，核对复核记录':t.cut?.status==='running'?'裁剪中，请勿重复执行':'请核实裁剪状态';
+    return `源板 ${t.sourceFilename}（板次 ${t.boardId}），${t.refdes} · ${t.interface}，P ${t.p} / ${t.pPin}，N ${t.n} / ${t.nPin}，范围 ${formatBox(t.bbox)}。${cut}。请保持整板只读。\n`
+  }
+  function details(){
+    return t.boardId?pair('源板',t.sourceFilename)+pair('板次 ID',t.boardId)+pair('源板 SHA-256',t.sourceSha256)+pair('裁剪框',formatBox(t.bbox))+pair('局部副本',t.cut?.aedb)+pair('回读证据',t.cut?.evidence):''
+  }
+
+  function importDialog(){
+    const projects=[...new Set((db.boards||[]).map(b=>b.project))];
+    box('导入源板',`<p>选择本机 PCB（.brd）或封装（.mcm）。分块传输完成后，在独立目录转换并核实整板索引。</p>
+      <label>源文件<input type="file" accept=".brd,.mcm" id="source-file" required></label>
+      ${field('项目','project','输入或选择项目',true,'text',db.board?.project,'list="projects" maxlength="120"')}
+      <datalist id="projects">${projects.map(p=>`<option value="${esc(p)}"></option>`).join('')}</datalist>
+      ${field('板次名称','name','例如 主板 Rev B',true,'text','','maxlength="120"')}
+      <div id="upload-status" role="status"></div>`,'开始导入','boards-import');
+    $('#source-file').onchange=e=>{
+      const file=e.target.files[0];
+      if(!file)return;
+      const name=$('#form').elements.namedItem('name');
+      if(!name.value||name.value===name.defaultValue)name.value=name.defaultValue=file.name.replace(/\.[^.]+$/,'').slice(0,120);
+      $('#upload-status').textContent=size(file.size)
+    }
+  }
+  function encode(blob){
+    return new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result.split(',')[1]);
+      reader.onerror=()=>reject(Error('文件读取失败，请重新选择源文件。'));
+      reader.readAsDataURL(blob)
+    })
+  }
+  async function upload(form,fields){
+    const file=$('#source-file').files[0];
+    if(!file||!/.+\.(brd|mcm)$/i.test(file.name)||!file.size)return notify('请选择非空的 BRD 或 MCM 文件。');
+    const revision=db.revision;
+    const status=$('#upload-status');
+    status.innerHTML='<progress value="0" aria-label="分块上传"></progress><p>正在准备上传…</p>';
+    const progress=status.querySelector('progress'),message=status.querySelector('p');
+    const send=async(action,payload)=>{
+      const result=await apiAction(action,payload,revision);
+      if(result.revision!==revision)throw Error('本机记录已变化，请刷新核对后重新导入。');
+      return result
+    };
+    let uploadId;
+    try{
+      busy=true;
+      for(const el of form.elements)el.disabled=true;
+      ({uploadId}=await send('boardBegin',{...fields,filename:file.name,size:file.size}));
+      for(let offset=0;offset<file.size;){
+        const part=file.slice(offset,offset+3*1024*1024);
+        const data=await encode(part);
+        const chunk=await send('boardChunk',{uploadId,offset,data});
+        if(chunk.offset!==offset+part.size)throw Error('分块回执不匹配，请重新导入。');
+        offset=chunk.offset;
+        progress.value=offset/file.size;
+        message.textContent=`已接收 ${size(offset)} / ${size(file.size)}`
+      }
+      message.textContent='文件已接收，正在核对摘要…'
+    }catch(err){
+      message.textContent='传输中断。请核对文件并重试。';
+      return notify(err.message)
+    }finally{
+      busy=false;
+      for(const el of form.elements)el.disabled=false
+    }
+    await request('boardFinish',{uploadId},'已接收源文件，请查看转换状态');
+    if(form.isConnected)message.textContent='请先刷新项目列表，核实本次导入状态。'
+  }
+
+  const coord=pin=>`${pin.refdes}.${pin.pin} · ${pin.layer||'层未知'} · (${pin.x}, ${pin.y}) mm`;
+  const contains=(b,p)=>b[0]<=p.x&&p.x<=b[2]&&b[1]<=p.y&&p.y<=b[3];
+  const mm=x=>Number(x.toPrecision(6));
+  function extent(pins){
+    const {x,y}=pins[0];
+    return pins.reduce(([l,b,r,u],p)=>[Math.min(l,p.x),Math.min(b,p.y),Math.max(r,p.x),Math.max(u,p.y)],[x,y,x,y])
+  }
+  function candidate({pins,bounds},margin){
+    return extent(pins).map((v,i)=>i<2?Math.max(bounds[i],+(v-margin).toFixed(8)):Math.min(bounds[i],+(v+margin).toFixed(8)))
+  }
+  function problem({pins,other,bounds,p},box){
+    if(!box.every(Number.isFinite))return '请填写四边的毫米坐标。';
+    if(box[0]>=box[2]||box[1]>=box[3])return '最小坐标必须小于最大坐标。';
+    if(box.some((x,i)=>i<2?x<bounds[i]:x>bounds[i]))return '裁剪框越出源板范围。';
+    if(!pins.every(pin=>box[0]<pin.x&&pin.x<box[2]&&box[1]<pin.y&&pin.y<box[3]))return '选定端的引脚必须在框内，不能压线。';
+    const inside=other.filter(pin=>contains(box,pin));
+    const refs=new Set(inside.filter(pin=>pin.net===p).map(pin=>pin.refdes));
+    const far=inside.find(pin=>pin.net!==p&&refs.has(pin.refdes));
+    if(far)return `框内还包含 ${far.refdes} 的另一对 P/N 引脚，请缩小范围。`;
+    return ''
+  }
+  function traces(data,X,Y){
+    return [data.p,data.n].map((net,i)=>{
+      const paths=data.paths?.[net]||[],vias=data.vias?.[net]||[];
+      const color=i?'#3965b8':'#007b68';
+      return `<g fill="none" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+        ${paths.map(path=>`<polyline points="${path.points.map(([x,y])=>X(x).toFixed(2)+','+Y(y).toFixed(2)).join(' ')}"><title>${esc(net+' · '+path.layer)}</title></polyline>`).join('')}
+        ${vias.map(v=>`<circle cx="${X(v.x)}" cy="${Y(v.y)}" r="4" fill="white"><title>${esc(net+' · '+v.start+' → '+v.stop)}</title></circle>`).join('')}
+      </g>`
+    }).join('')
+  }
+  function mapNote(data){
+    const available=[data.p,data.n].some(net=>data.paths?.[net]?.length||data.vias?.[net]?.length);
+    const scope=available?'绿 P、蓝 N。线为走线中心线，圆环为过孔参考点。各层叠显，弧线按弦示意。':'仅显示引脚中心。';
+    const warning=data.previewTruncated?.length?'部分走线或过孔已省略。':'';
+    return scope+warning+'灰点为其他引脚。请对照原版图复核出线、共同平行段、回流和障碍物。'
+  }
+  // Project millimetres into the viewport with equal X and Y scale, positive Y pointing up.
+  function preview(data,box,all=false){
+    const {pins,other,bounds,p}=data;
+    const error=problem(data,box);
+    if(!box.every(Number.isFinite)||box[0]>=box[2]||box[1]>=box[3])return `<p class="banner">${error}</p>`;
+    const [l,b,r,u]=box;
+    const [x0,y0,x1,y1]=extent([...pins,...(all?other:[]),{x:l,y:b},{x:r,y:u}]);
+    const s=Math.min(360/(x1-x0),176/(y1-y0));
+    if(!(s>0&&Number.isFinite(s)))return '<p class="banner">请核对坐标范围。</p>';
+    const X=x=>210+(x-(x1+x0)/2)*s,Y=y=>122-(y-(y1+y0)/2)*s;
+    const rect=([left,bottom,right,top])=>`x="${X(left)}" y="${Y(top)}" width="${(right-left)*s}" height="${(top-bottom)*s}"`;
+    const visible=other.filter(pin=>X(pin.x)>=0&&X(pin.x)<=420&&Y(pin.y)>=0&&Y(pin.y)<=244);
+    const included=other.filter(pin=>contains(box,pin));
+    const color=error?'#b65030':'#087c72';
+    const interval=10**Math.floor(Math.log10(75/s));
+    const unit=[5,2,1].find(n=>n*interval*s<=75)*interval;
+    const labelsOverlap=Math.hypot(pins[0].x-pins[1].x,pins[0].y-pins[1].y)*s<28;
+    return `<svg class="source-map" viewBox="0 0 420 244" role="img" aria-label="引脚和裁剪框预览，X 向右、Y 向上">
+      <rect width="420" height="244" fill="#e3eaee"/><rect ${rect(bounds)} fill="#f7fafc"/>
+      <path d="${Array.from({length:Math.ceil(420/(unit*s))},(_,i)=>`M${i*unit*s} 0V244M0 ${i*unit*s}H420`).join('')}" stroke="#dce5eb"/>
+      ${traces(data,X,Y)}
+      <rect ${rect(box)} stroke="${color}" stroke-width="2" fill="${color}" fill-opacity=".08" stroke-dasharray="6 3"/>
+      ${visible.map(pin=>`<circle cx="${X(pin.x)}" cy="${Y(pin.y)}" r="4" fill="${contains(box,pin)?'#c2730f':'#7b8b9c'}"><title>${esc(coord(pin))}</title></circle>`).join('')}
+      ${pins.map((pin,i)=>{
+        const x=X(pin.x),y=Y(pin.y),dy=labelsOverlap?(i?19:-19):0;
+        return `<g transform="translate(${x} ${y})" fill="${i?'#3965b8':'#007b68'}">
+          <title>${esc(coord(pin))}</title><circle r="4"/><path d="M0 0V${dy}" stroke="#274c56"/>
+          <circle cy="${dy}" r="11"/><text y="${dy+4}" fill="white" text-anchor="middle">${i?'N':'P'}</text></g>`
+      }).join('')}
+      <g fill="#536779"><path d="M12 226v4h${unit*s}v-4" stroke="#536779" fill="none"/>
+        <text x="12" y="222">${mm(unit)} mm</text><text x="405" y="231" text-anchor="end">X →　Y ↑</text></g>
+    </svg>
+    <div class="source-caption"><strong>${mm(r-l)} × ${mm(u-b)} mm</strong><span>其他引脚 ${visible.length} / ${other.length}</span></div>
+    ${error?`<p class="banner">${esc(error)}</p>`:included.length?`<p class="banner">框内另有 ${esc(included.map(pin=>pin.refdes+'.'+pin.pin).join('、'))}，请核对。</p>`:''}`
+  }
+  function mapPanel(data,box,edit=false){
+    const {pins,other,bounds}=data;
+    return `<div class="source-caption"><strong>裁剪范围 · mm</strong>
+      ${other.length?'<label class="tick"><input type="checkbox" class="overview">显示所有端</label>':''}</div>
+      <div class="source-preview" aria-live="polite">${preview(data,box)}</div>
+      ${edit?`<div class="actions">${[1,3].map(m=>`<button type="button" class="btn" data-margin="${m}">外扩 ${m} mm</button>`).join('')}</div>
+        <div class="source-coords">${['X 最小','Y 最小','X 最大','Y 最大'].map((key,i)=>field(key,'edge'+i,'',true,'number',box[i])).join('')}</div>
+        <p>源板范围 ${esc(formatBox(bounds))}</p>`:pair('左下 → 右上',formatBox(box))}
+      ${pins.map((pin,i)=>pair(i?'N 引脚':'P 引脚',coord(pin))).join('')}
+      <p class="source-note">${mapNote(data)}</p>`
+  }
+  function bindMap(root,data,initial,edit=false){
+    const inputs=Array.from(root.querySelectorAll('.source-coords input'));
+    const overview=root.querySelector('.overview');
+    const read=()=>edit?inputs.map(el=>el.valueAsNumber):initial;
+    const update=()=>{
+      const box=read();
+      root.querySelector('.source-preview').innerHTML=preview(data,box,overview?.checked);
+      if(edit)$('#form [type=submit]').disabled=!!problem(data,box)
+    };
+    if(overview)overview.onchange=update;
+    for(const input of inputs)input.oninput=update;
+    for(const button of root.querySelectorAll('[data-margin]'))button.onclick=()=>{
+      const box=candidate(data,Number(button.dataset.margin));
+      inputs.forEach((input,i)=>input.value=box[i]);
+      update()
+    };
+    if(edit)update()
+    return update
+  }
+  const taskData=()=>({pins:t.anchorPins,other:t.otherPins||[],bounds:db.board.bounds,p:t.p,n:t.n});
+  async function bindTaskMap(root,edit=false){
+    const data=taskData(),revision=db.revision;
+    const update=bindMap(root,data,t.bbox,edit),note=root.querySelector('.source-note');
+    try{
+      const {paths,vias,previewTruncated,revision:received}=await apiAction('boardPins',{boardId:t.boardId,p:t.p,n:t.n},revision);
+      if(!root.isConnected||db.revision!==revision)return;
+      if(received!==revision)throw Error('记录已变化，请刷新后重试。');
+      Object.assign(data,{paths,vias,previewTruncated});
+      update();note.textContent=mapNote(data)
+    }catch(err){
+      note.textContent='走线与过孔预览不可用。'+err.message
+    }
+  }
+  function cutPage(){
+    const {status,aedb,error,verified,evidence}=t.cut||{};
+    const active=t.mode==='active',ready=status==='ready'&&verified===true&&aedb&&evidence&&
+      t.cut.boardId===t.boardId&&JSON.stringify(t.cut.bbox)===JSON.stringify(t.bbox);
+    const state=ready?'已回读 · 待复核':status==='running'?'裁剪与回读中':status==='failed'?'裁剪失败':status?'回读待核实':'待确认范围';
+    const editable=active&&(!status||status==='failed');
+    return `<div class="columns source-cut">
+      <section class="panel">${head('局部预览',editable||active&&status==='ready'?btn('boards-box','调整范围','edit'): '')}
+        <div class="inner source-plot">${mapPanel(taskData(),t.bbox)}</div></section>
+      <section class="panel">${head('局部裁剪',tag(state,ready?'green':'amber'))}<div class="inner">
+        ${pair('目标端',t.refdes+' · '+t.interface)+pair('P 网络',t.p)+pair('N 网络',t.n)}
+        ${status==='running'?'<progress aria-label="正在裁剪和回读"></progress><p>本机正在生成独立副本。可切换任务，结果会自动更新。</p>':''}
+        ${error?`<div class="banner" role="alert">${esc(error)}</div>`:''}
+        ${aedb?pair('局部 AEDB',aedb):''}${evidence?pair('回读证据',evidence):''}
+        ${ready?'<p>请在局部副本中复核切边、扇出和回流。确认后进入叠层检查。</p>':editable?'<p>确认后从整板 AEDB 派生本目标的局部副本。保留原板及其他目标。</p>':''}
+        <div class="actions pad">${editable?btn('boards-cut',status?'重试裁剪':'确认裁剪范围','board','primary'):ready&&active?btn('step','登记人工复核','check','primary'):''}</div>
+        <details class="source-detail"><summary>源板与裁剪记录</summary>${source(db.board)}
+          ${(t.cutHistory||[]).map(item=>pair(formatBox(item.bbox),item.aedb||item.error)).join('')}</details>
+      </div></section></div>`
+  }
+
+  function mate(net){
+    const last=Array.from(net.matchAll(/(?:^(?![PN]\d)|[_./\d-]|TX|RX|CLK|DATA|DQS|D)([PN])(?=$|[0-9\[<_./-])|([+-])$/gi)).at(-1);
+    if(!last)return '';
+    const i=last.index+last[0].length-1;
+    const opposite={P:'N',N:'P',p:'n',n:'p','+':'-'}[net[i]];
+    return net.slice(0,i)+opposite+net.slice(i+1)
+  }
+  function targetDialog(){
+    const boardId=db.board.id,revision=db.revision;
+    box('新建优化目标',`<div class="source-wizard">
+      <div class="source-stack">
+        <p>${esc(headline())}</p>
+        <label>搜索网络<input id="board-query" type="search" autocomplete="off" placeholder="输入部分网名"></label>
+        <div id="nets" class="source-nets"></div>
+        <div id="chosen"></div><div id="suggestion"></div><div id="ends" class="source-stack"></div>
+      </div>
+      <div id="preview-box" class="source-plot"></div></div>`,'创建目标','boards-target');
+    const form=$('#form'),query=$('#board-query'),results=$('#nets'),ends=$('#ends'),plot=$('#preview-box');
+    const submit=form.querySelector('[type=submit]'),hint=$('#suggestion');
+    let searchId=0,pairId=0,delay,p='',n='';
+    const reset=()=>{
+      submit.disabled=true;
+      plot.innerHTML='<div class="source-empty">'+icon('board')+'<strong>局部预览</strong><p>选择一对真实网络、共同器件端和引脚，生成初始裁剪框。</p></div>'
+    };
+    async function read(action,fields){
+      const data=await apiAction(action,{boardId,...fields},revision);
+      if(data.revision!==revision||db.revision!==revision)throw Error('记录已变化，请关闭并刷新后核对。');
+      return data
+    }
+    async function search(id){
+      if(!form.isConnected)return;
+      try{
+        const {nets,total}=await read('boardSearch',{q:query.value.trim()});
+        if(!form.isConnected||id!==searchId)return;
+        results.innerHTML=`<p>显示 ${nets.length} / ${total} 个网络${!total?'，请更换关键词':total>nets.length?'，可输入更多字符缩小范围':''}</p>`+
+          nets.map((net,i)=>`<div><span>${esc(net)}</span>${['P','N'].map(role=>`<button class="btn" type="button" data-net="${i}" data-role="${role}" aria-label="设 ${esc(net)} 为 ${role}">选 ${role}</button>`).join('')}</div>`).join('');
+        for(const b of results.querySelectorAll('button'))b.onclick=()=>choose(b.dataset.role,nets[b.dataset.net])
+      }catch(err){if(id===searchId)results.textContent=err.message}
+    }
+    query.oninput=()=>{
+      const id=++searchId;
+      results.textContent='正在查询…';
+      clearTimeout(delay);delay=setTimeout(()=>search(id),250)
+    };
+    query.onkeydown=e=>{if(e.key==='Enter')e.preventDefault()};
+    async function choose(role,net){
+      if(role==='P')p=net;
+      if(role==='N')n=net;
+      const id=++pairId;
+      $('#chosen').innerHTML=pair('P 网络',p)+pair('N 网络',n);
+      hint.textContent='';ends.innerHTML='';reset();
+      if(!p&&!n)return;
+      if(p===n){hint.textContent='请选择两个不同的网络。';return}
+      try{
+        if(!p||!n){
+          const q=mate(p||n);
+          if(!q)return;
+          const {nets}=await read('boardSearch',{q});
+          if(id!==pairId||!form.isConnected)return;
+          const options=nets.filter(s=>s.toLowerCase()===q.toLowerCase());
+          if(options.length===1){
+            const missing=p?'N':'P';
+            hint.innerHTML=`<button type="button" class="btn chosen">建议 ${missing} · ${esc(options[0])}</button>`;
+            hint.firstChild.onclick=()=>choose(missing,options[0])
+          }
+          return
+        }
+        hint.textContent='正在核对共同器件端…';
+        const data=await read('boardPins',{p,n});
+        if(id!==pairId||!form.isConnected)return;
+        hint.innerHTML=(data.warnings||[]).map(s=>`<p class="banner">${esc(s)}</p>`).join('');
+        showEnds(data)
+      }catch(err){if(id===pairId)hint.textContent=err.message}
+    }
+    function showEnds({pPins,nPins,bounds,paths,vias,previewTruncated}){
+      const nRefs=new Set(nPins.map(pin=>pin.refdes));
+      const refs=Array.from(new Set(pPins.map(pin=>pin.refdes).filter(ref=>nRefs.has(ref))));
+      if(!refs.length){hint.textContent='未找到共同器件端，请核对网名和串联器件。';return}
+      ends.innerHTML=`<input type="hidden" name="p" value="${esc(p)}"><input type="hidden" name="n" value="${esc(n)}">
+        <div class="grid2">
+        <label>共同器件端<select name="refdes" required><option value="">选择器件</option>${refs.map(ref=>`<option>${esc(ref)}</option>`).join('')}</select></label>
+        <label>目标界面<select name="interface" required><option value="">选择界面</option><option>BGA</option><option>Bump</option><option>连接器</option><option>其他</option></select></label></div>
+        <div id="pins" class="source-stack"></div>`;
+      const refdes=form.elements.namedItem('refdes');
+      refdes.onchange=()=>{
+        const ref=refdes.value;
+        reset();$('#pins').innerHTML='';
+        if(!ref)return;
+        const pinSelect=(label,key,pins)=>{
+          const list=pins.filter(pin=>pin.refdes===ref);
+          return `<label>${label}<select name="${key}" required>${list.length===1?'':'<option value="">选择引脚</option>'}
+            ${list.map(pin=>`<option value="${esc(pin.pin)}">${esc(coord(pin))}</option>`).join('')}</select></label>`
+        };
+        $('#pins').innerHTML=pinSelect('P 引脚','pPin',pPins)+pinSelect('N 引脚','nPin',nPins)+
+          field('目标名称','name','',true,'text',p+' · '+ref)+field('出线层（选填）','route','',false);
+        const draw=()=>{
+          const selected=(pins,key)=>pins.find(pin=>pin.refdes===ref&&pin.pin===form.elements.namedItem(key).value);
+          const a=selected(pPins,'pPin'),b=selected(nPins,'nPin');
+          if(!a||!b)return reset();
+          if(a.layer&&b.layer&&a.layer!==b.layer){
+            reset();plot.textContent='引脚不在同一器件层。请核对 Bump 和 BGA 界面。';return
+          }
+          const remaining=(pins,anchor,net)=>pins.filter(pin=>pin!==anchor).map(pin=>({...pin,net}));
+          const data={pins:[a,b],other:[...remaining(pPins,a,p),...remaining(nPins,b,n)],bounds,p,n,paths,vias,previewTruncated};
+          const initial=candidate(data,1);
+          plot.innerHTML=mapPanel(data,initial,true);bindMap(plot,data,initial,true)
+        };
+        for(const el of $('#pins').querySelectorAll('select'))el.onchange=draw;
+        draw()
+      }
+    }
+    choose();search(++searchId);query.focus()
+  }
+  function click(op,button){
+    if(op==='boards-home')return request('boardHome');
+    if(op==='boards-open')return request('boardOpen',{boardId:button.dataset.id});
+    if(op==='boards-task')return request('select',{id:button.dataset.id});
+    if(op==='boards-import')return importDialog();
+    if(op==='boards-retry')return request('boardRetry',{boardId:db.board.id});
+    if(op==='boards-target')return targetDialog();
+    if(op==='boards-box'){
+      const notice=t.cut?.status==='ready'?'<p class="banner">保存新范围后，当前副本将保留在裁剪记录中。需要另行确认裁剪，并复核新的回读结果。</p>':'';
+      box('调整裁剪范围',notice+`<div class="source-plot">${mapPanel(taskData(),t.bbox,true)}</div>`,'保存范围',op);
+      return bindTaskMap($('#form .source-plot'),true)
+    }
+    if(op==='boards-cut')return box('确认执行 Cutout',pair('源板',t.sourceFilename)+pair('目标',t.name)+pair('器件端',t.refdes+' · '+t.interface)+
+      pair('P / N',t.p+' / '+t.n)+pair('左下 → 右上',formatBox(t.bbox))+
+      '<p>将启动本机原生裁剪，生成独立 AEDB 并重开核实。不会修改整板或启动求解。</p>'+
+      check('scope','已核对差分极性、引脚和范围，确认只处理该端',true),'执行裁剪',op)
+  }
+  function submit(form){
+    const fields=Object.fromEntries(new FormData(form));
+    const op=form.dataset.op;
+    if(op==='boards-import')return upload(form,fields);
+    const boardId=db.board.id;
+    if(op==='boards-cut')return request('boardCut',{boardId});
+    const bbox=[0,1,2,3].map(i=>form.elements.namedItem('edge'+i).valueAsNumber);
+    if(op==='boards-box')return request('boardBox',{boardId,bbox});
+    if(op==='boards-target'){
+      const {name,p,n,refdes,interface:side,pPin,nPin,route}=fields;
+      return request('boardTarget',{boardId,name,p,n,refdes,interface:side,pPin,nPin,route,bbox})
+    }
+  }
+  function bind(){
+    const plot=$('#root .source-plot');
+    if(plot)bindTaskMap(plot)
+  }
+  return {home,headline,next,origin,taskLabel,handoff,details,cutPage,click,submit,bind}
+})();
