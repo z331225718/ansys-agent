@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 复制为任务目录下的 config.xml。用记事本编辑引号内的值，以 UTF-8 保存。
+     首次使用请填写三处空值，核对其他示例值。数值不带单位。
+     本文件只用于过孔优化，叠层仍使用板厂或工程师提供的独立 XML。 -->
+<viaOptimization version="1">
+  <!-- 差分回损。频率单位 GHz，门限填负数，单位 dB。
+       lt 表示严格小于，le 表示小于等于。分界频点在两段都检查。 -->
+  <bands startGHz="0" splitGHz="28" stopGHz="40">
+    <!-- 必填 1　主频段回损门限 -->
+    <primary op="lt" limitDb=""/>
+    <high op="le" limitDb="-10"/>
+  </bands>
+
+  <!-- 必填 2　最小铜间距，单位 mil。若同网留铜另有规则，请单独说明。 -->
+  <geometry minCopperGapMil="">
+    <!-- enabled 可填 true 或 false。至少启用一种调整。
+         racetrack 为跑道形，circles 为双圆形。Anti-pad 按半径调整。
+         auto 按实际版图计算，填正数只会收紧上限。 -->
+    <antiPad enabled="true" shape="racetrack" maxRadiusMil="auto" stepMil="1"/>
+    <!-- 必填 3　启用 NFP 时填最大直径，初始直径从信号孔焊盘读取。
+         NFP 的上限和步长均按直径计算，单位 mil。 -->
+    <nfp enabled="true" maxDiameterMil="" stepMil="0.5"/>
+  </geometry>
+
+  <!-- TDR 目标阻抗、允许偏差百分数和实际扫频上限。5 表示 ±5%。 -->
+  <tdr targetOhm="90" tolerancePct="5" fmaxGHz="67"/>
+
+  <!-- maxTrials 不含基线。patience 是允许额外试调的轮数，填 0 立即回退。 -->
+  <budget maxTrials="10" patience="3"/>
+</viaOptimization>

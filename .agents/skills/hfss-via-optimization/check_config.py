@@ -1,37 +1,45 @@
-"""离线预检过孔优化配置。仅 --snapshot 会写入配置历史，永远不调用求解器。"""
+"""用 Python 标准库离线预检 config.xml。只有 --snapshot 才写入配置历史，不启动求解。"""
 import argparse
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
 from pathlib import Path
-import posixpath
 import re
 import sys
 from xml.etree import ElementTree as ET
-from zipfile import BadZipFile, ZipFile
 
 
 BANDS, GEOMETRY, TDR, BUDGET = "频段与门限", "几何约束", "TDR 与扫频", "轮数"
 ANTIPAD_LIMIT, AUTO = "Anti-pad 最大半径", "自动"
-GROUPS = {
-    BANDS: (7, ["起始频率", "分界频率", "截止频率", "主频段门限", "高频段门限", "主频段比较符", "高频段比较符"]),
-    GEOMETRY: (16, ["调整 Anti-pad", "开窗形状", ANTIPAD_LIMIT, "Anti-pad 半径步长",
-                    "调整 NFP", "NFP 最大直径", "NFP 直径步长", "最小铜间距"]),
-    TDR: (26, ["目标差分阻抗", "TDR 允许偏差", "扫频上限"]),
-    BUDGET: (29, ["最大试调轮数", "回退等待轮数"]),
+# 保持有效值的字段名和单位不变，已有任务可沿用 JSON 快照。
+FIELDS = {
+    "起始频率": (BANDS, "bands", "startGHz"),
+    "分界频率": (BANDS, "bands", "splitGHz"),
+    "截止频率": (BANDS, "bands", "stopGHz"),
+    "主频段门限": (BANDS, "bands.primary", "limitDb"),
+    "高频段门限": (BANDS, "bands.high", "limitDb"),
+    "主频段比较符": (BANDS, "bands.primary", "op"),
+    "高频段比较符": (BANDS, "bands.high", "op"),
+    "调整 Anti-pad": (GEOMETRY, "geometry.antiPad", "enabled"),
+    "开窗形状": (GEOMETRY, "geometry.antiPad", "shape"),
+    ANTIPAD_LIMIT: (GEOMETRY, "geometry.antiPad", "maxRadiusMil"),
+    "Anti-pad 半径步长": (GEOMETRY, "geometry.antiPad", "stepMil"),
+    "调整 NFP": (GEOMETRY, "geometry.nfp", "enabled"),
+    "NFP 最大直径": (GEOMETRY, "geometry.nfp", "maxDiameterMil"),
+    "NFP 直径步长": (GEOMETRY, "geometry.nfp", "stepMil"),
+    "最小铜间距": (GEOMETRY, "geometry", "minCopperGapMil"),
+    "目标差分阻抗": (TDR, "tdr", "targetOhm"),
+    "TDR 允许偏差": (TDR, "tdr", "tolerancePct"),
+    "扫频上限": (TDR, "tdr", "fmaxGHz"),
+    "最大试调轮数": (BUDGET, "budget", "maxTrials"),
+    "回退等待轮数": (BUDGET, "budget", "patience"),
 }
-FIELDS = {name: (group, start + i) for group, (start, names) in GROUPS.items()
-          for i, name in enumerate(names)}
 CHOICES = {
-    "主频段比较符": ("≤", "<"), "高频段比较符": ("≤", "<"),
-    "调整 Anti-pad": ("是", "否"), "开窗形状": ("跑道形", "双圆形"), "调整 NFP": ("是", "否"),
-}
-UNITS = {
-    **dict.fromkeys([7, 8, 9, 28], "GHz"),
-    10: "dB", 11: "dB",
-    **dict.fromkeys([18, 19, 21, 22, 23], "mil"),
-    26: "Ω", 27: "%", 29: "轮", 30: "轮",
+    "op": {"lt": "<", "le": "≤"},
+    "enabled": {"true": "是", "false": "否"},
+    "shape": {"racetrack": "跑道形", "circles": "双圆形"},
 }
 IMPACTS = {
     BANDS: "检查已有数据是否覆盖新频段，再按新门限重评历史结果和最佳版本。",
@@ -39,124 +47,94 @@ IMPACTS = {
     TDR: "重查扫频覆盖与 TDR 设置，统一条件后再比较。",
     BUDGET: "仅调整后续轮数和回退计划。",
 }
-FORMULA = object()
-
 
 def discover(run_dir, model=None, config=None):
     if config is not None:
         return config
     dirs = [run_dir] + ([model.parent] if model else [])
-    return next((d / "config.xlsx" for d in dirs if (d / "config.xlsx").is_file()), None)
+    return next((d / "config.xml" for d in dirs if (d / "config.xml").is_file()), None)
 
 
-def read_cells(path):
-    """取字段、输入和单位，兼容共享字符串、富文本、内联字符串及相对工作表路径。"""
-    def xml(name):
-        if book.getinfo(name).file_size > 8 * 1024 * 1024:
-            raise ValueError(f"配置表内容过大（{name}）")
-        return ET.fromstring(book.read(name))
+def parse_xml(data):
+    """只接受模板结构，防止未知字段或重复设置悄悄改变优化约束。"""
+    if len(data) > 4 * 1024 * 1024:
+        raise ValueError("优化配置文件不能超过 4 MB")
+    text = data.decode("utf-8-sig")
+    if "<!DOCTYPE" in text:
+        raise ValueError("配置中不支持 DOCTYPE，请使用示例中的普通 XML")
+    root = ET.fromstring(text)
+    if root.tag != "viaOptimization":
+        raise ValueError("根节点应为 viaOptimization，请核对是否选成叠层 XML")
+    if root.get("version") != "1":
+        raise ValueError('viaOptimization 需要 version="1"')
+    allowed = {"": {"version"}}
+    for _, node, key in FIELDS.values():
+        allowed.setdefault(node, set()).add(key)
+    nodes = {}
 
-    def string(node):
-        return "".join(t.text or "" for t in node.iterfind(".//{*}t")).strip()
+    def visit(element, node):
+        label = node or root.tag
+        if "." in element.tag or node not in allowed:
+            raise ValueError(f"未知节点 {label}")
+        if node in nodes:
+            raise ValueError(f"重复节点 {label}")
+        nodes[node] = element.attrib
+        for attr in element.attrib:
+            if attr not in allowed[node]:
+                raise ValueError(f"未知属性 {label}.{attr}，请按配置示例核对拼写")
+        if (element.text or "").strip() or (element.tail or "").strip():
+            raise ValueError(f"{label} 存在额外文字，数值须填在对应属性的引号内")
+        for child in element:
+            visit(child, f"{node}.{child.tag}" if node else child.tag)
 
-    with ZipFile(path) as book:
-        sheets = xml("xl/workbook.xml").findall(".//{*}sheet[@name='优化配置']")
-        if len(sheets) != 1:
-            raise ValueError("需要一张名为「优化配置」的工作表")
-        ref = next((v for k, v in sheets[0].items() if k.endswith("}id")), None)
-        rels = xml("xl/_rels/workbook.xml.rels")
-        target = next((r.get("Target") for r in rels if r.get("Id") == ref), None)
-        if not target:
-            raise ValueError("找不到「优化配置」工作表内容")
-        sheet = xml(posixpath.normpath(posixpath.join("xl", target)).lstrip("/"))
-        shared = ([string(si) for si in xml("xl/sharedStrings.xml")]
-                  if "xl/sharedStrings.xml" in book.namelist() else [])
-        cells = {}
-        for c in sheet.iterfind(".//{*}sheetData/{*}row/{*}c"):
-            addr = c.get("r", "")
-            if not re.fullmatch("[BCD][0-9]+", addr) or int(addr[1:]) < 7:
-                continue
-            if addr in cells:
-                raise ValueError(f"{addr} 重复，请重新保存配置表")
-            kind = c.get("t", "n")
-            value = c.findtext("{*}v", "").strip()
-            if c.find("{*}f") is not None:
-                value = FORMULA
-            elif kind == "s":
-                if not value.isdecimal() or int(value) >= len(shared):
-                    raise ValueError(f"{addr} 的字符串索引无效")
-                value = shared[int(value)]
-            elif kind == "inlineStr":
-                value = string(c)
-            elif kind not in ("n", "str"):
-                value = f"非法单元格类型 {kind}"
-            if addr.startswith("C") and kind in ("s", "str", "inlineStr") and value and value is not FORMULA:
-                try:
-                    float(value)
-                except ValueError:
-                    pass
-                else:
-                    value = "文本格式的数字"
-            cells[addr] = value
-        return cells
+    visit(root, "")
+    return nodes
 
 
-def validate(cells):
-    rows, values, errors = {}, {}, {}
-    for addr, label in cells.items():
-        if addr.startswith("B") and label in FIELDS:
-            rows.setdefault(label, []).append(addr[1:])
+def validate(nodes):
+    values, errors = {}, {}
 
     def issue(name, message):
-        group, row = FIELDS[name]
-        locations = "、".join("C" + n for n in rows.get(name, [str(row)]))
-        errors.setdefault(group, []).append(f"{locations} {name}　{message}")
+        group, node, attr = FIELDS[name]
+        errors.setdefault(group, []).append(f"{node}.{attr} {name}　{message}")
 
-    for name, (group, row) in FIELDS.items():
-        if 17 <= row <= 19 and values.get("调整 Anti-pad") == "否":
+    for name, (group, node, attr) in FIELDS.items():
+        attrs = nodes.get(node, {})
+        if attr != "enabled" and attrs.get("enabled", "").strip() == "false":
             continue
-        if 21 <= row <= 22 and values.get("调整 NFP") == "否":
-            continue
-        if name not in rows:
-            issue(name, f"找不到字段，请恢复 B{row} 标签")
-            continue
-        if len(rows[name]) != 1:
-            issue(name, "字段重复，请只保留一行")
-            continue
-        location = rows[name][0]
-        unit = UNITS.get(row)
-        if unit and cells.get("D" + location) != unit:
-            issue(name, f"请核对数值并恢复 D{location} 的单位 {unit}")
-            continue
-        raw = cells.get("C" + location)
-        # 实际上限由模型几何和最小铜间距决定，表内数字只能进一步收紧上限。
-        if name == ANTIPAD_LIMIT and raw in (None, "", AUTO):
+        raw = attrs.get(attr, "").strip()
+        if name == ANTIPAD_LIMIT and raw in ("", "auto"):
             values[name] = AUTO
-        elif raw is None or raw == "":
+        elif not raw:
             issue(name, "待填写")
-        elif raw is FORMULA:
-            issue(name, "请直接输入常数，不能使用公式")
-        elif name in CHOICES:
-            if raw not in CHOICES[name]:
-                issue(name, "请选择 " + " 或 ".join(CHOICES[name]))
+        elif attr in CHOICES:
+            if raw not in CHOICES[attr]:
+                issue(name, "请选择 " + " 或 ".join(CHOICES[attr]))
             else:
-                values[name] = raw
+                values[name] = CHOICES[attr][raw]
         else:
             try:
-                x = float(raw)
-            except (TypeError, ValueError):
+                exact = Decimal(raw) if "_" not in raw else Decimal("NaN")
+                x = float(exact)
+                if x == 0 and exact != 0:
+                    raise ValueError("非零值精度超出支持范围")
+            except (ValueError, InvalidOperation, OverflowError):
                 x = math.nan
             if not math.isfinite(x):
-                issue(name, "请留空、填“自动”或输入正数作为额外上限，不附加单位"
-                      if name == ANTIPAD_LIMIT else "请填数字，不附加单位")
+                issue(name, "请填 auto 或正数，不附加单位" if name == ANTIPAD_LIMIT
+                      else "请填数字，不附加单位")
             elif name.endswith("门限"):
                 if x >= 0:
                     issue(name, "请填负数，单位 dB")
                 else:
                     values[name] = x
-            elif name == "TDR 允许偏差" and not 0 < x < 1:
-                issue(name, "请输入 0% 与 100% 之间的百分数，例如 5%")
-            elif group == BUDGET and not x.is_integer():
+            elif attr == "tolerancePct":
+                # 模板中的 5 表示 5%，快照使用比例 0.05。
+                if not 0 < x < 100 or x / 100 == 0:
+                    issue(name, "请输入 0 至 100 之间的数，例如 5 表示 ±5%")
+                else:
+                    values[name] = float(exact / 100)
+            elif group == BUDGET and exact != int(x):
                 issue(name, "请填整数")
             elif x <= 0 and name not in ("起始频率", "回退等待轮数"):
                 issue(name, "须大于 0")
@@ -175,7 +153,7 @@ def validate(cells):
         if left in values and right in values and values[right] != AUTO and values[left] > values[right]:
             issue(left, "不得超过" + right)
     if values.get("调整 Anti-pad") == values.get("调整 NFP") == "否":
-        issue("调整 NFP", f"请与 C{rows['调整 Anti-pad'][0]} 的 Anti-pad 至少启用一项")
+        issue("调整 NFP", "请与 geometry.antiPad.enabled 至少启用一项")
     return values, errors
 
 
@@ -206,13 +184,20 @@ def snapshot(run_dir, values):
 
 def check(run_dir, model=None, config=None, save=False):
     path = discover(run_dir, model, config)
+    example = str(Path(__file__).resolve().with_name("config.example.xml"))
     if path is None or not path.is_file():
-        prefix = f"找不到 {path}。" if path else "未找到 config.xlsx。"
-        return {"ready": False, "example": str(Path(__file__).resolve().with_name("config.example.xlsx")),
-                "errors": {"配置文件": [
-            prefix + "请填写 config.example.xlsx 后另存为运行目录中的 config.xlsx，或用 --config 指定。"]}}
-    preview = path.name.lower().endswith(".example.xlsx")
-    values, errors = validate(read_cells(path))
+        prefix = f"找不到 {path}。" if path else "未找到 config.xml。"
+        return {"ready": False, "example": example, "errors": {"配置文件": [
+            prefix + "请复制 config.example.xml 为任务目录中的 config.xml，或用 --config 指定。"]}}
+    preview = path.name.lower().endswith(".example.xml")
+    try:
+        if path.suffix.lower() != ".xml":
+            raise ValueError("请指定 UTF-8 编码的 config.xml 文件")
+        with path.open("rb") as stream:
+            values, errors = validate(parse_xml(stream.read(4 * 1024 * 1024 + 1)))
+    except (OSError, ValueError, ET.ParseError) as exc:
+        values = {}
+        errors = {"配置文件": [f"请检查 UTF-8 XML 文件。{exc}"]}
     result = {"path": str(path), "preview": preview, "ready": not preview and not errors,
               "values": values, "errors": errors}
     if save and result["ready"]:
@@ -223,14 +208,14 @@ def check(run_dir, model=None, config=None, save=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, default=Path.cwd(), help="本次优化运行目录")
-    parser.add_argument("--model", type=Path, help="初始工程路径，仅用于查找同目录的配置表")
-    parser.add_argument("--config", type=Path, help="指定配置表，优先于自动查找")
+    parser.add_argument("--model", type=Path, help="初始工程路径，仅用于查找同目录的优化配置 XML")
+    parser.add_argument("--config", type=Path, help="指定优化配置 XML，优先于自动查找")
     parser.add_argument("--json", action="store_true", help="返回 JSON")
     parser.add_argument("--snapshot", action="store_true", help="通过后保存有效配置并比较版本")
     args = parser.parse_args()
     try:
         result = check(args.run_dir, args.model, args.config, args.snapshot)
-    except (OSError, BadZipFile, ET.ParseError, KeyError, ValueError, RuntimeError, IndexError, TypeError) as exc:
+    except (OSError, KeyError, ValueError, RuntimeError, IndexError, TypeError) as exc:
         result = {"ready": False, "errors": {"配置文件或历史记录": [f"无法处理，请检查文件。{exc}"]}}
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -238,7 +223,7 @@ def main():
         if result.get("path"):
             print(result["path"])
         if result.get("preview"):
-            print("示例预览。请填好后另存为 config.xlsx。")
+            print("示例预览。请填好后另存为 config.xml。")
         if result.get("example"):
             print("可填写示例", result["example"])
         for group, items in result["errors"].items():
