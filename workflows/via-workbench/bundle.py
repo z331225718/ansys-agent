@@ -9,6 +9,8 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     tests/test_case_parallel.py tests/test_case_ui.py tests/test_board_removal.py tests/test_board_removal_ui.py PLAN-1.4.md TEAM-VERIFICATION.md
     tests/test_team_status.py dsh/test_team.mjs
     PLAN-1.5.md JOBQUEUE.md capacity.py via_queue.py jq_client.py
+    queue_config.py queue_vault.py queue_runner.py web/queue-settings.js web/queue-settings.css
+    tests/test_queue_config.py tests/test_queue_vault.py tests/test_queue_runner.py tests/test_queue_panel.py
     PLAN-1.6.md OPTIMIZATION.md optimizer.py opt_curves.py dsh/test_optimize.mjs
     tests/test_optimizer.py tests/test_opt_curves.py tests/optimization_lab.py tests/test_optimization_lab.py
     tests/test_capacity.py tests/test_via_queue.py tests/test_jq_client.py tests/test_queue_workflow.py tests/jobqueue_cluster.py
@@ -33,6 +35,8 @@ SKILLS = {
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**1.7.0** 在「任务总控 → JobQueue 配置」设置服务器和并发预算，测试连接后可查看在线 Worker。Windows 支持加密保存 API 令牌。保存不上传工程，只有在另行确认启动优化调度后，面板调度器才会推进已授权且由 DSH 分派的优化计划。参见[连接服务器与启停调度](workflows/via-workbench/JOBQUEUE.md#使用配置面板)。
 
 **1.6.2** 在[裁剪预览](workflows/via-workbench/README.md#裁剪预览中的地孔)中查看框内和框外 0.5 mm 内的 GND 孔。旧板地孔索引不全时，工作台会尝试用 PyEDB 只读补查整板。原有[删除板子和项目](workflows/via-workbench/README.md#删除板子和项目)功能保留。
 

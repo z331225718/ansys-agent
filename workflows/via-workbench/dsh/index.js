@@ -18,6 +18,7 @@ for (const file of ["index.js","client.js","package.json"]) {
 }
 const hostFingerprint = digest.digest("hex").slice(0,12);
 const assets = new Set(["/", "/index.html", "/style.css", "/app.js", "/dag.css", "/dag.js",
+  "/queue-settings.js", "/queue-settings.css",
   "/model-inputs.js", "/model-inputs.css", "/geometry.js", "/geometry.css", "/boards.js", "/boards.css", "/api/template", "/api/state", "/api/version"]);
 const actions = new Set(["note", "step", "prepare", "submit", "record", "abort"]);
 const limit = 6 * 1024 * 1024;

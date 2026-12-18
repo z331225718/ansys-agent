@@ -21,6 +21,7 @@ _ENGINES = {"mock": "PROTOTYPE_MOCK", "real": "REAL"}
 _SUMMARY = "_jobqueue_run_summary.json"
 _MIB = 1024 ** 2
 _MAX_JSON = 64 * _MIB
+_MAX_PROBE = 2 * _MIB
 _MAX_ZIP = 16 * 1024 * _MIB
 _MAX_OUTPUT = 64 * 1024 * _MIB
 
@@ -71,6 +72,21 @@ def _unique_dict(items):
     if len(result) != len(items):
         raise ValueError("JSON 字段重复")
     return result
+
+
+def _ansys_versions(solvers):
+    # 与 Master 的版本匹配规则一致。只取标准版号，不把节点安装路径带回面板。
+    info = solvers.get("ansys") if isinstance(solvers, dict) else None
+    if not isinstance(info, dict) or info.get("installed") is not True:
+        return []
+    version = info.get("version")
+    if not version and isinstance(info.get("exe"), str):
+        directory = re.search(r"[/\\](v\d{3})[/\\]", info["exe"], re.I | re.ASCII)
+        version = directory.group(1) if directory else ""
+    if not isinstance(version, str):
+        return []
+    match = re.fullmatch(r"v?(?:20)?(\d{2})(?:\.|\s*r\s*)?([12])(?:\.0)*", version.strip(), re.I | re.ASCII)
+    return [f"20{match[1]}.{match[2]}"] if match else []
 
 
 def _check_members(archive):
@@ -134,11 +150,11 @@ class Client:
         self._token = token
         self._timeout = timeout
 
-    def _request(self, path, *, upload=None, output=None):
+    def _request(self, path, *, upload=None, output=None, probe=False):
         # http.client 直连配置的实例，不读取代理、不跟随重定向、不自动重发。
         url = urlsplit(self.server)
         connection = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-        conn = connection(url.hostname, url.port, timeout=self._timeout)
+        conn = connection(url.hostname, url.port, timeout=min(self._timeout, 5) if probe else self._timeout)
         headers = {"Authorization": "Bearer " + self._token}
         try:
             if upload is None:
@@ -162,8 +178,12 @@ class Client:
                     conn.send(end)
             with conn.getresponse() as response:
                 if response.status != 200:
+                    if probe and response.status in (401, 403):
+                        raise ValueError(f"JobQueue HTTP {response.status}，请检查 API 令牌和 Worker 查看权限")
+                    if probe:
+                        raise ValueError(f"JobQueue HTTP {response.status}，请核对 Master 地址及接口版本")
                     raise ValueError(f"JobQueue HTTP {response.status}，请核实远端状态")
-                limit = _MAX_JSON if output is None else _MAX_ZIP
+                limit = _MAX_PROBE if probe else _MAX_JSON if output is None else _MAX_ZIP
                 if (response.length or 0) > limit:
                     raise ValueError("JobQueue 响应超出大小限制")
                 data = bytearray()
@@ -178,6 +198,8 @@ class Client:
                 if response.length:
                     raise ValueError("JobQueue 响应不完整")
         except (OSError, http.client.HTTPException, UnicodeError, OverflowError):
+            if probe:
+                raise ValueError("无法连接 JobQueue Master，请检查地址、端口、网络和 HTTPS 证书") from None
             raise ValueError("JobQueue 通信失败，请核对远端状态，勿重复提交") from None
         finally:
             conn.close()
@@ -189,6 +211,28 @@ class Client:
             except (ValueError, RecursionError):
                 pass
             raise ValueError("JobQueue JSON 回执无效")
+
+    def probe(self) -> dict:
+        """Master 对 GET /api/workers 校验 Bearer 令牌。不查询用户资料或作业。"""
+        rows = self._request("/api/workers", probe=True).get("workers")
+        if not isinstance(rows, list):
+            raise ValueError("JobQueue 未返回 Worker 列表，请核对 Master 地址及接口版本")
+        workers = []
+        for row in rows:
+            if (not isinstance(row, dict) or not isinstance(row.get("hostname"), str)
+                    or row.get("status") not in ("ONLINE", "OFFLINE", "DRAINED")):
+                raise ValueError("JobQueue Worker 列表格式无效，请核对接口版本")
+            hostname = row["hostname"].strip()
+            if not re.fullmatch(r"[\w.-]{1,253}", hostname) or self._token in hostname:
+                hostname = "名称不可用"
+            cores = row.get("core_capacity", row.get("cpu_cores"))
+            ram = row.get("total_ram_gb")
+            workers.append(dict(hostname=hostname, status=row["status"], online=row["status"] == "ONLINE",
+                                versions=_ansys_versions(row.get("solvers")),
+                                cores=cores if type(cores) is int and 0 < cores <= 2**31 - 1 else None,
+                                memoryGB=round(ram, 2) if type(ram) in (int, float) and 0 < ram <= 2**31 - 1 else None))
+        workers.sort(key=lambda w: not w["online"])
+        return dict(workers=workers[:50], online=sum(w["online"] for w in workers), total=len(workers))
 
     def submit(self, archive: Path, *, name, entry, mode, cores, memory_gb, solver_version, queue,
                selector="", timeout_sec=3600) -> dict:

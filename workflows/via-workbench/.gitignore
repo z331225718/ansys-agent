@@ -3,5 +3,6 @@ __pycache__/
 /native-runtime.local.json
 /capacity.local.json
 /jobqueue.local.json
+/jobqueue.token.local.dpapi
 /capacity.sqlite3*
 /jobqueue/

@@ -94,6 +94,53 @@ class ClientTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 jq.Client(self.client.server, token)
 
+    def test_probe_one_authenticated_get_and_filtered_worker_summary(self):
+        self.http.reply = {"workers": [
+            dict(hostname="node-2", status="DRAINED", cpu_cores=8, total_ram_gb=16,
+                 solvers={"ansys": dict(installed=False, version="2025.2")}),
+            dict(hostname="node-1", status="ONLINE", cpu_cores=32, core_capacity=12,
+                 total_ram_gb=63.968, available_cores=6, ip_address="10.0.0.1",
+                 solvers={"ansys": dict(installed=True, version="2026 R1", cmd_template=TOKEN)}),
+            dict(hostname="node-3", status="ONLINE",
+                 solvers={"ansys": dict(installed=True, exe=r"D:\private\v252\ansysedt.exe")}),
+            dict(hostname=TOKEN, status="OFFLINE", cpu_cores=True, total_ram_gb=float("inf"),
+                 solvers={"ansys": dict(installed=True, version=TOKEN)})],
+            "jobs": [JOB], "token": TOKEN}
+        result = self.client.probe()
+        (method, path, headers, data), = self.http.calls
+        self.assertEqual((method, path, data), ("GET", "/api/workers", b""))
+        self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
+        self.assertEqual(result, dict(total=4, online=2, workers=[
+            dict(hostname="node-1", status="ONLINE", online=True, versions=["2026.1"], cores=12, memoryGB=63.97),
+            dict(hostname="node-3", status="ONLINE", online=True, versions=["2025.2"], cores=None, memoryGB=None),
+            dict(hostname="node-2", status="DRAINED", online=False, versions=[], cores=8, memoryGB=16),
+            dict(hostname="名称不可用", status="OFFLINE", online=False, versions=[], cores=None, memoryGB=None)]))
+
+    def test_probe_limits_and_empty_cluster(self):
+        self.http.reply = {"workers": []}
+        self.assertEqual(self.client.probe(), dict(total=0, online=0, workers=[]))
+        self.http.reply = {"workers": [dict(status="OFFLINE", hostname="down")] +
+                           [dict(status="ONLINE", hostname=f"node-{i}") for i in range(53)]}
+        view = self.client.probe()
+        self.assertEqual((view["total"], view["online"], len(view["workers"])), (54, 53, 50))
+        self.assertTrue(all(w["online"] for w in view["workers"]))
+        with patch.object(jq, "_MAX_PROBE", 50), self.assertRaisesRegex(ValueError, "大小限制"):
+            self.client.probe()
+
+    def test_probe_rejects_invalid_auth_redirect_and_unrelated_response_without_echo(self):
+        for code, message in ((401, "令牌"), (403, "权限"), (307, "307"), (404, "404"), (None, "无法连接")):
+            self.http.code, self.http.reply = code, TOKEN.encode()
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, message) as raised:
+                self.client.probe()
+            self.assertNotIn(TOKEN, str(raised.exception))
+        self.assertEqual([call[1] for call in self.http.calls], ["/api/workers"] * 5)
+        self.http.code = 200
+        for body in ({"job": JOB}, {"workers": TOKEN}, {"workers": [None]}, {"workers": [{"status": TOKEN}]}):
+            self.http.reply = body
+            with self.subTest(body=body), self.assertRaises(ValueError) as raised:
+                self.client.probe()
+            self.assertNotIn(TOKEN, str(raised.exception))
+
     def test_upload_contract(self):
         self.assertEqual(self.submit(), JOB)
         (method, path, headers, data), = self.http.calls

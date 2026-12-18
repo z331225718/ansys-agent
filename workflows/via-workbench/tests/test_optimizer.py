@@ -183,6 +183,21 @@ class OptimizerTests(unittest.TestCase):
             self.request(first)
         self.assertEqual(self.request(second)["state"], "requested")
 
+    def test_first_run_lock_checks_redirects_under_an_existing_parent(self):
+        parent = self.root / "optimizations"
+        manager = via_queue.Manager(self.root)
+        ident = "d" * 32
+        original = Path.resolve
+        def redirect(path, *args, **kwargs):
+            if path == parent / ident:
+                self.assertTrue(parent.is_dir())
+                return parent / "redirected"
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "resolve", redirect), self.assertRaisesRegex(ValueError, "不可为链接"):
+            with optimizer._exclusive(manager, ident):
+                self.fail("不应在重定向后的计划目录加锁")
+        self.assertFalse((parent / ident).exists())
+
     def test_parallel_requires_distinct_owners_and_isolates_failure(self):
         a, b = self.grant(child="left"), self.grant("B", child="right")
         self.request(a)

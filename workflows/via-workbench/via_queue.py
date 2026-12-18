@@ -19,7 +19,8 @@ import capacity
 import case_control as cases
 import configs
 from evidence import require
-from jq_client import Client, normalize_server
+from jq_client import Client
+from queue_config import CONFIG, dispatch_token, settings
 from serve import record_lock
 import workflow
 
@@ -27,25 +28,6 @@ import workflow
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED"}
 REMOTE = TERMINAL | {"QUEUED", "DISPATCHED", "RUNNING", "STAGE_OUT", "RECONCILING"}
 PUBLIC = ("id", "intentId", "version", "mode", "state", "jobId", "detail", "fetched", "updated", "closed")
-CONFIG = "jobqueue.local.json"
-
-
-def settings(root):
-    try:
-        raw = json.loads((root / CONFIG).read_bytes())
-    except (OSError, ValueError):
-        raise ValueError("请在工作台记录目录配置 jobqueue.local.json") from None
-    require(isinstance(raw, dict) and set(raw) <= {"server", "queue", "solverVersion", "allowReal", "timeoutSec"},
-            "队列配置字段不正确，令牌应放入 VIA_JOBQUEUE_TOKEN 环境变量")
-    server = normalize_server(raw.get("server"))
-    queue = raw.get("queue", "normal")
-    version = raw.get("solverVersion", "2026.1")
-    real = raw.get("allowReal", False)
-    require(queue in ("high", "normal", "batch") and isinstance(version, str)
-            and re.fullmatch(r"20\d{2}\.[12]", version) and type(real) is bool, "请核对队列、求解器版本和授权配置")
-    timeout = raw.get("timeoutSec", 3600)
-    require(type(timeout) is int and 60 <= timeout <= 86400, "求解执行时限应为 60 至 86400 秒")
-    return dict(server=server, queue=queue, solverVersion=version, allowReal=real, timeoutSec=timeout)
 
 
 def dashboard(root, db):
@@ -254,6 +236,8 @@ class Manager:
             digest = workflow.sha(archive)
             with self.locked() as db:
                 t = _check_intent(db, ident, revision, ticket, version)
+                require(settings(self.root) == config and capacity.demand(self.root, "solve") == demand,
+                        "封包期间队列配置或配额已变更，请重新核对")
                 archive.replace(folder / "input.zip")
                 for item in (t["intent"], t["attempts"][-1]):
                     item.update(queueManaged=True, queueMode=mode, queueTarget=selector, queueInstance=config["server"])
@@ -271,7 +255,7 @@ class Manager:
     def _connect(self, job):
         config = settings(self.root)
         require(config["server"] == job["server"], "队列实例已变化，请恢复原服务地址后核对")
-        client = self.client or Client(config["server"], os.environ.get("VIA_JOBQUEUE_TOKEN", ""))
+        client = self.client or Client(config["server"], dispatch_token(self.root, config["server"]))
         require(client.server == job["server"], "队列客户端地址不匹配")
         return client, config
 

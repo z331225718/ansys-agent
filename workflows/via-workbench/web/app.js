@@ -191,6 +191,7 @@ function updateQueue(){
       ${result||j.detail||updated?`<p>${esc([result,j.detail,updated].filter(Boolean).join(' · '))}</p>`:''}</li>`
   }).join('');
   $('#queue-overview').innerHTML=[
+    q.runner?.state==='running'?tag('优化调度中','green'):q.runner?.state==='failed'?tag('调度异常','amber'):'',
     waiting?tag('本机排队 '+waiting,'amber'):'',
     q.configured||live?'JobQueue 在途 '+live+' 项':q.error?'JobQueue':'JobQueue 未配置',
     alerts?tag(alerts+' 项待关注','amber'):'',
@@ -204,7 +205,7 @@ function updateQueue(){
       ${waiting?'<p>按申请时间编号，资源满足后可执行。</p>':''}
       ${reservations?`<ul id="queue-reservations">${reservations}</ul>`:!q.error?'<p>暂无占用或排队任务</p>':''}</section>
     <section><h2>JobQueue <small>只读${jobs.length>live?' · 含最近结束的 '+(jobs.length-live)+' 项':''}</small></h2>
-      ${q.configured?'<p>页面只读本机记录，远端状态由队列工具同步。</p>':!q.error?'<p>未配置 JobQueue，仍可使用本机建模。</p>':''}
+      ${q.configured?'<p>这里显示本机记录，远端状态由调度器同步。</p>':!q.error?'<p>未配置 JobQueue，仍可使用本机建模。</p>':''}
       ${records?`<ul id="queue-jobs">${records}</ul>`:q.configured&&!q.error?'<p>暂无作业</p>':''}</section>`;
   for(const [id,offset] of offsets)if(offset&&$(id))$(id).scrollTop=offset
 }
@@ -342,10 +343,11 @@ const caseDesk=(()=>{
   function page(){
     return `<main id="case-center">
       <div class="case-heading"><div><h1>任务总控</h1><p>勾选建模任务，在 DSH 开启团队协作。每批 1–${teamLimit} 项，每个子会话负责一项。</p></div>
-        <div class="actions">${btn('reload','刷新','sync','plain')}${btn('cases-dispatch','手动分派','list')}${btn('cases-team','交给 DSH 团队','cases','primary')}</div></div>
+        <div class="actions">${btn('reload','刷新','sync','plain')}${btn('queue-settings','JobQueue 配置','settings')}${btn('cases-dispatch','手动分派','list')}${btn('cases-team','交给 DSH 团队','cases','primary')}</div></div>
       <details id="case-queue" class="panel" hidden>
         <summary><strong>资源与队列</strong><span id="queue-budget"></span><span id="queue-overview"></span>${icon('down')}</summary>
         <div id="queue-info"></div>
+        <div class="jq-tools"><span>连接服务器，查看在线 Worker 和本机并发预算</span>${btn('queue-settings','配置与测试','settings')}</div>
       </details>
       ${optimizationDesk.page()}
       <section class="panel">
@@ -835,6 +837,8 @@ function click(op,button){
   if(hasModelEdits()&&!['close','history','details','menu','export'].includes(op)&&!op.startsWith('stage'))
     return notify('请先保存本项或放弃修改，再继续操作。');
   if(op==='close')return modal.close();
+  if(op==='queue-settings')return queueSettings.open();
+  if(op.startsWith('jq-'))return; // Bound directly inside the settings dialog.
   if(op==='reload')return request(null,{},'已重新读取本地记录');
   if(op.startsWith('cases-'))return caseDesk.click(op.slice(6),button);
   if(op.startsWith('opt-'))return optimizationDesk.click(op.slice(4));
@@ -965,6 +969,7 @@ modal.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
 modal.addEventListener('submit',e=>{
  e.preventDefault();
  if(busy)return;
+ if(e.target.dataset.op==='queue-settings')return queueSettings.save(e.target);
  if(e.target.dataset.op.startsWith('mi-'))return modelInputs.submit(e.target);
  if(e.target.dataset.op.startsWith('boards-'))return boards.submit(e.target);
  const fields=Object.fromEntries(new FormData(e.target));

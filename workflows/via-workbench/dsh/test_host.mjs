@@ -557,8 +557,17 @@ test("loopback panel filters routes and embeds only same-origin UI", async t => 
   assert.equal((await send("/ui/model-inputs.js")).status,200);
   assert.equal((await send("/ui/model-inputs.css")).status,200);
   assert.equal((await send("/ui/boards.js")).status,200);
+  assert.equal((await send("/ui/queue-settings.js")).status,200);
+  assert.equal((await send("/ui/queue-settings.css")).status,200);
   assert.equal((await send("/ui/api/summary")).status,404);
   const headers = {host:"127.0.0.1:7890","x-via-workbench":"1","content-type":"application/json"};
+  const settings=await send("/ui/api/action","POST",headers,"127.0.0.1",{action:"queueConfigRead"});
+  assert.equal(settings.status,200);
+  const panel=JSON.parse(settings.body);
+  assert.equal(panel.tokenSaved,false);
+  assert.equal(panel.runner.state,"stopped");
+  assert.equal(panel.config.allowReal,false);
+  assert.equal((await send("/ui/api/action","POST",headers,"127.0.0.1",{action:"queueConfigStart"})).status,400);
   assert.equal((await send("/ui/api/action","POST",{...headers,origin:"https://other.test"})).status,403);
   assert.equal((await send("/ui/api/action","OPTIONS",headers)).status,404);
   const forwarded = await send("/ui/api/action","POST",headers,"127.0.0.1",{

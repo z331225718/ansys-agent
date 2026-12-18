@@ -25,8 +25,13 @@ def _policy(root):
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         raw = {}
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"无法读取 capacity.local.json，{exc}") from exc
+    except (OSError, ValueError, RecursionError):
+        raise ValueError("无法读取 capacity.local.json，请核对格式和访问权限") from None
+    return validate_policy(raw)
+
+
+def validate_policy(raw):
+    """面板保存前与调度器读取时使用同一套默认值及上限。"""
     if not isinstance(raw, dict) or raw.keys() - DEFAULTS.keys():
         raise ValueError("capacity.local.json 只接受 limits、build 和 solve")
     policy = {}
@@ -69,6 +74,15 @@ def _rows(db):
     if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone():
         return []
     return db.execute("SELECT * FROM jobs ORDER BY rowid").fetchall()
+
+
+@contextmanager
+def edit_policy(root):
+    """与跨进程申请容量串行，确保检查后到配置落盘前没有新占用。"""
+    with _transaction(root, write=True) as db:
+        if _rows(db):
+            raise ValueError("资源正在使用或排队，请等当前批次收尾后修改配额")
+        yield
 
 
 def _usage(rows, policy):

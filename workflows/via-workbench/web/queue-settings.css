@@ -1,0 +1,53 @@
+/* JobQueue is configured locally. Keep the credential input in the dialog only. */
+.jq-tools,.jq-heading,.jq-secret-note,.jq-check{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.jq-tools{padding:10px 18px;border-top:1px solid var(--line);background:#f8fafb;font-size:12px}
+.case-heading .actions{flex-wrap:wrap}
+dialog:has([data-op="queue-settings"]){width:min(640px,96vw);scroll-padding-block:72px 100px}
+[data-op="queue-settings"] .dialog-body{padding-block:0;gap:0}
+.jq-section{display:grid;grid-template-columns:minmax(0,1fr);gap:11px;padding:16px 0;overflow-wrap:anywhere}
+.jq-section+.jq-section{border-top:1px solid var(--line)}
+.jq-section h3{font-size:14px;margin:0}
+.jq-section .tick{line-height:1.55;cursor:pointer}
+.jq-section .tick input{margin:0}
+.jq-section p,.jq-feedback{font-size:12px;line-height:1.6}
+.jq-section .banner{margin:0;padding:9px 12px}
+.jq-section .jq-warning,.jq-feedback.jq-warning{color:#994807}
+.jq-section .jq-warning{padding:7px 10px;background:#fff8e7;border-radius:7px}
+.jq-secret-note{margin-top:-5px}
+.jq-secret-note .tick{font-size:12px;color:#904327}
+.jq-check{justify-content:flex-start}
+.jq-check p,.jq-feedback{flex:1;min-width:130px}
+.jq-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.jq-grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.jq-grid label,.jq-grid input,.jq-grid select{min-width:0}
+.jq-section .btn:disabled,[data-op="queue-settings"] .btn:disabled{color:#6a8090;background:#edf1f4;border-color:#e1e8ed;cursor:default}
+.jq-section :disabled:not(button){background:#f4f7fa;color:#4e6474}
+.jq-budget{border-radius:8px;border:1px solid var(--line);font-size:13px;background:#f7fafb}
+.jq-budget summary{padding:11px 13px;cursor:pointer;color:#254659;font-weight:600}
+.jq-budget summary span{float:right;color:#536d7c;font-weight:400;font-size:12px}
+.jq-budget[open] summary{border-bottom:1px solid var(--line)}
+.jq-budget .jq-grid,.jq-budget p{margin:10px 12px}
+.jq-budget label{font-size:12px}
+#jq-result:empty,.jq-feedback:empty{display:none}
+.jq-workers{border-radius:9px;border:1px solid #bddfd9;overflow:hidden;font-size:12px}
+.jq-workers .jq-heading{background:#e6f6f1;color:#096257;padding:9px 12px}
+.jq-workers ul{padding:0;margin:0;max-height:170px;overflow:auto;list-style:none}
+.jq-workers li{display:grid;grid-template-columns:minmax(0,1.3fr) auto minmax(0,1fr);gap:6px 14px;align-items:center;padding:9px 12px}
+.jq-workers li+li{border-top:1px solid var(--line)}
+.jq-workers li div:first-child{display:flex;align-items:center;gap:7px}
+.jq-workers li .tag{flex:none}
+.jq-workers p{margin:6px 10px}
+.jq-feedback{margin-right:auto;overflow-wrap:anywhere;color:#006459}
+[data-op="queue-settings"] footer{flex-wrap:wrap;z-index:1}
+@media(max-width:550px){
+ .jq-tools{padding:10px 14px}
+ .jq-section{gap:10px;padding:14px 0}
+ .jq-grid{gap:6px}
+ .jq-grid label{font-size:12px}
+ .jq-grid label input:not([type=checkbox]),.jq-grid label select{padding:8px 5px}
+ .jq-workers li{grid-template-columns:minmax(0,1fr) auto}
+ .jq-workers li div:last-child{grid-column:1/-1}
+ .jq-budget .jq-grid,.jq-budget p{margin:9px 8px}
+ [data-op="queue-settings"] footer{padding:10px 14px;gap:8px}
+ .jq-feedback{flex-basis:100%}
+}

@@ -33,6 +33,8 @@ ASSETS = {
     "/model-inputs.css": ("model-inputs.css", "text/css"),
     "/boards.js": ("boards.js", "text/javascript"),
     "/boards.css": ("boards.css", "text/css"),
+    "/queue-settings.js": ("queue-settings.js", "text/javascript"),
+    "/queue-settings.css": ("queue-settings.css", "text/css"),
 }
 MAX_BODY = 6 * 1024 * 1024
 XML = "application/xml; charset=utf-8"
@@ -121,10 +123,17 @@ class WorkbenchServer(ThreadingHTTPServer):
     workbench: Workbench
 
     def __init__(self, port: int):
+        from queue_runner import Runner
         self.build = disk_build()
         self.lock = threading.Lock()
         self.picker = threading.Lock()
+        self.queue_probe = threading.Lock()
+        self.runner = Runner()
         super().__init__(("127.0.0.1", port), Handler)
+
+    def server_close(self):
+        self.runner.close()
+        super().server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -175,6 +184,8 @@ class Handler(BaseHTTPRequestHandler):
                 if compact:
                     from sync import summary
                     state = summary(state)
+                elif isinstance(state.get("queue"), dict):
+                    state["queue"]["runner"] = self.server.runner.status()
             except ValueError as exc:
                 status, state = 400, {"error": str(exc) or "操作参数无效"}
             else:
@@ -182,6 +193,53 @@ class Handler(BaseHTTPRequestHandler):
             # Capture mutable state before allowing another request to modify it.
             data = json.dumps(state, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self._send(status, data, JSON)
+
+    def _queue_settings(self, body):
+        """Human panel only. Keep credentials out of task actions, state, summaries and logs."""
+        from queue_config import read, save, probe
+        host = self.server
+        if getattr(host, "dsh", False):
+            trusted = bool(getattr(host, "host_key", None)) and self.headers.get("X-Via-Host") == host.host_key
+        else:
+            trusted = self.headers.get("X-Via-Workbench") == "1"
+        if not trusted or self.headers.get("Sec-Fetch-Site") == "cross-site":
+            return self._error(403, "请从本机工作台配置 JobQueue")
+        op = body["action"]
+        wb = host.workbench
+        try:
+            if op == "queueConfigProbe":
+                # Never hold the workspace or record lock across the remote GET.
+                if not host.queue_probe.acquire(blocking=False):
+                    return self._error(409, "正在测试连接，请稍后重试")
+                try:
+                    result = probe(wb.root, body)
+                finally:
+                    host.queue_probe.release()
+            elif op == "queueConfigStop":
+                result = host.runner.stop()
+            elif op == "queueConfigStatus":
+                result = host.runner.status()
+            else:
+                with host.lock, record_lock(wb.root):
+                    if op == "queueConfigRead":
+                        result = dict(read(wb.root), runner=host.runner.status())
+                    elif op == "queueConfigSave":
+                        if host.runner.status()["state"] in ("running", "stopping"):
+                            raise ValueError("请先停止本机优化调度，等待当前轮询结束后再保存")
+                        result = dict(save(wb.root, wb.read(), body), runner=host.runner.status())
+                    elif op == "queueConfigStart":
+                        data = read(wb.root)
+                        if (not data["configured"] or not data["tokenSaved"] or body.get("confirm") is not True
+                                or body.get("stamp") != data["stamp"] or body.get("server") != data["config"]["server"]):
+                            raise ValueError("请先保存服务器和令牌，重新核对配置并确认启动")
+                        result = host.runner.start(wb.root, wb.project_root, data["config"]["server"])
+                    else:
+                        return self._error(400, "未知的 JobQueue 配置操作")
+        except ValueError as exc:
+            return self._error(400, str(exc))
+        except (OSError, RuntimeError):
+            return self._error(500, "无法完成 JobQueue 操作，请核对记录目录权限和本机调度状态")
+        self._send(200, json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8"), JSON)
 
     def _action(self):
         if (len(self.headers.get_all("Content-Type", [])) != 1
@@ -207,6 +265,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "请求内容必须为有效的 UTF-8 JSON")
         if not isinstance(body, dict) or not isinstance(body.get("action"), str) or not body["action"].strip():
             return self._error(400, "请在请求中提供操作名称 action")
+        if body["action"].startswith("queueConfig"):
+            if len(raw) > 16384:
+                return self._error(413, "JobQueue 配置过大")
+            return self._queue_settings(body)
         if body["action"] == "optimizeRun" and (not getattr(self.server, "dsh", False) or
                 self.headers.get("X-Via-Host") != self.server.host_key):
             return self._error(403, "请由 DSH 根会话或其专用子会话发起")

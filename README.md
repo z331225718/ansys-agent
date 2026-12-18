@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**1.6.2 · 切板前查看 GND 孔**　[下载离线包](downloads/HFSS-Via-Workbench-1.6.2.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装) · [地孔图例与旧板补读](workflows/via-workbench/README.md#裁剪预览中的地孔)
+**1.7.0 · JobQueue 配置面板**　[下载离线包](downloads/HFSS-Via-Workbench-1.7.0.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装) · [连接服务器和启停调度](workflows/via-workbench/JOBQUEUE.md#使用配置面板)
+
+打开「任务总控 → JobQueue 配置」，输入 Master 地址与 API Token，即可测试连接、查看在线 Worker 和设置并发预算。令牌可由 Windows 当前用户加密保存。保存不会上传工程或启动求解。在面板另行确认「启动调度」后，工作台才会推进已授权且由 DSH 分派的优化计划。
+
+**1.6.2 · [切板前查看 GND 孔](workflows/via-workbench/README.md#裁剪预览中的地孔)**
 
 新建优化目标或调整裁剪框时，「显示 GND 孔」默认开启。金色实线环标出框内孔位，虚线环标出框外 0.5 mm 内的孔位，红环表示孔心压线。悬停查看网名、坐标和跨层。同一位置的叠孔合并计数。
 

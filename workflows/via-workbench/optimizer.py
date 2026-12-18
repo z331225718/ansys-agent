@@ -137,6 +137,7 @@ def authorize(root, ident, revision, plan, *, allow_real=False, project_root=Non
              design=design, setup=setup, frozen=t["frozen"], cycle=t["cycleId"], frozenHash=t["frozenHash"])
     with manager.locked() as db:
         _eligible(db, ident, revision)
+        require(via_queue.settings(manager.root) == config, "授权核对期间队列配置变化，请重新核对服务器")
         plans = db.setdefault("optimizations", {})
         if ident in plans:
             require(plans[ident]["state"] in FINAL, "本案已有未结束的授权")
@@ -296,7 +297,12 @@ def _collect(t, p, result, review):
 @contextmanager
 def _exclusive(manager, run_id):
     require(re.fullmatch(r"[0-9a-f]{32}", run_id), "计划编号无效")
-    directory = manager.root / "optimizations" / run_id
+    # Ensure concurrent first polls resolve a missing run under a stable parent.
+    # On Windows a parent appearing during resolve() can change the path prefix.
+    parent = manager.root / "optimizations"
+    parent.mkdir(exist_ok=True)
+    require(parent.resolve() == parent, "计划目录不可为链接")
+    directory = parent / run_id
     require(directory.resolve() == directory, "计划目录不可为链接")
     with record_lock(directory):
         yield
