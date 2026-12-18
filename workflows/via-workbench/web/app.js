@@ -83,7 +83,7 @@ async function request(action=null,fields={},success=''){
   }finally{busy=false}
 }
 const currentNode=()=>db.dag.nodes.find(n=>n.id===db.dag.current);
-const verification=()=>t.verification==='native'?'已重开回读并通过 Validate':t.verification==='digest'?'已核对文件摘要':t.verification==='manual'?'人工登记':'核验来源未记录';
+const verification=()=>t.verification==='reviewed'?(t.signed?'人工签收手改版':'手改版待签收'):t.verification==='native'?'生成版已通过 Validate':t.verification==='digest'?'已核对文件摘要':t.verification==='manual'?'人工登记':'核验来源未记录';
 // Build checks are independent of project state. A refresh never happens automatically.
 const uiMeta=$('meta[name="via-ui"]');
 const releaseValue=v=>/^\d+\.\d+\.\d+(?:[-.][\w.-]+)?$/.test(v||'')?v:'未知';
@@ -755,10 +755,14 @@ function renderPage(){
   if(stage==='model')return modelInputs.render(active);
   if(stage==='review'){
     const actions=btn('approve','审模通过','check','primary')+btn('return','退回返工');
-    return `<div class="columns"><section class="panel">${head('建模检查',tag(t.steps.length+' / 7'))}
+    const built=t.local&&['native','reviewed'].includes(t.verification);
+    return `<div class="columns"><section class="panel">${head(built?'生成版建模检查':'建模检查',tag(t.steps.length+' / 7'))}
       <div class="inner">${db.modeling.map((s,i)=>`<div class="step ${t.steps[i]?'complete':''}"><b>${t.steps[i]?icon('check'):i+1}</b><div>${esc(s)}<small>${esc(t.steps[i])}</small></div></div>`).join('')}</div></section>
       <section class="panel">${head('送审资料')}<div class="inner">
-        ${active?`<p>请检查最终 AEDT 模型 <b>${esc(t.version)}</b>。通过后进入配置预检，求解需另行授权。</p>`:''}
+        ${active&&built?`<p>可在 AEDT 中删线或精简叠层。请原位保存并关闭工程。</p>
+          <p>点击「审模通过」后，优化将使用<b>当前保存的工程和配套 AEDB</b>。原 Validate 记录只对应生成版。</p>
+          <p>通过后进入配置预检，求解需另行授权。</p>`:
+          active?`<p>请检查最终 AEDT 模型 <b>${esc(t.version)}</b>。通过后进入配置预检，求解需另行授权。</p>`:''}
         ${active?`<div class="actions trial-actions">${actions}</div>`:''}
         ${details()}</div></section></div>`
   }
@@ -902,6 +906,8 @@ function click(op,button){
     }
     if(initial&&!fast&&db.modelPlan.readyKeys.includes('setup')&&modelInputs.usingPreset())
       instruction+='\n第七步使用内置 112G SerDes 预设（serdes112g），无需索取脚本或手填扫频参数。若已有求解设置冲突，请保留原设置并告知我。';
+    if(t.verification==='reviewed'&&t.signed)
+      instruction+='\n请以工程师签收的手改版及其配套 AEDB 为基准。原始 Validate 回读只对应生成版，请重新核对保留的层、网络、端口和参考面。';
     const prompt=lead+'\n'+instruction;
     const readiness=fast?tag('快速建模已就绪 · 仅到 Validate','green'):
       initial&&db.nativePlan?.reason?`<p>快速建模暂不可用。${esc(db.nativePlan.reason)}</p>`:'';

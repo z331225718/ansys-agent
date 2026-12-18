@@ -20,7 +20,7 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     model_inputs.py model-inputs.example.xml web/model-inputs.js web/model-inputs.css
     tests/test_model_inputs.py tests/test_model_flow.py
     boards.py project_paths.py board_jobs.py board_native.py board_ground.py web/boards.js web/boards.css
-    tests/test_board_ground.py tests/test_ground_ui.py
+    tests/test_board_ground.py tests/test_ground_ui.py tests/test_trace_width_ui.py
     web/index.html web/app.js web/style.css web/geometry.js web/geometry.css
     dag.py web/dag.js web/dag.css
     dsh/README.md dsh/package.json dsh/cordis.patch.yml dsh/client.js dsh/index.js
@@ -36,6 +36,8 @@ SKILLS = {
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**1.8.0** 选择目标时可填写[裁剪前 P/N 单根线宽](workflows/via-workbench/README.md#裁剪前设置线宽)，留空保留原宽。快速建模后允许人工编辑工程，原位保存并关闭后点击[审模通过](workflows/via-workbench/README.md#签收手工修改的模型)，后续优化以签收时的文件为准。
 
 **1.7.4** [叠层导入预检](workflows/via-workbench/README.md#叠层导入预检)核对源板、裁剪副本与 XML 的导体层数。DSH 收到明确失败会立即返回。预检、导入或崩溃后等待超时，请先核对进程和工程锁。请完整升级桌面插件并重启 DSH。
 

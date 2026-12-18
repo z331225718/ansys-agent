@@ -106,22 +106,57 @@ const boards=(()=>{
     const source=db.boards?.find(b=>b.id===item.boardId);
     return [item.name,source?.project||item.project,source?.name,item.interface].filter(Boolean).join(' · ')
   }
+  const widthLabel=width=>width?`每根 ${width} mm`:'沿用源板线宽';
+  function widthField(value=''){
+    return `<div class="source-width">
+      ${field('P/N 单根线宽（选填）','traceWidthMm','留空沿用源板线宽',false,'text',value,
+        'inputmode="decimal" autocomplete="off" maxlength="32" aria-describedby="width-hint"')}
+      <label>单位<select name="traceWidthUnit"><option>mm</option><option>mil</option></select></label>
+      <output aria-live="polite"></output>
+      <p id="width-hint">填入目标阻抗对应的单根线宽。裁剪前仅修改副本中经过选区的 P/N 走线（Path），两根等宽。焊盘和多边形铜皮不变。</p>
+    </div>`
+  }
+  function widthMm(raw,unit){
+    if(typeof raw!=='string')return null;
+    const value=raw.trim();
+    if(!value)return '';
+    if(value.length>32||!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)||!(Number(value)>0))return null;
+    if(unit==='mm')return value;
+    if(unit!=='mil')return null;
+    // 1 mil = 254/10000 mm。保留输入精度，避免浮点尾数或科学计数法。
+    const [integral,fraction='']=value.split('.'),scale=fraction.length+4;
+    const digits=(BigInt(integral+fraction)*254n).toString().padStart(scale+1,'0');
+    const mm=(digits.slice(0,-scale)+'.'+digits.slice(-scale)).replace(/\.?0+$/,'');
+    return mm.length<=32?mm:null
+  }
+  function bindWidth(){
+    const input=$('.source-width input'),unit=$('.source-width select'),hint=$('.source-width output');
+    function update(){
+      const value=widthMm(input.value,unit.value);
+      hint.textContent=value===null?'请输入大于零的十进制线宽。':value&&unit.value==='mil'?widthLabel(value):'';
+    }
+    input.oninput=unit.onchange=update;
+    update()
+  }
   function handoff(){
     const storage=t.directory?`任务目录 ${t.directory}，请在该目录下的 modeling 文件夹保存新建工程和证据。\n`:'';
     if(!t.boardId)return storage;
     const cut=t.cut?.review?`裁剪作业 ${t.cut.jobId} 已由 ${t.cut.review.reviewer} 复核`:
       t.cut?.status==='ready'&&t.cut.autoVerified?`裁剪作业 ${t.cut.jobId} 已通过原生回读`:
       t.cut?.status==='running'?'裁剪中，请勿重复执行':t.cut?.error||'请核实裁剪状态';
-    return storage+`源板 ${t.sourceFilename}（板次 ${t.boardId}），${t.refdes} · ${t.interface}，P ${t.p} / ${t.pPin}，N ${t.n} / ${t.nPin}，范围 ${formatBox(t.bbox)}。${cut}。请保持整板只读。\n`
+    return storage+`源板 ${t.sourceFilename}（板次 ${t.boardId}），${t.refdes} · ${t.interface}，P ${t.p} / ${t.pPin}，N ${t.n} / ${t.nPin}，范围 ${formatBox(t.bbox)}。P/N 线宽设定为${widthLabel(t.traceWidthMm)}。${cut}。请保持整板只读。\n`
   }
   function cutDetails(cut){
     if(!cut)return '';
     const review=cut.review;
-    return pair('裁剪作业',cut.jobId)+pair('局部副本',cut.aedb)+pair('副本 SHA-256',cut.aedbSha256)+pair('回读证据',cut.evidence)+
+    const widths=Object.entries(cut.traceWidth?.nets||{}).map(([net,item])=>Array.isArray(item?.originalMm)?
+      pair(net+' · 线宽',`${item.originalMm.join(' / ')} → ${cut.traceWidth.targetMm} mm · 已改 ${item.changed} / ${item.paths} 条`):'').join('');
+    return pair('裁剪作业',cut.jobId)+widths+pair('局部副本',cut.aedb)+pair('副本 SHA-256',cut.aedbSha256)+pair('回读证据',cut.evidence)+
       (review?pair('复核人',review.reviewer+' · '+review.time)+pair('复核依据',review.detail):cut.autoVerified?pair('裁剪校验','原生回读通过'):'')
   }
   function details(){
-    return t.boardId?pair('源板',t.sourceFilename)+pair('板次 ID',t.boardId)+pair('源板 SHA-256',t.sourceSha256)+pair('裁剪框',formatBox(t.bbox))+cutDetails(t.cut):''
+    return t.boardId?pair('源板',t.sourceFilename)+pair('板次 ID',t.boardId)+pair('源板 SHA-256',t.sourceSha256)+pair('裁剪框',formatBox(t.bbox))+
+      pair('P/N 线宽设定',widthLabel(t.traceWidthMm))+cutDetails(t.cut):''
   }
 
   function projectFields(){
@@ -419,15 +454,16 @@ const boards=(()=>{
   function cutPage(){
     const {status,aedb,error,verified,evidence}=t.cut||{};
     const active=t.mode==='active',ready=status==='ready'&&verified===true&&aedb&&evidence&&t.cut.jobId&&t.cut.aedbSha256&&
-      t.cut.boardId===t.boardId&&JSON.stringify(t.cut.bbox)===JSON.stringify(t.bbox);
+      t.cut.boardId===t.boardId&&JSON.stringify(t.cut.bbox)===JSON.stringify(t.bbox)&&
+      (t.cut.traceWidthMm||'')===(t.traceWidthMm||'');
     const recut=status==='failed'&&aedb;
     const state=ready?'已回读':status==='running'?'裁剪与回读中':recut?'副本失效 · 需重裁':status==='failed'?'裁剪失败':status?'回读待核实':'待确认范围';
     const editable=active&&(!status||status==='failed');
     return `<div class="columns source-cut">
-      <section class="panel">${head('局部预览',editable||active&&status==='ready'?btn('boards-box','调整范围','edit'): '')}
+      <section class="panel">${head('局部预览',editable||active&&status==='ready'?btn('boards-box','调整范围与线宽','edit'): '')}
         <div class="inner source-plot">${mapPanel(taskData(),t.bbox)}</div></section>
       <section class="panel">${head('局部裁剪',tag(state,ready?'green':'amber'))}<div class="inner">
-        ${pair('目标端',t.refdes+' · '+t.interface)+pair('P 网络',t.p)+pair('N 网络',t.n)}
+        ${pair('目标端',t.refdes+' · '+t.interface)+pair('P 网络',t.p)+pair('N 网络',t.n)+pair('P/N 线宽设定',widthLabel(t.traceWidthMm))}
         ${status==='running'?'<progress aria-label="正在裁剪和回读"></progress><p>本机正在生成独立副本。可切换任务，结果会自动更新。</p>':''}
         ${error?`<div class="banner" role="alert">${esc(error)}</div>`:''}
         ${cutDetails(t.cut)}
@@ -532,9 +568,11 @@ const boards=(()=>{
           return `<label>${label}<select name="${key}" required>${list.length===1?'':'<option value="">选择引脚</option>'}
             ${list.map(pin=>`<option value="${esc(pin.pin)}">${esc(coord(pin))}</option>`).join('')}</select></label>`
         };
-        $('#pins').innerHTML=pinSelect('P 引脚','pPin',pPins)+pinSelect('N 引脚','nPin',nPins)+
-          field('目标名称','name','',true,'text',p+' · '+ref)+field('出线层（选填）','route','',false);
         const same=edit&&p===t.p&&n===t.n&&ref===t.refdes;
+        $('#pins').innerHTML=pinSelect('P 引脚','pPin',pPins)+pinSelect('N 引脚','nPin',nPins)+
+          widthField(same?t.traceWidthMm:'')+'<div class="grid2">'+
+          field('目标名称','name','',true,'text',p+' · '+ref)+field('出线层（选填）','route','',false)+'</div>';
+        bindWidth();
         if(same){
           for(const key of ['pPin','nPin','route','name'])form.elements.namedItem(key).value=t[key]||''
         }
@@ -550,7 +588,7 @@ const boards=(()=>{
           const initial=same&&a.pin===t.pPin&&b.pin===t.nPin?t.bbox:candidate(data,1);
           plot.innerHTML=mapPanel(data,initial,true);bindMap(plot,data,initial,true)
         };
-        for(const el of $('#pins').querySelectorAll('select'))el.onchange=draw;
+        for(const key of ['pPin','nPin'])form.elements.namedItem(key).onchange=draw;
         draw()
       };
       if(edit){
@@ -595,14 +633,16 @@ const boards=(()=>{
     if(op==='boards-target')return targetDialog();
     if(op==='boards-edit-target')return targetDialog(true);
     if(op==='boards-box'){
-      const notice=t.cut?.status==='ready'?'<p class="banner">保存新范围后将返回裁剪步骤。当前副本保留在裁剪记录中，请按新范围重新执行裁剪。</p>':'';
-      box('调整裁剪范围',notice+`<div class="source-plot">${mapPanel(taskData(),t.bbox,true)}</div>`,'保存范围',op);
+      const notice=t.cut?.status==='ready'?'<p class="banner">修改范围或线宽后需要重新裁剪。当前副本会保留在裁剪记录中。</p>':'';
+      box('调整裁剪范围与线宽',notice+widthField(t.traceWidthMm)+`<div class="source-plot">${mapPanel(taskData(),t.bbox,true)}</div>`,'保存设置',op);
+      bindWidth();
       return bindTaskMap($('#form .source-plot'),true)
     }
     if(op==='boards-cut')return box('确认执行 Cutout',pair('源板',t.sourceFilename)+pair('目标',t.name)+pair('器件端',t.refdes+' · '+t.interface)+
-      pair('P / N',t.p+' / '+t.n)+pair('左下 → 右上',formatBox(t.bbox))+
+      pair('P / N',t.p+' / '+t.n)+pair('左下 → 右上',formatBox(t.bbox))+pair('裁剪前 P/N 线宽',widthLabel(t.traceWidthMm))+
+      (t.traceWidthMm?'<p>先在副本中等宽调整两网经过选区的 Path。仅由多边形构成的走线无法直接改宽，届时将停止裁剪。</p>':'')+
       '<p>将启动本机原生裁剪，生成独立 AEDB 并重开核实。不会修改整板或启动求解。</p>'+
-      check('scope','已核对差分极性、引脚和范围，确认只处理该端',true),'执行裁剪',op)
+      check('scope','已核对差分极性、引脚、范围和线宽，确认只处理该端',true),'执行裁剪',op)
   }
   function submit(form){
     const fields=Object.fromEntries(new FormData(form));
@@ -616,11 +656,13 @@ const boards=(()=>{
     if(op==='boards-import')return upload(form,fields);
     const boardId=db.board.id;
     if(op==='boards-cut')return request('boardCut',{boardId});
+    const traceWidthMm=widthMm(fields.traceWidthMm,fields.traceWidthUnit);
+    if(traceWidthMm===null)return notify('请输入大于零的十进制线宽，或留空沿用源板线宽。');
     const bbox=[0,1,2,3].map(i=>form.elements.namedItem('edge'+i).valueAsNumber);
-    if(op==='boards-box')return request('boardBox',{boardId,bbox});
+    if(op==='boards-box')return request('boardBox',{boardId,bbox,traceWidthMm});
     if(op==='boards-target'||op==='boards-edit-target'){
       const {name,p,n,refdes,interface:side,pPin,nPin,route}=fields;
-      return request(op==='boards-edit-target'?'editTarget':'boardTarget',{boardId,name,p,n,refdes,interface:side,pPin,nPin,route,bbox})
+      return request(op==='boards-edit-target'?'editTarget':'boardTarget',{boardId,name,p,n,refdes,interface:side,pPin,nPin,route,bbox,traceWidthMm})
     }
   }
   function bind(){

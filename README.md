@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**1.7.4 · 叠层导入预检**　[下载离线包](downloads/HFSS-Via-Workbench-1.7.4.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**1.8.0 · 裁剪前设置线宽与人工签收**　[下载离线包](downloads/HFSS-Via-Workbench-1.8.0.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+在目标页输入[单根走线宽度](workflows/via-workbench/README.md#裁剪前设置线宽)，裁剪前只调整副本里的目标 P/N 走线。手工删线或精简叠层后，原位保存并关闭工程，点击[审模通过](workflows/via-workbench/README.md#签收手工修改的模型)。配置、优化和 JobQueue 将使用签收时的版本。
+
+**1.7.4 · 叠层导入预检**
 
 上传 XML 时按任务所属板次比对导体层数，快速建模还会在启动 AEDT 前只读检查裁剪副本。旧附件自动复核。导入无响应和 AEDT 意外退出均有独立等待上限。详见[叠层导入预检](workflows/via-workbench/README.md#叠层导入预检)。
 

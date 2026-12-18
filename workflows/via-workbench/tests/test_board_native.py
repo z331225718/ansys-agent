@@ -187,8 +187,8 @@ class BoardNative(unittest.TestCase):
                 native.cut_board(self.full, output, self.target)
         self.assertFalse((self.full / "inside").exists())
 
-    def run_cut(self):
-        db = Mock()
+    def run_cut(self, db=None):
+        db = db or Mock()
         calls = []
 
         @contextmanager
@@ -218,6 +218,120 @@ class BoardNative(unittest.TestCase):
         self.assertEqual(options["custom_extent"], [[1, 1], [5, 1], [5, 5], [1, 5], [1, 1]])
         self.assertTrue(result["verified"])
         self.assertEqual(result["copperCounts"]["GND"], 1)
+        self.assertNotIn("traceWidth", result)
+
+    def trace_board(self):
+        # Native Path.GetWidth returns metres. Clipping can replace a Path with a Polygon.
+        db = Mock(edbpath=str(self.output / "cut.aedb"))
+        db.active_cell.GetName.return_value = self.index["design"]
+        db.stackup.signal_layers = ["TOP"]
+        db.edb_value.side_effect = float
+        extent = db.modeler.shape_to_polygon_data.return_value
+        extent.IsNull.return_value = False
+        extent.GetIntersectionType.side_effect = lambda poly: poly.relation
+        extent.Intersect.side_effect = lambda clips, shapes: shapes
+        nets, paths = {}, {}
+        for name in ("P", "N", "GND"):
+            nets[name] = Mock(Primitives=[])
+            nets[name].GetName.return_value = name
+        db.layout.core.Nets = list(nets.values())
+        for i, (key, net, width) in enumerate((("p", "P", .1), ("n", "N", .15), ("same", "P", .125),
+                                              ("other", "GND", .18), ("pad", "P", .22), ("outside", "P", .3),
+                                              ("mask", "N", .2), ("void", "P", .2), ("negative", "P", .2))):
+            path = paths[key] = Mock(Voids=[])
+            nets[net].Primitives.append(path)
+            path.GetId.return_value = i
+            path.GetLayer.return_value.GetName.return_value = "MASK" if key == "mask" else "TOP"
+            path.GetPrimitiveType.return_value.ToString.return_value = "Polygon" if key == "pad" else "Path"
+            path.IsVoid.return_value = key == "void"
+            path.GetIsNegative.return_value = key == "negative"
+            path.GetWidth.return_value = width / 1000
+
+            def write(value, p=path):
+                p.GetWidth.return_value = value
+                return True
+
+            path.SetWidth.side_effect = write
+            poly = path.GetPolygonData.return_value
+            poly.IsNull.return_value = False
+            poly.relation = {"outside": 0, "n": 3}.get(key, 2)
+            poly.Area.side_effect = lambda p=path: p.GetWidth() * .001
+            bbox = poly.GetBBox.return_value
+            bbox.Item1.X.ToDouble.return_value, bbox.Item2.X.ToDouble.return_value = .002, .003
+            bbox.Item1.Y.ToDouble.return_value = bbox.Item2.Y.ToDouble.return_value = .001 * i
+        self.target["traceWidthMm"] = ".125"
+        converter = SimpleNamespace(convert_py_list_to_net_list=list)
+        modules = patch.dict(sys.modules, {"pyedb.dotnet.database.general": converter})
+        modules.start()
+        self.addCleanup(modules.stop)
+        return db, paths
+
+    def test_width_only_changes_intersecting_signal_paths_in_copy_before_cut(self):
+        db, paths = self.trace_board()
+
+        def cut(**kwargs):
+            self.assertEqual(db.save.call_count, 1)
+            for key in ("p", "n"):
+                paths[key].SetWidth.assert_called_once_with(.000125)
+                self.assertEqual(paths[key].GetWidth(), .000125)
+            for key in set(paths) - {"p", "n"}:
+                paths[key].SetWidth.assert_not_called()
+            paths["n"].GetPrimitiveType.return_value.ToString.return_value = "Polygon"
+            paths["n"].GetWidth.return_value = .000125
+            db.layout.core.Nets[0].Primitives.remove(paths["outside"])
+            return True
+
+        db.cutout.side_effect = cut
+        result, calls, _ = self.run_cut(db)
+        self.assertEqual([readonly for _, readonly in calls], [False, False, True])
+        self.assertEqual((self.full / "edb.def").read_bytes(), b"source")
+        self.assertEqual(result["traceWidth"], dict(targetMm=.125, nets={
+            "P": dict(paths=2, changed=1, originalMm=[.1, .125]),
+            "N": dict(paths=1, changed=1, originalMm=[.15]),
+        }))
+        self.assertIn("0.125 mm", result["evidence"])
+
+    def test_bad_width_and_polygon_only_net_rejected_before_writes(self):
+        for value in ("0", "-1", "nan", ".1mm", "2e3", 0.1, True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                native.cut_board(self.full, self.output, dict(self.target, traceWidthMm=value))
+        self.assertFalse(self.output.exists())
+        db, paths = self.trace_board()
+        paths["n"].GetPrimitiveType.return_value.ToString.return_value = "Polygon"
+        with self.assertRaisesRegex(ValueError, "N.*Path"):
+            self.run_cut(db)
+        paths["p"].SetWidth.assert_not_called()
+        db.cutout.assert_not_called()
+        db.save.assert_not_called()
+
+    def test_write_failure_or_stale_width_after_reopen_stops_before_cut(self):
+        for mode in ("refused", "ignored", "stale"):
+            self.output = self.root / mode
+            db, paths = self.trace_board()
+            if mode == "stale":
+                def revert():
+                    paths["n"].GetWidth.return_value = .00015
+                    return True
+                db.save.side_effect = revert
+            else:
+                paths["n"].SetWidth.side_effect = None
+                paths["n"].SetWidth.return_value = mode == "ignored"
+            with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, "线宽"):
+                self.run_cut(db)
+            db.cutout.assert_not_called()
+
+    def test_changed_clipped_polygon_cannot_pass_as_width_readback(self):
+        db, paths = self.trace_board()
+
+        def cut(**kwargs):
+            db.layout.core.Nets[0].Primitives.remove(paths["outside"])
+            paths["n"].GetPrimitiveType.return_value.ToString.return_value = "Polygon"
+            paths["n"].GetPolygonData.return_value.Area.side_effect = lambda: 1.5e-7
+            return True
+
+        db.cutout.side_effect = cut
+        with self.assertRaisesRegex(RuntimeError, "N.*面积"):
+            self.run_cut(db)
 
     def test_reject_missing_geometry(self):
         self.copper.pop(1)

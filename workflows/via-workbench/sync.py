@@ -95,7 +95,7 @@ def summary(state):
     info["tasks"] = [{k: t[k] for k in ("id", "name", "phase", "mode", "version")}]
     info.update({k: t.get(k) for k in (
         "id", "name", "project", "projectPath", "storageError", "mode", "refdes", "interface", "p", "n", "pins", "route",
-        "model", "version", "design", "signed", "verification", "returned", "steps", "checks", "trial",
+        "model", "version", "design", "signed", "verification", "returned", "steps", "checks", "trial", "traceWidthMm",
         "direction", "cycleId", "intent", "adjustment", "frozenHash", "directory", "stale", "used", "observation", "submission", "frozen", "frozenValues"
     )})
     if phase == 0 and state.get("nativePlan"):
@@ -126,6 +126,8 @@ def summary(state):
     if t.get("signed"):
         info["signoff"] = next((entry for entry in reversed(active_history)
                                if entry["title"].startswith(("签收 ", "导入已审模型"))), None)
+        if t.get("verification") == "reviewed":
+            info["reviewNote"] = "已签收工程师手改后的模型。后续使用签收版。原建模回读与 Validate 仅对应生成版。"
     managed = queue_position(t)
     if managed:
         info["configHint"] = managed[1]

@@ -162,10 +162,67 @@ class FastModelTests(unittest.TestCase):
         self.assertTrue(Path(result["report"]).exists())
         self.assertEqual(self.cut.read_bytes(), b"source")
         workflow.check_source(t, Path(result["model"]))
-        Path(result["model"]).write_text("changed")
-        with self.assertRaisesRegex(ValueError, "变化"):
-            self.act("approve", version=t["version"], model=t["model"], cycleId=t["cycleId"])
-        self.assertTrue(self.act("return", step=1, detail="换叠层")["nativePlan"]["available"])
+        model = Path(t["model"])
+        db = model.with_suffix(".aedb") / "edb.def"
+        args = dict(version=t["version"], model=t["model"], cycleId=t["cycleId"])
+        model.write_bytes(b"reviewed")
+        signed = self.act("approve", **args, sha256={"Initial.aedt": "forged"})["task"]
+        self.assertEqual((signed["phase"], signed["verification"]), (2, "reviewed"))
+        self.assertEqual(signed["generatedSha256"], t["sha256"])
+        self.assertEqual(signed["sha256"]["Initial.aedt"], fast.digest(model))
+        self.assertEqual(signed["history"][-1]["changedFiles"], ["Initial.aedt"])
+        workflow.check_source(signed, model)
+        db.write_bytes(b"fewer layers")
+        with self.assertRaisesRegex(ValueError, "重新审模"):
+            workflow.check_source(signed, model)
+        self.act("back")
+        again = self.act("approve", **args)
+        workflow.check_source(again["task"], model)
+        signoff = fast.sync.summary(again)["signoff"]
+        self.assertEqual(signoff["generatedSha256"], t["sha256"])
+        self.assertEqual(signoff["signedSha256"]["Initial.aedb/edb.def"], fast.digest(db))
+        self.assertEqual(len(signoff["changedFiles"]), 2)
+        returned = self.act("return", step=1, detail="换叠层")
+        self.assertTrue(returned["nativePlan"]["available"])
+        self.assertNotIn("generatedSha256", returned["task"])
+        self.assertEqual(returned["task"]["reviewHistory"][-1]["sha256"], signoff["signedSha256"])
+
+    def test_review_rejects_wrong_binding_locked_incomplete_or_changing_model(self):
+        with patch.object(fast.sync, "call", self.api), patch.object(fast, "build", self.fake_build):
+            fast.run(*self.args)
+        t = self.wb.state()["task"]
+        model = Path(t["model"])
+        db = model.with_suffix(".aedb") / "edb.def"
+        args = dict(version=t["version"], model=t["model"], cycleId=t["cycleId"])
+        before = self.wb.file.read_bytes()
+        for change in (dict(cycleId=10), dict(model="other.aedt"), dict(version="Build-000000000000")):
+            with self.assertRaises(ValueError):
+                self.act("approve", **{**args, **change})
+        lock = model.with_suffix(".aedt.lock")
+        lock.touch()
+        with self.assertRaisesRegex(ValueError, "关闭"):
+            self.act("approve", **args)
+        lock.unlink()
+        original = db.read_bytes()
+        db.unlink()
+        for missing in (True, False):
+            if not missing:
+                db.touch()
+            with self.assertRaises(ValueError):
+                self.act("approve", **args)
+        db.write_bytes(original)
+        real = fast.artifacts
+        def changed(folder):
+            result = real(folder)
+            db.write_bytes(b"incomplete save")
+            return result
+        with patch.object(fast, "artifacts", changed), self.assertRaisesRegex(ValueError, "签收过程中"):
+            self.act("approve", **args)
+        self.assertEqual(self.wb.file.read_bytes(), before)
+        db.write_bytes(original)
+        signed = self.act("approve", **args)["task"]
+        self.assertEqual(signed["verification"], "native")
+        self.assertEqual(signed["sha256"], t["sha256"])
 
     def test_change_during_run_and_bad_readback_do_not_commit(self):
         for issue in ("revision", "partial", "validate", "solve", "digest", "corrupt", "input"):

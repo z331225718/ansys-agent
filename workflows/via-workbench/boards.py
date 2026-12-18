@@ -69,6 +69,27 @@ def checked_box(bbox, bounds):
     return bbox
 
 
+def trace_width(value):
+    """毫米制正十进制数。空字符串保留原线宽，包括旧版未提供此字段的任务。"""
+    require(isinstance(value, str) and len(value) <= 32, "请填写毫米线宽，或留空保留原宽")
+    width = value.strip()
+    if not width:
+        return ""
+    require(re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", width) and float(width) > 0,
+            "目标线宽须为大于零的毫米数值，或留空保留原宽")
+    whole, _, fraction = width.partition(".")
+    return ((whole.lstrip("0") or "0") + "." + fraction.rstrip("0")).rstrip(".")
+
+
+def cut_target(task):
+    """旧作业没有线宽字段。新作业只接受服务端已保存并确认的宽度。"""
+    target = {k: task[k] for k in ("p", "n", "refdes", "pPin", "nPin", "interface", "bbox")}
+    width = trace_width(task.get("traceWidthMm", ""))
+    if width:
+        target["traceWidthMm"] = width
+    return target
+
+
 def selection(index, body):
     data = pair(index, body)
     ref = text(body, "refdes", "器件位号")
@@ -96,7 +117,8 @@ def selection(index, body):
     other = [dict(pin, net=body[key].strip())
              for key, selected in (("p", p), ("n", n))
              for pin in data[key + "Pins"] if pin is not selected]
-    return dict(pPin=p_num, nPin=n_num, bbox=bbox, anchorPins=[p, n], otherPins=other)
+    return dict(pPin=p_num, nPin=n_num, bbox=bbox, anchorPins=[p, n], otherPins=other,
+                traceWidthMm=trace_width(body.get("traceWidthMm", "")))
 
 
 def check_binding(task, board):
@@ -120,7 +142,10 @@ def check_edit(task, board, index, body):
     require(status in (None, "failed") or (status == "ready" and editing),
             "当前裁剪正在执行或已回读，请先核对结果")
     bbox = body.get("bbox") if editing else task["bbox"]
-    require(status != "ready" or bbox != task["bbox"], "裁剪框没有变化，已保留原回读结果")
+    width = trace_width(body.get("traceWidthMm", task.get("traceWidthMm", "")))
+    changed = width != task.get("traceWidthMm", "")
+    require(editing or not changed, "请先保存目标线宽并重新确认裁剪")
+    require(status != "ready" or bbox != task["bbox"] or changed, "裁剪框和线宽没有变化，已保留原回读结果")
     selected = selection(index, dict(task, bbox=bbox))
     require(selected["anchorPins"] == task["anchorPins"], "源板引脚已变化，请核对版次并重新选择")
     return bbox
@@ -132,6 +157,25 @@ def reset_cut(task):
         task["cut"] = None
 
 
+def check_width(target, result):
+    """有目标宽度时，原生作业须分别回读 P/N，不能沿用未调宽的旧裁剪。"""
+    width = target.get("traceWidthMm", "")
+    report = result.get("traceWidth")
+    if not width:
+        require(report is None, "原宽裁剪收到意外的改宽回读")
+        return
+    require(isinstance(report, dict) and type(report.get("targetMm")) in (int, float)
+            and report["targetMm"] == float(width), "目标线宽与原生回读不匹配")
+    rows = report.get("nets")
+    require(isinstance(rows, dict) and set(rows) == {target["p"], target["n"]}, "缺少 P/N 两网的线宽回读")
+    for net, row in rows.items():
+        require(isinstance(row, dict) and type(row.get("paths")) is int and row["paths"] > 0
+                and type(row.get("changed")) is int and 0 <= row["changed"] <= row["paths"]
+                and isinstance(row.get("originalMm"), list) and row["originalMm"]
+                and all(type(v) in (int, float) and isfinite(v) and v > 0 for v in row["originalMm"]),
+                f"{net} 的走线宽度回读不完整")
+
+
 def check_readback(task, board, request):
     """裁剪回读必须对应当前板次、同一次导入和选定的两只引脚。"""
     check_binding(task, board)
@@ -140,7 +184,9 @@ def check_readback(task, board, request):
             and cut["evidence"].strip() and cut.get("aedbSha256")
             and cut.get("boardId") == task["boardId"] and cut.get("bbox") == task["bbox"],
             "缺少当前裁剪区域的回读证据")
-    target = {k: task[k] for k in ("p", "n", "refdes", "pPin", "nPin", "interface", "bbox")}
+    target = cut_target(task)
+    require(cut.get("traceWidthMm", "") == target.get("traceWidthMm", ""), "裁剪与当前目标线宽不符")
+    check_width(target, cut)
     require(request.get("kind") == "cut" and request.get("target") == target
             and request.get("id") == board["id"] and request.get("sha256") == board["sha256"]
             and request.get("importId") == board["jobId"] and request.get("aedb") == board["aedb"]

@@ -55,7 +55,7 @@ def plan(task, inputs):
     if values["copper"]["mode"] != "keep":
         return no("需检查或修改铜皮，请按步骤核对连接")
     if values["trace"]["mode"] != "existing" or not (task.get("route") or values["drill"].get("toLayer")):
-        return no("快速建模需已有线宽和明确的出线层")
+        return no("快速建模请在第 6 步选择「使用现有走线」并明确出线层，沿用裁剪后的线宽")
     setup_mode = setup_defaults(values.get("setup", {})).get("mode")
     if values["drill"]["signalMm"] == "na" or setup_mode not in ("serdes112g", "custom"):
         return no("快速建模需信号深孔，并选用内置 112G SerDes 或自定义求解设置")

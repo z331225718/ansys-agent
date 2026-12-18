@@ -149,6 +149,16 @@ class FastPorts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "短边"):
             ports.verify_bundle(saved, edb, self.task)
 
+    def test_width_mismatch_at_actual_cut_blocks_both_ports(self):
+        self.task["cut"] = dict(traceWidthMm="0.2")
+        self.polys["b"] = rectangle(2, 0, .15, 2)
+        with self.assertRaisesRegex(ValueError, "TX-.*L5.*0.15 mm.*目标线宽 0.2 mm"):
+            ports.apply(self.app, self.task)
+        self._assert_no_port_writes()
+        self.polys["b"] = rectangle(2, 0, .2, 2)
+        ports.apply(self.app, self.task)
+        self.ed.CreateEdgePort.assert_called_once()
+
     def test_multiple_same_net_polygons_only_one_meets_cut(self):
         self.nets["00_inner"] = "TX+"
         self.polys["00_inner"] = rectangle(.55, 2.9, .1, .1)

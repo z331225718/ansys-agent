@@ -330,6 +330,8 @@ def confirm(t, c):
 def _input_hash(task):
     """同一份输入在其他板、不同裁剪或返工周期不能用来回填旧结果。"""
     target = [task.get(k) for k in ("boardId", "p", "n", "refdes", "pPin", "nPin", "interface", "bbox")]
+    if task.get("traceWidthMm"):
+        target.append(task["traceWidthMm"])
     identity = [task["id"], task["cycleId"], target, (task.get("cut") or {}).get("jobId"),
                 task["modelInputsSha256"], task["modelInputs"], task.get("stackupFile")]
     return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -341,6 +343,36 @@ def _file_stamp(path):
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
+def _review_artifacts(task, folder, model):
+    """以审模通过时保存的两份文件为准。仅信任本案本批的固定路径。"""
+    require(task.get("local") and re.fullmatch(r"Build-[0-9a-f]{12}", task["version"]),
+            "送审批次不明确，请核对本任务的生成记录")
+    out = folder / "modeling" / task["version"][6:]
+    require(model == out / "Initial.aedt" and str(model) == task["model"] and out.resolve() == out,
+            "送审工程与本任务的建模目录不符")
+    names = ("Initial.aedt", "Initial.aedb/edb.def")
+    generated = task.get("generatedSha256", task.get("sha256"))
+    require(isinstance(generated, dict) and set(generated) == set(names), "缺少原始建模文件摘要")
+
+    def snapshot():
+        require(not (out / "Initial.aedt.lock").exists(), "请保存并关闭当前 AEDT 工程，待工程锁释放后再通过审模")
+        stamps = []
+        for name in names:
+            path = out / name
+            stamp = _file_stamp(path)
+            require(stamp[2] and path.stat().st_nlink == 1, f"请核对 {name}，不能签收空文件或硬链接")
+            stamps.append(stamp)
+        return stamps
+
+    try:
+        before = snapshot()
+        current = fast_model.artifacts(out)
+        require(before == snapshot(), "签收过程中工程仍在变化，请等待保存完成再点击通过")
+    except OSError as exc:
+        raise ValueError(f"读取送审工程失败，请核对文件和保存状态，{exc}") from exc
+    return generated, current
+
+
 @lru_cache(maxsize=32)
 def _artifact_sha(path, stamp):
     """1.3 的旧回执没有文件标识。仅在首次读取或文件变化时重新计算摘要。"""
@@ -348,7 +380,7 @@ def _artifact_sha(path, stamp):
 
 
 def _native_validated(task, folder):
-    """只读核查当前待审工程，人工签收仍由 check_source 独立全量校验。"""
+    """仅核查生成时的 Validate 回执。手改后的文件由工程师单独签收。"""
     if (task["phase"] != 1 or task.get("signed") or task.get("verification") != "native"
             or not task.get("local") or not re.fullmatch(r"Build-[0-9a-f]{12}", task["version"])):
         return False
@@ -693,10 +725,12 @@ class Workbench:
                     and not task["rounds"] and not task["intent"] and not task["submission"]
                     and (task.get("cut") or {}).get("status") in (None, "failed"),
                     "只可修改待裁剪且尚无仿真结果的目标")
-            updated = create_target(board, board_jobs.load_index(self.root, board), body)
+            fields = dict(body)
+            fields.setdefault("traceWidthMm", task.get("traceWidthMm", ""))
+            updated = create_target(board, board_jobs.load_index(self.root, board), fields)
             boards.reset_cut(task)
             keys = ("name", "p", "n", "refdes", "pPin", "nPin", "interface", "route", "pins", "bbox",
-                    "anchorPins", "otherPins")
+                    "anchorPins", "otherPins", "traceWidthMm")
             log(task, "修改优化目标", f"原目标 {task['refdes']} · {task['p']} / {task['n']}，请重新核对参数与裁剪范围")
             task.update({key: updated[key] for key in keys})
         elif op in ("boardSearch", "boardPins", "boardGround", "boardTarget"):
@@ -827,9 +861,10 @@ class Workbench:
         index = board_jobs.load_index(self.root, board)
         bbox = boards.check_edit(task, board, index, body)
         if body["action"] == "boardBox":
+            width = boards.trace_width(body.get("traceWidthMm", task.get("traceWidthMm", "")))
             boards.reset_cut(task)
-            task.update(steps=[], model="", bbox=bbox)
-            log(task, "调整裁剪框", f"{bbox} mm")
+            task.update(steps=[], model="", bbox=bbox, traceWidthMm=width)
+            log(task, "调整裁剪框", f"{bbox} mm · P/N " + (f"线宽 {width} mm" if width else "保留原宽"))
 
     def change(self, t, b, op, board_count=None):
         phase = t["phase"]
@@ -929,10 +964,18 @@ class Workbench:
         elif op == "approve" and phase==1:
             require(type(b.get("cycleId")) is int and all(b.get(k) == t[k] for k in ("version", "model", "cycleId")),
                     "送审工程或版本已变化，请刷新后重新核对")
-            if t.get("verification") == "native":
-                check_source(t, model)
+            review = {}
+            detail = "人工审模通过"
+            if t.get("verification") in ("native", "reviewed"):
+                generated, current = _review_artifacts(t, folder, model)
+                changed = [name for name in current if generated[name] != current[name]]
+                t.update(generatedSha256=generated, sha256=current, verification="reviewed" if changed else "native")
+                review = dict(generatedSha256=generated, signedSha256=current, changedFiles=changed)
+                detail = ("人工签收手改版，后续使用当前保存的工程。原 Validate 仅对应生成版"
+                          if changed else "人工签收原生建模版")
             t.update(phase=2, signed=t["version"])
-            log(t, "签收 "+t["version"], f"人工审模通过 · {t['model']}")
+            log(t, "签收 "+t["version"], f"{detail} · {t['model']}")
+            t["history"][-1].update(review)
         elif op == "return" and phase in (0, 1, 2, 3, 4):
             require(not t["submission"] and len(t["trial"]) != 4, "请先收尾已提交试调或登记中断，再退回建模")
             i = b.get("step")
@@ -944,12 +987,14 @@ class Workbench:
                 sha256=t.get("sha256", {}), verification=t.get("verification"), direction=t["direction"],
                 frozen=t["frozen"], frozenHash=t["frozenHash"], steps=t["steps"], adjustment=t["adjustment"],
                 modelInputs=t.get("modelInputs", {}), stackupFile=t.get("stackupFile"),
+                traceWidthMm=t.get("traceWidthMm", ""),
                 modelInputHash=t.get("modelInputHash"), time=now(), reason=reason, step=i))
             if i == 0 and t.get("boardId"):
                 boards.reset_cut(t)
                 t["model"] = ""
             if t["trial"]:
                 log(t,"中断当前试调"," / ".join(t["trial"]))
+            t.pop("generatedSha256", None)
             if i == 1 and t.get("boardId") and (t.get("cut") or {}).get("autoVerified"):
                 t["model"] = t["cut"]["aedb"]
             t.update(phase=0, returned=t["version"] if phase else t.get("returned", ""), steps=(t["steps"] or ["沿用此前签收记录"]*7)[:i], frozen="",signed="",

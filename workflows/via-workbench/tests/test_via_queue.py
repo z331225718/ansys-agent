@@ -17,6 +17,7 @@ with patch.object(sys, "path", [str(HERE), str(HERE / "tests"), *sys.path]):
     from test_configs import config_xml
     from via_queue import Manager
     import workflow
+    import test_fast_model as models
 
 
 def act(wb, op, **kwargs):
@@ -98,6 +99,51 @@ class Fake:
         data = self.summary(job_id, mode)
         (destination / "_jobqueue_run_summary.json").write_text(json.dumps(data))
         return data
+
+
+class ReviewedBaselineTests(unittest.TestCase):
+    def test_manual_edits_become_signed_queue_input_but_later_changes_block_dispatch(self):
+        h = models.FastModelTests()
+        self.addCleanup(h.doCleanups)
+        h.setUp()
+        fast = models.fast
+        with patch.object(fast.sync, "call", h.api), patch.object(fast, "build", h.fake_build):
+            result = fast.run(*h.args)
+        before = h.wb.state()["task"]
+        self.assertEqual((before["phase"], before["verification"]), (1, "native"))
+        entry = Path(result["model"])
+        layout = entry.with_suffix(".aedb") / "edb.def"
+        reviewed = {"Initial.aedt": b"reviewed project", "Initial.aedb/edb.def": b"trimmed signals and layers"}
+        for name, data in reviewed.items():
+            (entry.parent / name).write_bytes(data)
+        signed = h.act("approve", version=before["version"], model=str(entry), cycleId=before["cycleId"])["task"]
+        self.assertEqual((signed["phase"], signed["verification"]), (2, "reviewed"))
+        expected = {k: hashlib.sha256(v).hexdigest() for k, v in reviewed.items()}
+        self.assertEqual(signed["sha256"], expected)
+        self.assertEqual(json.loads(Path(result["report"]).read_bytes())["sha256"], before["sha256"])
+
+        client = Fake()
+        (h.wb.root / "jobqueue.local.json").write_text(json.dumps(dict(server=client.server)))
+        config = h.act("upload", filename="config.xml", data=base64.b64encode(config_xml()).decode())
+        h.act("freeze", hash=config["config"]["hash"])
+        task = h.act("prepare", version=signed["signed"], detail="人工审模后的合成基线")["task"]
+        manager = Manager(h.wb.root, client=client)
+        args = (task["id"], h.wb.read()["caseVersions"][task["id"]], task["intent"]["intentId"],
+                task["signed"], entry)
+        entry.write_bytes(b"unsigned project")
+        with self.assertRaisesRegex(ValueError, "签收"):
+            manager.enqueue(*args, mode="mock")
+        entry.write_bytes(reviewed["Initial.aedt"])
+        ticket = manager.enqueue(*args, mode="mock")
+        with ZipFile(h.wb.root / "jobqueue" / ticket / "input.zip") as archive:
+            self.assertEqual({k: archive.read(k) for k in archive.namelist()}, reviewed)
+        layout.write_bytes(b"unsigned layout")
+        self.assertEqual(manager.tick(dispatch=True), [ticket])
+        self.assertFalse(client.jobs)
+        layout.write_bytes(reviewed["Initial.aedb/edb.def"])
+        self.assertEqual(manager.tick(dispatch=True), [])
+        manifest = client.jobs[1]["input_manifest"]
+        self.assertEqual({k: v["sha256"] for k, v in manifest.items()}, expected)
 
 
 class QueueTests(unittest.TestCase):

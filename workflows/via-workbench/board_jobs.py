@@ -18,6 +18,7 @@ import traceback
 import uuid
 
 from evidence import require, text
+from boards import check_width, cut_target
 from project_paths import resolve_project, storage_available, storage_root
 
 
@@ -188,10 +189,11 @@ def _start_cut(root, db, board, body):
     require(not old or old["status"] == "failed", "已发起裁剪，请勿重复操作")
     project_root = storage_root(root, board)
     require(storage_root(root, task) == project_root, "目标和源板的项目目录不一致")
-    target = {k: task[k] for k in ("p", "n", "refdes", "pPin", "nPin", "interface", "bbox")}
+    target = cut_target(task)
     request = dict(_request(board), kind="cut", target=target, aedb=board["aedb"],
                    importId=board["jobId"], aedbSha256=board["aedbSha256"])
-    cut = dict(status="running", verified=False, evidence="", aedb="", bbox=target["bbox"], boardId=board["id"])
+    cut = dict(status="running", verified=False, evidence="", aedb="", bbox=target["bbox"], boardId=board["id"],
+               traceWidthMm=target.get("traceWidthMm", ""))
     _start(_cut(project_root, tid, uuid.uuid4().hex[:16]), request, cut)
     if old:
         task.setdefault("cutHistory", []).append(old)
@@ -341,7 +343,8 @@ def _run(job, request, result):
                 "裁剪过程中原始文件或整板 AEDB 已变化，请重新导入")
         result.update(aedb=str(aedb), aedbSha256=_sha(aedb / "edb.def"), verified=True,
                       evidence=native["evidence"])
-        for key in ("bounds", "copperCounts"):
+        check_width(request["target"], native)
+        for key in ("bounds", "copperCounts", "traceWidth"):
             if key in native:
                 result[key] = native[key]
 
@@ -397,6 +400,8 @@ def _poll(root, record, task=None):
                 if record["status"] == "running":
                     require(result["verified"] is True and result["evidence"].strip(), "缺少裁剪回读证据")
                     keys = ("aedb", "aedbSha256", "verified", "evidence")
+                    if "traceWidth" in result:
+                        keys += ("traceWidth",)
                 else:
                     require(_local(job, "index.json").is_file(), "缺少整板索引")
                     keys = ("sha256", "aedb", "aedbSha256", "indexSha256", "netCount", "pinCount",

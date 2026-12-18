@@ -139,6 +139,13 @@ def _edges(ed, task, layer, nets, box):
                 hits.append(dict(prim=name, net=net, layer=layer, **edge))
         _check(hits, f"{net} 在 {layer} 找到 {len(names)} 个多边形，均未到达裁剪边，请核对出线层和裁剪范围")
         _check(len(hits) == 1, f"{net} 在 {layer} 有 {len(hits)} 个多边形到达裁剪边，出口不唯一。{_RECUT}")
+        # 切边也可能来自导入时已有的 Polygon。不可把网内其他 Path 的改宽当作端口宽度。
+        requested = (task.get("cut") or {}).get("traceWidthMm")
+        if requested:
+            actual = hits[0]["width_mm"]
+            _check(abs(actual - float(requested)) <= _TOL,
+                   f"{net} 在 {layer} 的切口宽 {actual:g} mm，与目标线宽 {requested} mm 不符。"
+                   "请核对切口是否位于原有 Polygon 铜皮或变宽处，调整裁剪位置")
         result.append(hits[0])
     a, b = result
     _check(a["side"] == b["side"],

@@ -135,6 +135,8 @@ const modelInputs=(()=>{
       ${key==='component'?pair('目标器件',t.refdes+' · '+t.interface):''}
       <p>${esc(instructions[key])}</p>
       ${key==='stackup'?stackup(active):''}
+      ${key==='trace'&&t.boardId?pair('裁剪时 P/N 线宽',t.traceWidthMm?'每根 '+t.traceWidthMm+' mm':'沿用源板线宽')+
+        '<p>选择「使用现有走线」将保留裁剪后的线宽。差分阻抗用于端口设置，改宽请返回裁剪步骤。</p>':''}
       ${(key==='stackup'||key==='drill')&&t.route?`<p>目标出线层 · ${esc(t.route)}</p>`:''}
       <fieldset id="mi-fields" ${active?'':'disabled'}>${controls[key].map(row=>inputRow(row,values)).join('')}
         ${key==='setup'?`<div class="mi-preset" data-when="mode:serdes112g">
@@ -142,7 +144,7 @@ const modelInputs=(()=>{
       </fieldset>
       ${issues(key)}
       ${pager(active)}
-      ${active&&recut&&key==='stackup'?btn('boards-box','调整裁剪范围','edit','plain'):''}
+      ${active&&recut&&key==='stackup'?btn('boards-box','调整裁剪范围与线宽','edit','plain'):''}
     </div>`
   }
   function execution(active){

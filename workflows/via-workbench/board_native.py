@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import math
 from pathlib import Path
 import re
 import shutil
+
+from boards import trace_width
 
 
 # A net name is only a preview hint. Match distinct ground tokens rather than
@@ -238,6 +240,104 @@ def _anchors(index, target, box):
     return pins
 
 
+def _net_copper(db, nets):
+    layers = set(db.stackup.signal_layers)
+    for net in db.layout.core.Nets:
+        name = net.GetName()
+        if name not in nets:
+            continue
+        for primitive in net.Primitives:
+            layer = primitive.GetLayer().GetName()
+            if layer in layers and not primitive.IsVoid() and not primitive.GetIsNegative():
+                yield name, layer, primitive
+
+
+def _clipped_parts(extent, primitive):
+    # 与 PyEDB 的矩形 Cutout 使用相同的原生相交运算，弯折线的包围盒可能误入框。
+    poly = primitive.GetPolygonData()
+    relation = int(extent.GetIntersectionType(poly))
+    if relation == 0:
+        return []
+    if relation == 2:
+        return [poly]
+    if relation not in (1, 3):
+        raise RuntimeError("无法核对走线与裁剪框的相交范围")
+    from pyedb.dotnet.database.general import convert_py_list_to_net_list as convert
+    return [p for p in extent.Intersect(convert([extent]), convert([poly])) if not p.IsNull() and p.Area() > 0]
+
+
+def _path_width(primitive):
+    value = float(primitive.GetWidth()) * 1000
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("无法确认 Path 的原始线宽")
+    return value
+
+
+def _shape(poly):
+    bounds = poly.GetBBox()
+    return (_mm(bounds.Item1.X), _mm(bounds.Item1.Y), _mm(bounds.Item2.X), _mm(bounds.Item2.Y),
+            float(poly.Area()) * 1e6)
+
+
+def _sized_paths(db, nets, points, width, *, write):
+    coordinates = [[f"{x}mm", f"{y}mm"] for x, y in points]
+    extent = db.modeler.shape_to_polygon_data(db.modeler.Shape("polygon", points=coordinates))
+    if not extent or extent.IsNull():
+        raise RuntimeError("无法核对改线宽的裁剪范围")
+    selected = {}
+    for net, layer, path in _net_copper(db, nets):
+        if path.GetPrimitiveType().ToString() != "Path":
+            continue
+        parts = _clipped_parts(extent, path)
+        if not parts:
+            continue
+        if list(path.Voids):
+            raise ValueError(f"{net} 的 {layer} 层 Path 含挖空，请人工核对后调整线宽")
+        selected[net, layer, path.GetId()] = (path, _path_width(path), parts)
+    report = dict(targetMm=width, nets={})
+    for net in nets:
+        originals = [w for (name, _, _), (_, w, _) in selected.items() if name == net]
+        if not originals:
+            raise ValueError(f"{net} 在裁剪框内没有可调宽的导体层 Path，请核对范围。Polygon 铜皮和焊盘不会改宽")
+        report["nets"][net] = dict(paths=len(originals), changed=sum(not math.isclose(w, width) for w in originals),
+                                   originalMm=sorted({round(w, 9) for w in originals}))
+    checked = {}
+    for key, (path, old, parts) in selected.items():
+        net, layer, ident = key
+        if write and not math.isclose(old, width):
+            if not path.SetWidth(db.edb_value(width / 1000)):
+                raise RuntimeError(f"{net} 的 {layer} 层 Path {ident} 写入线宽失败")
+            parts = _clipped_parts(extent, path)
+        if not math.isclose(_path_width(path), width):
+            raise RuntimeError(f"{net} 的 {layer} 层 Path {ident} 线宽回读不符，预期 {width:g} mm")
+        if not parts:
+            raise RuntimeError(f"{net} 的 {layer} 层 Path {ident} 改宽后离开裁剪范围，请核对切边")
+        checked[key] = [_shape(p) for p in parts]
+    return report, checked
+
+
+def _verify_width(db, report, expected):
+    # 裁剪后截断的 Path 通常成为 Polygon，不能只读幸存的 Path 或用图元 ID 判断。
+    pieces = {}
+    for (net, layer, _), parts in expected.items():
+        pieces.setdefault((net, layer), []).extend(parts)
+    for net, layer, primitive in _net_copper(db, report["nets"]):
+        kind = primitive.GetPrimitiveType().ToString()
+        if kind == "Path" and not math.isclose(_path_width(primitive), report["targetMm"]):
+            raise RuntimeError(f"裁剪后 {net} 的 {layer} 层仍有线宽不符的 Path")
+        pending = pieces.get((net, layer))
+        if not pending or kind not in ("Path", "Polygon"):
+            continue
+        actual = _shape(primitive.GetPolygonData())
+        for i, part in enumerate(pending):
+            if all(math.isclose(a, b, abs_tol=1e-8) for a, b in zip(actual, part)):
+                pending.pop(i)
+                break
+    for (net, layer), missing in pieces.items():
+        if missing:
+            raise RuntimeError(f"裁剪后 {net} 的 {layer} 层有 {len(missing)} 段调宽走线的面积或范围不符")
+
+
 def _verify(db, target, box, before):
     after = _index(db, include_preview=False)
     if _anchors(after, target, box) != _anchors(before, target, box):
@@ -270,25 +370,49 @@ def cut_board(aedb: Path, output_dir: Path, target: dict) -> dict:
     """Clip an isolated copy of the entire layout and verify the persisted result."""
     aedb = _database(aedb)
     box = _bbox(target)
+    requested = trace_width(target.get("traceWidthMm", ""))
+    width = float(requested) if requested else None
     if Path(output_dir).resolve().is_relative_to(aedb):
         raise ValueError("禁止在整板 AEDB 内创建裁剪目录")
     local = _output(output_dir) / "cut.aedb"
     shutil.copytree(aedb, local)
-    with _open(local, readonly=False) as db:
+    with ExitStack() as files:
+        db = files.enter_context(_open(local, readonly=False))
         before = _index(db, include_preview=False)
         _anchors(before, target, box)
         x, y, xx, yy = box
         left, bottom, right, top = before["bounds"]
         if x < left or y < bottom or xx > right or yy > top:
             raise ValueError("裁剪范围超出整板边界")
+        points = [[x, y], [xx, y], [xx, yy], [x, yy], [x, y]]
+        if width is not None:
+            if Path(db.edbpath).resolve() != local:
+                raise RuntimeError("线宽调整仅允许在本次裁剪副本上操作")
+            nets = (target["p"], target["n"])
+            report, expected = _sized_paths(db, nets, points, width, write=True)
+            if not db.save():
+                raise RuntimeError("改线宽的裁剪副本保存失败")
+            files.close()
+            db = files.enter_context(_open(_database(local), readonly=False))
+            if Path(db.edbpath).resolve() != local or db.active_cell.GetName() != before["design"]:
+                raise RuntimeError("改线宽后重开的副本或设计不符")
+            _, persisted = _sized_paths(db, nets, points, width, write=False)
+            if persisted.keys() != expected.keys():
+                raise RuntimeError("改线宽后重开时目标走线发生变化")
         # PyEDB 0.80.2 clips every net when both lists are empty with a custom extent.
         extent = db.cutout(
             signal_nets=[], reference_nets=[], extent_type="Polygon", expansion_size=0.0,
-            custom_extent=[[x, y], [xx, y], [xx, yy], [x, yy], [x, y]], custom_extent_units="mm",
+            custom_extent=points, custom_extent_units="mm",
             use_pyaedt_cutout=True, number_of_threads=1, keep_voids=True,
         )
         if not extent or not db.save():
             raise RuntimeError("PyEDB 矩形裁剪或保存失败")
     with _open(_database(local), readonly=True) as db:
         verified = _verify(db, target, box, before)
+        if width is not None:
+            _verify_width(db, report, expected)
+            verified["traceWidth"] = report
+            changes = "、".join(f"{net} {row['changed']}/{row['paths']} 条" for net, row in report["nets"].items())
+            verified["evidence"] += (f" 裁剪前框内 P/N 走线目标 {width:g} mm，实际修改 {changes}，"
+                                     "其余 Path 已为目标宽度。重开已核对线宽，裁剪后已复核铜形范围和面积。")
     return {"aedb": str(local), **verified}

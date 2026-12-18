@@ -217,6 +217,47 @@ class BoardTests(unittest.TestCase):
         self.reject("approve", detail="尚未生成送审模型")
         self.reject("boardCut")
 
+    def test_width_is_part_of_target_request_readback_and_recut(self):
+        for invalid in ("0", "-0.2", "NaN", "0.2 mm", "0,2", "1e6", True, None, [], "."):
+            self.reject("boardTarget", **self.fields, traceWidthMm=invalid)
+        task = self.target(traceWidthMm=".1250")
+        self.assertEqual(task["traceWidthMm"], "0.125")
+        updated = self.do("editTarget", **self.fields, traceWidthMm="0.1")["task"]
+        self.assertEqual(updated["traceWidthMm"], "0.1")
+        self.reject("boardCut", traceWidthMm="0.2")
+        job = self.start_cut()
+        self.assertEqual(json.loads((job / "request.json").read_bytes())["target"]["traceWidthMm"], "0.1")
+        local = self.complete_cut(job)
+        path = job / "result.json"
+        result = json.loads(path.read_bytes())
+        result["traceWidth"] = dict(targetMm=.1, nets={net: dict(paths=2, changed=1, originalMm=[.1, .15])
+                                                         for net in ("TX_P", "TX_N")})
+        path.write_text(json.dumps(result))
+        state = self.wb.state()
+        self.assert_stackup(state, local)
+        self.assertEqual(sync.summary(state)["cut"]["traceWidth"], result["traceWidth"])
+        self.reject("boardBox", bbox=task["bbox"], traceWidthMm="0.1000")
+        recut = self.do("boardBox", bbox=task["bbox"], traceWidthMm="")["task"]
+        self.assertEqual(recut["cutHistory"][-1]["traceWidthMm"], "0.1")
+        self.assertEqual((recut["model"], recut["steps"], recut["traceWidthMm"]), ("", [], ""))
+        new = self.start_cut()
+        self.assertNotIn("traceWidthMm", json.loads((new / "request.json").read_bytes())["target"])
+        self.assertTrue(local.is_dir())
+        self.complete_cut(new)
+        self.assertTrue(self.wb.state()["task"]["cut"]["autoVerified"])
+
+    def test_width_requires_matching_two_net_evidence(self):
+        self.target(traceWidthMm="0.11")
+        for report in (None, dict(targetMm=.12, nets={}), dict(targetMm=.11, nets={"TX_P": {}}),
+                       dict(targetMm=.11, nets={"TX_P": {}, "TX_N": {}})):
+            job = self.start_cut()
+            self.complete_cut(job)
+            path = job / "result.json"
+            path.write_text(json.dumps(dict(json.loads(path.read_bytes()), traceWidth=report)))
+            task = self.wb.state()["task"]
+            self.assertEqual((task["cut"]["status"], task["steps"]), ("failed", []))
+            self.assertIn("线宽", task["cut"]["error"])
+
     def test_manual_handoff_defers_readback_until_resume(self):
         self.target()
         job = self.start_cut()

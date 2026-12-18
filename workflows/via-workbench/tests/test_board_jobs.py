@@ -46,7 +46,11 @@ def import_board(source, output):
 def cut_board(aedb, output, target):
     assert aedb.name == "fixture.aedb"
     assert target["p"] == "P" and target["n"] == "N"
-    return dict(aedb=database(output), evidence="回读 U1", verified=target["bbox"][0] == 0)
+    result = dict(aedb=database(output), evidence="回读 U1", verified=target["bbox"][0] == 0)
+    if target.get("traceWidthMm") == "0.127":
+        result["traceWidth"] = dict(targetMm=.127,
+            nets={net: dict(paths=2, changed=2, originalMm=[.15]) for net in ("P","N")})
+    return result
 '''
 
 
@@ -118,7 +122,7 @@ class BoardJobs(unittest.TestCase):
         self.project = base / "测试项目"
         code = base / "fixture"
         code.mkdir()
-        for name in ("board_jobs.py", "evidence.py", "project_paths.py"):
+        for name in ("board_jobs.py", "boards.py", "evidence.py", "project_paths.py"):
             shutil.copyfile(HERE / name, code / name)
         self.native = code / "board_native.py"
         self.native.write_text(NATIVE, encoding="utf-8")
@@ -336,7 +340,13 @@ class BoardJobs(unittest.TestCase):
         self.assertTrue(jobs.refresh(self.root, self.db))
         self.assertIn("重新裁剪", ready["error"])
         self.assertFalse(ready["verified"])
-        self.assertEqual(cut()["status"], "ready")
+        task["traceWidthMm"] = "0.14"
+        self.assertIn("线宽", cut()["error"])
+        task["traceWidthMm"] = "0.127"
+        resized = cut()
+        self.assertEqual(resized["status"], "ready")
+        self.assertEqual(resized["traceWidth"]["targetMm"], .127)
+        self.assertEqual(resized["traceWidth"]["nets"]["P"]["changed"], 2)
 
 
 if __name__ == "__main__":
