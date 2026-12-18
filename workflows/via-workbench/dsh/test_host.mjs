@@ -78,7 +78,7 @@ test("DSH tools share the active DAG and require a matching read in the same age
   assert.equal(s.modelInputs.setup.mode,"serdes112g");
   assert.ok(s.modelPlan.readyKeys.includes("setup"));
   await assert.rejects(update(s,"step",{agent:{}}),/先在同一会话/);
-  for (const action of ["back","deleteTask","editTarget","modelInputs","stackupUpload","modelImport","approve","pickProjectPath","boardReview","freeze","return","new","pause","resume","finish","select","upload","run","open",
+  for (const action of ["back","deleteTask","deleteBoard","deleteProject","editTarget","modelInputs","stackupUpload","modelImport","approve","pickProjectPath","boardReview","freeze","return","new","pause","resume","finish","select","upload","run","open",
                         "boardBegin","boardChunk","boardFinish","boardRetry","boardTarget","boardCut","boardBox"]) {
     await assert.rejects(update(s,action),/仅可登记/);
   }
@@ -204,8 +204,8 @@ test("native subprocess uses the service port and only accepts the final matchin
 function agents(local) {
   const registry = new Map();
   registerTools({tools:{register(tool){registry.set(tool.name,tool)}}},local);
-  return ()=>{
-    const exec={agent:{}};
+  return (agent={})=>{
+    const exec={agent};
     async function run(name,args){
       const text=await registry.get("via_workbench_"+name).execute(args,exec);
       assert.ok(!text.includes("claimKey"));
@@ -221,6 +221,104 @@ function agents(local) {
     };
   };
 }
+
+test("a root can recover a single-case handoff only by re-reading the active workspace",async ()=>{
+  const args={id:"123456789abcde",revision:42,modelInputHash:"a".repeat(64)};
+  const ready={...args,mode:"active",dag:{current:"model"},nativePlan:{available:true}};
+  let current=ready, launches=0;
+  const make=agents({
+    async summary(){return current},
+    async call(path,data){
+      const msg=JSON.parse(data);
+      assert.equal(msg.action,"caseSummary"); // A read must never claim.
+      if(msg.id!==args.id)return {status:400,body:Buffer.from('{"error":"任务不存在"}')};
+      assert.deepEqual(msg,{action:"caseSummary",id:args.id});
+      const row={...ready,caseId:args.id,revision:1,workspaceRevision:42,ownsClaim:false};
+      return {status:200,body:Buffer.from(JSON.stringify(row))};
+    },
+    async build(values){
+      assert.deepEqual(values,args);
+      launches++;
+      current={...ready,revision:43,dag:{current:"review"},model:"mock.aedt"};
+      return {id:current.id,revision:43,model:current.model,ok:true,validated:true};
+    }
+  });
+  const root=make({id:"root",session:{id:"root",header:{origin:"user"}}});
+  const task=await root.read(args.id);
+  assert.equal(task.revision,1);
+  assert.equal(task.workspaceRevision,42);
+  assert.equal(task.revisionScope,"case");
+  assert.equal(task.readOnly,true);
+  assert.match(task.writeHint,/via_workbench_status\(\{\}\)/);
+  assert.doesNotMatch(task.configHint,/via_workbench_build/);
+  await assert.rejects(root.build(args),/via_workbench_status\(\{\}\)/);
+  await assert.rejects(root.build(task),/认领/);
+  await assert.rejects(root.note(task),/认领/);
+  const active=await root.read();
+  assert.equal(active.revision,42);
+  assert.equal(active.revisionScope,"workspace");
+  assert.ok(!active.readOnly);
+  await assert.rejects(root.build(task),/同一会话/);
+  await assert.rejects(root.read("b".repeat(14)),/任务不存在/);
+  await assert.rejects(root.build(args),/同一会话/);
+  for(const changed of [{id:"b".repeat(14)},{revision:43},{owner:"另一会话"},{modelInputHash:"c".repeat(64)}]){
+    await root.read();
+    current={...ready,...changed};
+    await assert.rejects(root.build(args),/已变化/);
+    current=ready;
+  }
+  assert.equal(launches,0);
+  const result=await root.build(await root.read());
+  assert.equal(result.ok,true);
+  assert.equal(launches,1);
+  await assert.rejects(root.build(args),/同一会话/);
+});
+
+test("a delayed workspace read cannot replace a newer read-only lookup even at equal revisions",async ()=>{
+  const row={id:"123456789abcde",revision:1,modelInputHash:"a".repeat(64),
+    mode:"active",dag:{current:"model"},nativePlan:{available:true}};
+  let finish;
+  const delayed=new Promise(resolve=>{finish=resolve});
+  const root=agents({
+    summary:()=>delayed,
+    async call(path,data){
+      assert.equal(JSON.parse(data).action,"caseSummary");
+      const single={...row,caseId:row.id,workspaceRevision:1,ownsClaim:false};
+      return {status:200,body:Buffer.from(JSON.stringify(single))};
+    },
+    async build(){assert.fail("未授权建模")}
+  })({id:"root",session:{id:"root",header:{origin:"user"}}});
+  const pending=root.read();
+  const single=await root.read(row.id);
+  finish(row);
+  await assert.rejects(pending,/重新核对/);
+  await assert.rejects(root.build(single),/认领/);
+});
+
+test("a manual child or a root that tried claiming cannot switch to a global write",async t=>{
+  const local=await fixture(t),make=agents(local);
+  const resp=await local.call("/api/action",Buffer.from(JSON.stringify({
+    action:"new",...t.project,revision:0,name:"演练",interface:"BGA",refdes:"U1",p:"P",n:"N"
+  })));
+  assert.equal(resp.status,200);
+  const {id}=JSON.parse(resp.body).task;
+  const child=make({id:"child",session:{id:"child",header:{origin:"subagent",parentSession:"root"}}});
+  await assert.rejects(child.note(await child.read()),/认领/);
+  await child.read(id);
+  await assert.rejects(child.note(await child.read()),/认领/);
+  const root=make({id:"root",session:{id:"root",header:{origin:"user"}}});
+  const target=await root.read(id);
+  await assert.rejects(root.claim({...target,revision:target.revision+1}),/版本/);
+  await assert.rejects(root.note(await root.read()),/认领/);
+  await root.claim(target);
+  await assert.rejects(root.note(await root.read()),/认领/);
+  const owned=await root.read(id);
+  assert.equal(owned.ownsClaim,true);
+  assert.ok(!owned.readOnly);
+  const note=await root.note(owned);
+  await root.release(note);
+  await assert.rejects(root.note(await root.read()),/认领/);
+});
 
 test("two hosts and three agents isolate writes, stale claims and legacy selection",async t=>{
   const [local,peer]=await fixture(t,2);

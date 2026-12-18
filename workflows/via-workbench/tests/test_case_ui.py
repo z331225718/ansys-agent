@@ -19,6 +19,28 @@ class CaseUiTests(unittest.TestCase):
     def test_dispatch_and_control(self):
         self.check_client(CLIENT_CHECK)
 
+    def test_current_task_draft_uses_workspace_status_even_when_case_version_differs(self):
+        self.check_client(r"""
+context.location.search='?agent=dsh&draft=1';
+context.window.parent={};
+context.window.addEventListener=()=>{};
+context.boards.handoff=()=>'';
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(()=>{
+  vm.runInNewContext(`
+    t={id:'aabbccddee1122',phase:0,mode:'active',modelInputHash:'hash'};
+    db={revision:42,cases:[{id:t.id,revision:1}],dag:{current:'model',currentStep:'model.stackup'},
+        nativePlan:{available:true}};
+    click('handoff');
+  `,context);
+  const draft=element('#modal').innerHTML.replaceAll('&quot;','"');
+  assert.match(draft,/via_workbench_status\(\{\}\)/);
+  assert.doesNotMatch(draft,/via_workbench_status\(\{id|via_workbench_cases/);
+  assert.match(draft,/via_workbench_build.*"id":"aabbccddee1122","revision":42,"modelInputHash":"hash"/);
+  console.log('ok')
+});
+""")
+
     def test_optimization_copy(self):
         self.check_client("const embedded=false;\n" + OPT_CHECK)
 

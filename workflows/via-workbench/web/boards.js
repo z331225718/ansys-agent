@@ -9,43 +9,64 @@ const boards=(()=>{
   const formatBox=b=>b?`(${b[0]}, ${b[1]}) → (${b[2]}, ${b[3]}) mm`:'';
   const source=b=>pair('原始文件',b.filename)+pair('文件大小',size(b.size))+pair('SHA-256',b.sha256)+pair('板次 ID',b.id)+pair('整板 AEDB',b.aedb);
   const tasksFor=id=>db.tasks.filter(x=>id?x.boardId===id:!x.boardId);
-  function taskList(id){
-    const tasks=tasksFor(id);
+  function taskRows(tasks){
     const owners=new Map((db.cases||[]).map(x=>[x.id,x.owner]));
-    const rows=tasks.slice().reverse().map(x=>{
+    return tasks.slice().reverse().map(x=>{
       const state={paused:'已暂停',manual:'已接手'}[x.mode]||db.phases[x.phase];
       return `<button class="source-line" data-action="boards-task" data-id="${esc(x.id)}">
-        <span><strong>${esc(x.name)}</strong><small>${esc([!id&&x.project,x.refdes,x.interface,x.p,x.n,x.version,owners.get(x.id)&&'负责人 '+owners.get(x.id)].filter(Boolean).join(' · ')||x.id)}</small></span>
+        <span><strong>${esc(x.name)}</strong><small>${esc([x.refdes,x.interface,x.p,x.n,x.version,owners.get(x.id)&&'负责人 '+owners.get(x.id)].filter(Boolean).join(' · ')||x.id)}</small></span>
         ${tag(state)}${icon('arrow')}</button>`
     }).join('');
-    if(!id&&!rows)return '';
+  }
+  function taskList(id,tasks=tasksFor(id)){
+    if(!id&&!tasks.length)return '';
     return `<section class="panel">${head(id?'优化目标':'独立任务',tag(tasks.length+' 项'))}
-      ${rows||'<div class="inner"><p>还没有优化目标。每个目标对应一对 P/N 和一个器件端，两端请分别创建。</p></div>'}</section>`
+      ${taskRows(tasks)||'<div class="inner"><p>还没有优化目标。每个目标对应一对 P/N 和一个器件端，两端请分别创建。</p></div>'}</section>`
+  }
+  function removeButton(project,board){
+    const label=board?'删除板子':'删除项目';
+    return `<button type="button" class="btn plain danger source-remove"
+      data-action="boards-delete-${board?'board':'project'}" data-project="${esc(project)}"${board?` data-id="${esc(board.id)}"`:''}
+      aria-label="${label} ${esc(board?board.name:project)}">${icon('trash')}${label}</button>`
+  }
+  function projectPanel(project,{items,standalone}){
+    const counts=[items.length&&items.length+' 个板次',standalone.length&&standalone.length+' 个独立任务'].filter(Boolean).join(' · ');
+    return `<section class="panel source-project">
+      ${head(`<span>${esc(project||'未命名项目')}</span>${tag(counts)}`,project?removeButton(project):'')}
+      ${items.map(b=>`<div class="source-board-row">
+        <button class="source-line" data-action="boards-open" data-id="${esc(b.id)}">
+          <span><strong>${esc(b.name)}</strong><small>${esc(b.filename)} · ${esc((b.sha256||b.id).slice(0,10))} · ${tasksFor(b.id).length} 个目标</small></span>
+          ${stateTag(b)}${icon('arrow')}</button>
+        ${removeButton(project,b)}</div>`).join('')}
+      ${standalone.length&&items.length?'<h3 class="source-independent">独立任务</h3>':''}
+      ${taskRows(standalone)}</section>`
   }
   function home(){
     if(db.board)return boardPage(db.board);
-    const list=(db.boards||[]).slice().reverse();
     const projects=new Map();
-    for(const b of list){
-      if(!projects.has(b.project))projects.set(b.project,[]);
-      projects.get(b.project).push(b)
+    function group(project){
+      if(!projects.has(project))projects.set(project,{items:[],standalone:[]});
+      return projects.get(project)
     }
-    const rows=Array.from(projects,([project,items])=>`<section class="panel">${head(esc(project),tag(items.length+' 个板次'))}
-      ${items.map(b=>`<button class="source-line" data-action="boards-open" data-id="${esc(b.id)}">
-        <span><strong>${esc(b.name)}</strong><small>${esc(b.filename)} · ${esc((b.sha256||b.id).slice(0,10))} · ${tasksFor(b.id).length} 个目标</small></span>
-        ${stateTag(b)}${icon('arrow')}</button>`).join('')}</section>`).join('');
+    for(const b of (db.boards||[]).slice().reverse())group(b.project).items.push(b);
+    const ungrouped=[];
+    for(const x of tasksFor(null)){
+      if(x.project)group(x.project).standalone.push(x);
+      else ungrouped.push(x)
+    }
+    const rows=Array.from(projects,([project,group])=>projectPanel(project,group)).join('')+taskList(null,ungrouped);
     return `<main class="board-home">
-      <div class="source-intro ${list.length?'populated':''}">
+      <div class="source-intro ${rows?'populated':''}">
         <div><h1>项目与源板</h1><p>导入 PCB 或封装，从同一板次创建多个独立的优化目标。</p></div>
         ${btn('boards-import','导入源板','upload','primary')}
-        ${list.length?'':`<svg viewBox="0 0 250 130" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5">
+        ${rows?'':`<svg viewBox="0 0 250 130" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5">
           <defs><pattern id="pads" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="11" cy="11" r="4"/></pattern></defs>
           <rect x="0" y="4" width="85" height="124" fill="url(#pads)" stroke="none"/>
           <path d="M81 33h43l40 40h84M81 55h34l40 40h93" stroke-width="4"/>
           <path d="M81 11h84l35 35h48M81 77h25l40 40h102M81 99h16l29 29"/>
         </svg>`}
       </div>
-      <div class="source-columns"><div class="source-stack">${rows}${taskList(null)}</div>
+      <div class="source-columns"><div class="source-stack">${rows}</div>
       <section class="panel source-legacy">${head('已有模型')}
         <button class="source-line" data-action="new">${icon('board')}<span><strong>从局部工程开始</strong><small>登记建模步骤、Validate 和送审资料</small></span>${icon('arrow')}</button>
         <button class="source-line" data-action="newReviewed">${icon('check')}<span><strong>已有签收模型</strong><small>沿用已签收版，进入优化配置预检</small></span>${icon('arrow')}</button>
@@ -71,7 +92,7 @@ const boards=(()=>{
           ${source(b)}${ready?pair('索引范围',formatBox(b.bounds))+pair('层名',b.layers?.join(' · ')):''}</details>
       </div></section>
       ${taskList(b.id)}
-      <div class="actions">${btn('boards-import','导入另一板次','upload')}</div>
+      <div class="actions source-board-actions">${btn('boards-import','导入另一板次','upload')}${removeButton(b.project,b)}</div>
     </main>`
   }
   function origin(){
@@ -475,7 +496,32 @@ const boards=(()=>{
     }
     choose();search(++searchId);query.focus()
   }
+  // The confirmation belongs to this form, including the exact set of records the user saw.
+  const removals=new WeakMap();
+  function confirmRemoval(op,button){
+    const single=op==='boards-delete-board';
+    const {project,id}=button.dataset;
+    const items=(db.boards||[]).filter(b=>(b.project||'')===project&&(!single||b.id===id));
+    const ids=new Set(items.map(b=>b.id));
+    const tasks=db.tasks.filter(x=>x.boardId?ids.has(x.boardId):!single&&project&&x.project===project);
+    if(single?items.length!==1:!project||(!items.length&&!tasks.length))return notify('项目或板次已变化，请刷新后重新选择。');
+    const standalone=tasks.filter(x=>!x.boardId).length;
+    const title=single?'删除板子':'删除项目';
+    const counts=[items.length+' 个板次',tasks.length-standalone+' 个优化目标',!single&&standalone+' 个独立任务'];
+    const list=items.map(b=>pair('板次',b.name+' · '+b.id))
+      .concat(tasks.map(x=>pair(x.boardId?'优化目标':'独立任务',x.name+' · '+x.id))).join('');
+    box(title,pair('项目',project||'未命名项目')+(single?pair('原始文件',items[0].filename):'')+
+      pair('删除范围',counts.filter(Boolean).join(' · '))+
+      `<div class="source-removal-list" tabindex="0" role="region" aria-label="待删除记录">${list}</div>
+      <p>仅删除以上工作台记录，操作无法撤销。保留磁盘上的全部文件，包括源板、AEDB、工程和结果。${single?'同项目其他板次和独立任务不受影响。':''}</p>`+
+      (tasks.length?check('acknowledge','我已核对清单，同意一并删除以上 '+tasks.length+' 个任务的记录',true):''),
+      '确认'+title,op);
+    const form=$('#form');
+    removals.set(form,{project,boardIds:[...ids],taskIds:tasks.map(x=>x.id),revision:db.revision,...(single?{boardId:id}:{})});
+    $('#form [data-action=close]').focus()
+  }
   function click(op,button){
+    if(op==='boards-delete-project'||op==='boards-delete-board')return confirmRemoval(op,button);
     if(op==='boards-home')return request('boardHome');
     if(op==='boards-open')return request('boardOpen',{boardId:button.dataset.id});
     if(op==='boards-task')return request('select',{id:button.dataset.id});
@@ -496,6 +542,12 @@ const boards=(()=>{
   function submit(form){
     const fields=Object.fromEntries(new FormData(form));
     const op=form.dataset.op;
+    if(op==='boards-delete-project'||op==='boards-delete-board'){
+      const scope=removals.get(form);
+      if(!scope||scope.revision!==db.revision)return notify('记录已变化，请关闭弹窗并刷新后重新选择。');
+      if(scope.taskIds.length&&fields.acknowledge!=='on')return notify('请先核对并确认关联任务。');
+      return request(scope.boardId?'deleteBoard':'deleteProject',{...scope,confirmDelete:true},'已删除工作台记录，磁盘文件已保留')
+    }
     if(op==='boards-import')return upload(form,fields);
     const boardId=db.board.id;
     if(op==='boards-cut')return request('boardCut',{boardId});

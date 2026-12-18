@@ -84,10 +84,12 @@ def _begin(root, db, body):
     require(type(size) is int and 0 < size <= MAX_BOARD, "请选择非空且不超过 8 GiB 的源文件")
     fields["projectPath"] = resolve_project(root, db, fields["project"], body.get("projectPath"))
     key = uuid.uuid4().hex[:16]
+    require(key not in db.get("retiredBoardIds", {}), "板次编号冲突，请重新上传")
     folder = _board(Path(fields["projectPath"]), key)
     folder.mkdir(parents=True)
     _source(folder, filename).touch(exist_ok=False)
     _write(folder / "upload.json", dict(fields, filename=filename, size=size,
+                                        projectGeneration=db.get("projectGenerations", {}).get(fields["project"], 0),
                                         origin=dict(boardId=db.get("boardId"), current=db.get("current"))))
     # 分块请求只需上传编号。只在记录目录保存小型路由，服务重启仍可续传。
     route = _route(root, key)
@@ -100,6 +102,7 @@ def _receive(root, db, body):
     key = _id(body.get("uploadId"))
     # On Windows two differently cased IDs would otherwise name the same upload.
     require(re.fullmatch(r"[0-9a-f]{16}", key), "上传编号无效")
+    require(key not in db.get("retiredBoardIds", {}), "板次记录已删除，请重新导入源板")
     route = _route(root, key)
     # 兼容旧版已开始但还未提交的上传。
     fields = {}
@@ -114,6 +117,9 @@ def _receive(root, db, body):
     require(isinstance(meta, dict) and meta.get("projectPath") == fields.get("projectPath")
             and all(meta.get(k) == v for k, v in fields.items()), "上传项目目录或板次已变化，请重新上传")
     origin = meta.pop("origin", None)
+    # 删除项目时使其尚未结束的分块上传失效。旧版上传默认为第 0 代。
+    require(meta.pop("projectGeneration", 0) == db.get("projectGenerations", {}).get(meta["project"], 0),
+            "项目记录已删除，请重新导入源板")
     source = _source(folder, meta["filename"])
     stat = source.stat()
     require(source.is_file() and stat.st_nlink == 1, "源文件异常，请重新上传")

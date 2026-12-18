@@ -1,5 +1,7 @@
 # 在 DeepSeek Harness 中使用过孔优化工作台
 
+**1.6.1 · 旧版任务与项目管理**　在「项目与源板」点[删除板子或删除项目](../README.md#删除板子和项目)，确认后仅移除工作台记录。升级前退出 DSH，在新解压的目录使用原 Python 环境按下方命令安装并检查。省略 `--data-dir` 时沿用旧记录目录，核对 `service.dataDir`、`installedVersion` 和 `current` 后重开 DSH。
+
 **1.6.0 · 多案例优化**　工程师按[优化说明](../OPTIMIZATION.md)在本机逐案授权后，打开「过孔优化 → 任务总控 → 多案例优化」，勾选 1–3 项待分派计划。每项使用计划起始版本。核对 ID、版本和模拟或真实模式，点「追加到草稿」或「复制给 DSH」，在根会话自行发送一次。
 
 - **单会话串行**（`serial`）由根会话逐案执行，无需开启团队协作。本次实测范围限于此模式和一个 JobQueue Worker。
@@ -94,11 +96,15 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 2. 认领后立刻用 `via_workbench_status({id})` 重新读取该项。核对 `ownsClaim`、目标、版本、输入摘要及授权。建模就绪时，使用这次返回的值调用一次 `via_workbench_build({id,revision,modelInputHash})`。页面切到别的任务不会改变这个 ID。
 3. 重新读取本案状态，核对本案的工程路径、回读报告和待审模状态。已核实完成时，以最新本案版本调用 `via_workbench_cases({action:"release",id,revision})` 交还。暂停或接手会撤销原认领，遇到冲突或回执不明先停下核查。
 
-领取、释放和实际写入都会改变本案版本。使用显式 ID 的会话只能写自己认领的目标。使用旧版「交给 DSH」单案指令时请使用独立单案会话。省略 ID 读取的是页面当前任务及全局版本。总控切勿代子 Agent 交回执。
+领取、释放和实际写入都会改变本案版本。按 ID 读取后只能写入本会话已认领的目标。总控切勿代子 Agent 交回执。
 
 逐步登记时，`via_workbench_update` 仍使用字符串事件。多任务的 `step` 另带执行该步时的 `stepId`，取自当时的 `dag.currentStep`。手工送审须在该任务目录内实际保存工程。不要给同一证据改写步骤名重发。确认配置和求解授权由工程师分别处理。
 
 ## 确认进度与交接
+
+单案从页面点「交给 DSH」时，先用 `via_workbench_status({})` 读取页面当前任务。检查 `revisionScope=workspace`，用顶层 `id`、`revision` 和 `modelInputHash` 核对草稿。按 ID 查询返回 `revisionScope=case`，此时 `revision` 是本案版本，`workspaceRevision` 是工作台版本，两者可以不同。
+
+普通根会话误按 ID 查询后，如果未尝试认领，可重新用空对象读取当前任务。若显示 `readOnly=true`，先按 `writeHint` 核对。已参与认领或子任务的会话不能切回单案写入。旧草稿请重新生成。切换任务、归属或输入有变化时停止，先检查建模进度和已有回执，避免重复启动。
 
 - 看任务顶部的 **DAG**。它标出当前阶段、轮次、子步骤和待处理项。绿色连线显示经过的节点，跳过审模时能看到「沿用签收版」。点击已完成节点可复核记录。
 - 左栏完整页面的「交给 DSH」可复制指令。右侧栏还能选择「追加到草稿」。核对已有文字和任务编号后自行发送。也可在会话中输入下面这句。

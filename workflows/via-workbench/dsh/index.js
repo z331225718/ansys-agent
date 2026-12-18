@@ -214,6 +214,11 @@ export function handler(local) {
 
 const output = {schema:{type:"string"}, render:(_args,value)=>[{type:"text",text:value}]};
 
+function isRootSession(agent) {
+  const header=agent?.session?.header;
+  return !!agent?.id && !!header && agent.session.id===agent.id && !header.parentSession && header.origin!=="subagent";
+}
+
 export function registerTools(ctx,local) {
   const operations = new Map();
   const isWorker = registerTeam(ctx, post, async (name,args,exec) =>
@@ -251,23 +256,40 @@ export function registerTools(ctx,local) {
       throw new Error("工作台返回的任务或版本不匹配");
     if(key && s.ownsClaim!==true && claims.get(agent)===claim){
       claims.delete(agent);
-      seen.delete(agent);
+      if(seen.get(agent)?.claim===claim)seen.delete(agent);
     }
     return s;
   }
-  function authorization(agent,prior) {
-    if(changing.has(agent))throw new Error("正在更改任务归属，请稍后重新读取");
-    if(!scoped.has(agent)&&!prior.caseId)return {};
+  function readOnlyReason(agent,prior) {
+    if(prior.owner&&!prior.claim)return "此任务已被认领，请由负责人按 ID 核对，勿重复分派。";
+    if(!scoped.has(agent)){
+      if(!prior.caseId)return "";
+      return "按 ID 查询未认领任务只可查看。单案「交给 DSH」请用 via_workbench_status({}) 重读页面当前任务，核对顶层 id、revision 和 modelInputHash。勿混用 workspaceRevision 或自行认领。";
+    }
     const claim=claims.get(agent);
     if(!claim||claim!==prior.claim||claim.id!==prior.caseId)
-      throw new Error("请先用 via_workbench_cases 认领该任务，再用 via_workbench_status({id}) 重新读取");
-    return {caseId:claim.id,claimKey:claim.claimKey};
+      return "此会话仅可操作本人已认领的任务。请核对分派授权和认领状态，再用 via_workbench_status({id}) 重新读取本案版本。";
+    return "";
+  }
+  function authorization(agent,prior) {
+    if(changing.has(agent))throw new Error("正在更改任务归属，请稍后重新读取");
+    const reason=readOnlyReason(agent,prior);
+    if(reason)throw new Error(reason);
+    return prior.caseId ? {caseId:prior.caseId,claimKey:prior.claim.claimKey} : {};
   }
   function acknowledge(exec,s,statusRead=false) {
     const buildHash=statusRead&&!building.has(s.id)&&s.nativePlan?.available===true ? s.modelInputHash : undefined;
-    if(exec.agent)seen.set(exec.agent,{id:s.id,revision:s.revision,buildHash,caseId:s.caseId,
-      claim:s.ownsClaim===true ? claims.get(exec.agent) : undefined});
-    return JSON.stringify(s);
+    const prior={id:s.id,revision:s.revision,buildHash,caseId:s.caseId,owner:s.owner,
+      claim:s.ownsClaim===true ? claims.get(exec.agent) : undefined};
+    if(exec.agent)seen.set(exec.agent,prior);
+    const reason=readOnlyReason(exec.agent,prior);
+    const result={...s,revisionScope:s.caseId?"case":"workspace"};
+    if(reason){
+      result.readOnly=true;
+      result.writeHint=reason;
+      if(s.nativePlan?.available)result.configHint="建模条件已齐备。请先按 writeHint 核对读取范围和任务归属。";
+    }
+    return JSON.stringify(result);
   }
   register({
     name:"via_workbench_queue",
@@ -335,18 +357,28 @@ export function registerTools(ctx,local) {
     }
   });
   register({
-    name:"via_workbench_status",description:"多任务传 id 读取指定任务及其版本，写入前须在同一 Agent 认领再重读。旧单任务省略 id 时读取界面当前选择和全局版本。仅在用户要求跟进 HFSS 过孔工作台时读取源板、目标、裁剪状态、DAG、可比轮次、出发版、派发记录 intent、在途提交 submission 和配置。建模用 modelInputs、stackupFile 和 modelPlan，nativePlan.available 为真时可用 via_workbench_build 一次生成初始模型。config 仅供后续优化，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
+    name:"via_workbench_status",description:"单案「交给 DSH」用 via_workbench_status({})，省略 id，核对页面当前目标和顶层 revision（全局版本）。按 id 返回本案 revision，勿混用 workspaceRevision。分派任务须同一 Agent 认领后按 id 重读，readOnly 为真时禁止写入。按用户要求读取源板、目标、裁剪、DAG、轮次、派发和配置。建模看 modelInputs、stackupFile、modelPlan 和 nativePlan。config 只供后续优化，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
     parameters:{type:"object",properties:{id:caseId},additionalProperties:false},output,
     isConcurrencySafe:()=>true,
     async execute({id}={},exec){
-      if(id!==undefined&&exec.agent)scoped.add(exec.agent);
       if(changing.has(exec.agent))throw new Error("正在更改任务归属，请稍后重新读取");
-      return acknowledge(exec,await read(exec.agent,id,exec.signal),true);
+      // A case lookup alone never grants write access or claims a task. Only a
+      // root that has not attempted a claim may read the active selection afresh.
+      // Parallel reads may finish out of order. Only the latest request can
+      // establish a snapshot, even if the two revision numbers happen to match.
+      const pending={};
+      if(exec.agent)seen.set(exec.agent,pending);
+      const header=exec.agent?.session?.header;
+      if(exec.agent && (header?.parentSession || header?.origin==="subagent" ||
+         (id!==undefined&&!isRootSession(exec.agent))))scoped.add(exec.agent);
+      const state=await read(exec.agent,id,exec.signal);
+      if(exec.agent&&seen.get(exec.agent)!==pending)throw new Error("会话读取范围已更新，请重新核对任务");
+      return acknowledge(exec,state,true);
     }
   });
   register({
     name:"via_workbench_build",
-    description:"仅在用户要求建立过孔初始模型时使用。多任务先认领，用 via_workbench_status({id}) 核对目标和 nativePlan.available，按读到的 id、revision、modelInputHash 调用一次。新任务默认内置 112G SerDes 设置，无需另要脚本或扫频参数。仅生成副本并 Validate，不求解，不代替审模。自动登记回读，结束后核对状态，异常时禁止重复启动。",
+    description:"仅在用户要求建立过孔初始模型时使用。单案「交给 DSH」先用 via_workbench_status({})，分派任务认领后用 via_workbench_status({id})。核对目标和 nativePlan.available，readOnly 为真时停止。按刚读到的顶层 id、revision、modelInputHash 调用一次。新任务默认内置 112G SerDes 设置。仅生成副本并 Validate，不求解，不代替审模。自动登记回读，结束后核对状态，异常时禁止重复启动。",
     parameters:{type:"object",properties:{
       id:{type:"string"},revision:{type:"integer",minimum:0},modelInputHash:{type:"string"}
     },required:["id","revision","modelInputHash"],additionalProperties:false},
@@ -354,11 +386,13 @@ export function registerTools(ctx,local) {
     async execute(args,exec){
       if(building.has(args?.id))throw new Error("快速建模正在进行，请勿重复启动");
       const prior=seen.get(exec.agent);
-      if(!prior?.buildHash||prior.id!==args?.id||prior.revision!==args.revision||
-        prior.buildHash!==args.modelInputHash||!Number.isSafeInteger(args.revision)||args.revision<0||
-        !/^[0-9a-f]{14}$/.test(args.id)||!/^[0-9a-f]{64}$/.test(args.modelInputHash))
+      if(!prior?.buildHash||prior.id!==args?.id)
         throw new Error("请先在同一会话用 via_workbench_status 核对可建模的目标、版本和参数摘要");
       const auth=authorization(exec.agent,prior);
+      if(prior.revision!==args.revision||
+        prior.buildHash!==args.modelInputHash||!Number.isSafeInteger(args.revision)||args.revision<0||
+        !/^[0-9a-f]{14}$/.test(args.id)||!/^[0-9a-f]{64}$/.test(args.modelInputHash))
+        throw new Error("请先在同一会话重新核对 via_workbench_status 返回的顶层 revision 和 modelInputHash，勿替换为 workspaceRevision");
       building.add(prior.id);
       try{
         const current=await read(exec.agent,prior.caseId,exec.signal);
@@ -776,8 +810,7 @@ function registerOptimization(ctx,post,{active,reserved,services,check,launch}) 
       const {action,mode}=args;
       if(!["dispatch","status"].includes(action)||!["serial","parallel"].includes(mode)||Object.keys(args).length!==3)
         throw new Error("请指定 dispatch 或 status 及 parallel 或 serial，不能传入其他参数");
-      const header=agent?.session?.header;
-      if(!agent?.id||!header||agent.session.id!==agent.id||header.parentSession||header.origin==="subagent")
+      if(!isRootSession(agent))
         throw new Error("仅 DSH 根会话可分派或核对优化任务");
       const {agents,team}=mode==="parallel"?services():{};
       if(mode==="parallel"&&(agents?.rootOf?.(agent)!==agent||!team?.isEnabled?.(agent)||typeof team.listTasks!=="function"))

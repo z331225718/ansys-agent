@@ -644,7 +644,9 @@ class Workbench:
             require(db["revision"] == body["revision"], "记录已更新，请刷新后重试")
         if op in ("boardCut", "boardBox", "editTarget"):
             require(not cases.holder(db, db["current"]), "任务已被认领，请先接手该任务")
-        if op in ("boardOpen", "boardHome"):
+        if op in ("deleteProject", "deleteBoard"):
+            self.remove_records(db, body)
+        elif op in ("boardOpen", "boardHome"):
             board_id = None
             if op == "boardOpen":
                 board_id = text(body, "boardId", "源板")
@@ -725,6 +727,66 @@ class Workbench:
         db["revision"] += 1
         self.write(db)
         return self.state()
+
+    def remove_records(self, db, body):
+        """从锁内最新记录推导范围，整批核对成功后才移除。此路径不操作项目文件。"""
+        import capacity
+        import optimizer
+
+        require(body.get("confirmDelete") is True and body.get("removeFiles", False) is False,
+                "请确认仅删除工作台记录，保留磁盘文件")
+        whole = body["action"] == "deleteProject"
+        project_name = body.get("project")
+        require(isinstance(project_name, str) and (not whole or project_name.strip()), "请核对项目名称")
+        if whole:
+            board_ids = {key for key, b in db["boards"].items() if b.get("project") == project_name}
+        else:
+            key = text(body, "boardId", "板次编号")
+            require(key in db["boards"] and (db["boards"][key].get("project") or "") == project_name,
+                    "找不到该项目的板次，请刷新后重试")
+            board_ids = {key}
+        task_ids = {key for key, task in db["tasks"].items()
+                    if task.get("boardId") in board_ids or
+                    (whole and not task.get("boardId") and task.get("project") == project_name)}
+        require(board_ids or task_ids, "项目不存在，请刷新后重试")
+        for name, expected in (("boardIds", board_ids), ("taskIds", task_ids)):
+            given = body.get(name)
+            require(isinstance(given, list) and len(given) == len(expected)
+                    and all(isinstance(k, str) for k in given) and set(given) == expected,
+                    "板次或任务清单已变化，请刷新后重新确认")
+        for key in board_ids:
+            b = db["boards"][key]
+            require(b.get("status") != "importing", f"板次 {b['name']} 正在导入，请等待作业结束")
+        if task_ids:
+            require(not any(e["id"] in task_ids for e in capacity.snapshot(self.root)["entries"]),
+                    "项目内有任务正在排队或占用资源，请先核对作业")
+            require(not any(j["id"] in task_ids and j.get("closed") is not True
+                            for j in db.get("queueJobs", {}).values()), "请先收尾关联的 JobQueue 作业")
+        for key in sorted(task_ids):
+            task = db["tasks"][key]
+            try:
+                require(key not in db.get("claims", {}), "请先核对进度并交还已认领的任务")
+                optimizer.guard(db, key, body["action"])
+                plan = db.get("optimizations", {}).get(key)
+                require(not plan or plan.get("settled") is True, "请先核对优化计划是否收尾")
+                task_removal.check_idle(task)
+                task_removal.check_build_lock(self.root, task)
+            except ValueError as exc:
+                raise ValueError(f"任务 {task['name']}（{key}）暂不能删除。{exc}") from exc
+
+        # 已结算的回执与优化证据仍用于防重。write 会同步清理任务版本和归属。
+        if whole:
+            generations = db.setdefault("projectGenerations", {})
+            generations[project_name] = generations.get(project_name, 0) + 1
+        for key in board_ids:
+            db.setdefault("retiredBoardIds", {})[key] = db["revision"] + 1
+            del db["boards"][key]
+        for key in task_ids:
+            del db["tasks"][key]
+        if db.get("current") in task_ids:
+            db["current"] = None
+        if db.get("boardId") in board_ids:
+            db["boardId"] = None
 
     @staticmethod
     def selected_board(db, body):

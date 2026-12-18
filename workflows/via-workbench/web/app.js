@@ -873,7 +873,7 @@ function click(op,button){
     const initial=t.phase===0&&t.mode==='active'&&db.dag.current==='model';
     if(db.nativePlan?.running)return notify('快速建模进行中 · '+db.nativePlan.reason+'，请勿重复启动');
     const fast=initial&&db.nativePlan?.available===true&&t.modelInputHash;
-    const read=inDSH?'先调用 via_workbench_status 核对当前任务和版本。'+(fast?'':'仅在授权后用 via_workbench_update 同步真实证据。'):`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
+    const read=inDSH?'这是页面当前任务的单案交接。先调用 via_workbench_status({})，复查也传空对象，不带 id，不认领任务。核对返回的顶层 id 和 revision，勿使用任务列表的版本或 workspaceRevision。'+(fast?'':'仅在授权后用 via_workbench_update 同步真实证据。'):`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
     const lead=`请用 ${skill} 跟进本机过孔工作台任务 ${t.id}。当前节点为 ${db.dag.currentStep}。\n${boards.handoff()}${read}任务编号不匹配时请停止。`;
     const optimization=`核对审模周期、派发记录（intent）、最佳版、最近试调版、下一步出发版（resumeVersion）、观察期和在途作业，以最新状态为准。若存在派发计划，请先核实外部作业，禁止重复派发。\n配置优先使用用户指定文件，否则只在授权范围内依次检查任务目录和初始工程同目录的 config.xml。只询问缺项。请先报告进度，暂不修改模型或发起求解。`;
     let instruction=optimization;

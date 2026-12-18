@@ -26,6 +26,24 @@ header .btn:hover{color:white}
 .source-line small{display:block;margin-top:5px;color:#546e80;line-height:1.65}
 .source-line .ico,.source-origin button:first-child,.source-detail summary{color:var(--accent)}
 .source-line .ico:first-child{width:25px;height:25px}
+.source-project h2{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
+.source-project h2 span{min-width:0}
+.source-project .head .tag{font-weight:500;flex-shrink:1}
+.source-project .head{padding-right:12px}
+.source-board-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:9px;padding-right:12px}
+.source-board-row:not(:last-child){border-bottom:1px solid #edf1f3}
+.source-board-row .source-line{border:0;padding-right:12px}
+.source-board-row .source-line .tag{flex-shrink:0}
+.source-project .source-line:focus-visible{outline-offset:-3px}
+.source-board-actions{justify-content:space-between}
+.source-remove{flex:none;gap:5px;font-size:12px;min-height:34px;padding-inline:8px}
+.source-remove .ico{width:15px;height:15px}
+.source-independent{padding:10px 21px;background:#f6f9fa;color:#52697c;font-weight:600;font-size:12px;margin:0}
+.source-removal-list{padding:5px 12px;border:1px solid var(--line);background:#f6f9fa;border-radius:8px;max-height:26vh;overflow:auto;overscroll-behavior:contain}
+.source-removal-list .pair{padding:7px 0}
+form[data-op^="boards-delete-"] .primary{background:#b53428;border-color:#b53428}
+form[data-op^="boards-delete-"] .primary:hover{background:#922b20;border-color:#922b20}
+form[data-op^="boards-delete-"] .tick{line-height:1.6}
 .source-foot{margin-top:18px;text-align:center}
 .project-field{display:flex;align-items:end;gap:8px}
 .project-field label{min-width:0;flex:1;grid-template-columns:minmax(0,1fr)}
@@ -96,6 +114,11 @@ dialog:has(.source-wizard){width:min(980px,96vw)}
  .source-columns:has(.source-stack:empty) .source-legacy{display:block}
  .source-legacy>.source-line{border-bottom:1px solid var(--line)}
  .source-line{padding:14px;gap:9px}
+ .source-board-row,.source-project .head{padding-right:6px;gap:4px}
+ .source-board-row .source-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;padding-right:6px}
+ .source-board-row .source-line .tag{justify-self:start}
+ .source-board-row .source-line .ico{grid-row:1/3;grid-column:2}
+ .source-independent{padding-inline:14px}
  .source-stack{gap:12px}
  .source-stats,.source-coords{grid-template-columns:repeat(2,minmax(0,1fr))}
  .source-stats dd{font-size:16px}

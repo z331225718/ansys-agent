@@ -187,6 +187,26 @@ def _verify(ticket):
             and stat.S_ISDIR(info.st_mode), "隔离目录身份发生变化，停止清理")
 
 
+def check_idle(task):
+    require(task.get("intent") is None and task.get("submission") is None
+            and len(task.get("trial", [])) < 4
+            and not any(a.get("status") in ("prepared", "submitted", "collected") for a in task.get("attempts", [])),
+            "请先收尾在途作业或已取数的试调，再删除任务")
+    require((task.get("cut") or {}).get("status") != "running", "请等待裁剪完成再删除任务")
+
+
+def check_build_lock(root, task):
+    from fast_model import progress
+
+    key = _id(task["id"])
+    try:
+        base = storage_root(root, task)
+    except (ValueError, OSError, RuntimeError):
+        # 离线旧项目允许删除记录，禁止回退到默认目录探测或清理同名文件。
+        return
+    require(not progress(base / "tasks" / key), "正在建模，请等待建模结束")
+
+
 def remove(root, db, task, body):
     """这里不保存 db，调用方在同一把记录锁内提交并调用 finish，提交失败则调用 rollback。"""
     require(body.get("confirmDelete") is True, "请先明确确认删除当前任务")
@@ -194,11 +214,7 @@ def remove(root, db, task, body):
     key = _id(task.get("id"))
     require(key == db.get("current") and db["tasks"].get(key) is task and body.get("id", key) == key,
             "当前任务已变化，请重新选择")
-    require(task.get("intent") is None and task.get("submission") is None
-            and len(task.get("trial", [])) < 4
-            and not any(a.get("status") in ("prepared", "submitted", "collected") for a in task.get("attempts", [])),
-            "请先收尾在途作业或已取数的试调，再删除任务")
-    require((task.get("cut") or {}).get("status") != "running", "请等待裁剪完成再删除任务")
+    check_idle(task)
     try:
         ticket = _stage(root, db, task) if body.get("removeFiles") is True else None
     except (OSError, RuntimeError) as exc:

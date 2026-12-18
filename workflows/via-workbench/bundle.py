@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 HERE = Path(__file__).resolve().parent
 WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.md .gitignore evidence.py scoring.py start.cmd serve.py workflow.py sync.py configs.py bundle.py
     task_removal.py tests/test_task_removal.py case_control.py PLAN-MULTI-CASE.md MULTI-CASE-VERIFICATION.md
-    tests/test_case_parallel.py tests/test_case_ui.py PLAN-1.4.md TEAM-VERIFICATION.md
+    tests/test_case_parallel.py tests/test_case_ui.py tests/test_board_removal.py tests/test_board_removal_ui.py PLAN-1.4.md TEAM-VERIFICATION.md
     tests/test_team_status.py dsh/test_team.mjs
     PLAN-1.5.md JOBQUEUE.md capacity.py via_queue.py jq_client.py
     PLAN-1.6.md OPTIMIZATION.md optimizer.py opt_curves.py dsh/test_optimize.mjs
@@ -33,7 +33,9 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
-**1.6.0** 在[任务总控](workflows/via-workbench/README.md#任务总控)中打开[多案例优化](workflows/via-workbench/OPTIMIZATION.md)，对预授权目标选择单会话串行或子 Agent 并发。单会话串行不需要开启 Team。另可在根会话开启「智能体团队协作」，选择「交给 DSH 团队」建模到 Validate。参见[并发资源与 JobQueue](workflows/via-workbench/JOBQUEUE.md)及[多任务分工](workflows/via-workbench/dsh/README.md#多任务分工)。
+**1.6.1** 在「项目与源板」可删除单块板或整个项目的工作台记录，保留磁盘文件。单案建模请重新生成「交给 DSH」草稿，使用当前页面的版本。参见[删除范围与旧版任务](workflows/via-workbench/README.md#删除板子和项目)。
+
+在[任务总控](workflows/via-workbench/README.md#任务总控)中打开[多案例优化](workflows/via-workbench/OPTIMIZATION.md)，对预授权目标选择单会话串行或子 Agent 并发。单会话串行不需要开启 Team。另可在根会话开启「智能体团队协作」，选择「交给 DSH 团队」建模到 Validate。参见[并发资源与 JobQueue](workflows/via-workbench/JOBQUEUE.md)及[多任务分工](workflows/via-workbench/dsh/README.md#多任务分工)。
 
 完整解压并保留 .agents 目录，安装 Python 3.10 或更新版本。若要导入 BRD/MCM 或执行 Cutout，请使用已配好 PyEDB 与本机 AEDT 转换器的 Python 环境。
 
