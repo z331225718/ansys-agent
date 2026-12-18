@@ -6,6 +6,8 @@ const agentName=inDSH?'DSH':'Codex';
 document.body.classList.toggle('dsh',inDSH);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icons={
+  cases:"M3 4h7v7H3zM14 4h7v4h-7zM3 15h7v5H3zM14 12h7v8h-7z",
+  search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM15 15l6 6",
   logo:"M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5M12 7h.1",
   file:"M14 3H5v18h14V8zM14 3v6h5M8 13h8m-8 4h5",
   plus:"M12 5v14M5 12h14", down:"M6 9l6 6 6-6",arrow:"M5 12h14m-6-6 6 6-6 6",
@@ -47,10 +49,16 @@ async function apiAction(action,fields={},revision=db.revision){
 async function request(action=null,fields={},success=''){
   if(busy)return;
   busy=true;
+  let controlSaved=false;
   try{
     let state;
-    if(action)state=await apiAction(action,fields);
-    else{
+    if(action&&fields.caseId){
+      // The reply describes only the controlled case. Keep the workspace selection.
+      await apiAction(action,fields,fields.revision);
+      // Keep the dialog open until the refreshed table is ready for the next click.
+      controlSaved=true
+    }else if(action)state=await apiAction(action,fields);
+    if(!state){
       const response=await fetch('api/state');
       state=await response.json();
       if(!response.ok)throw Error(state.error||'无法读取记录')
@@ -58,12 +66,18 @@ async function request(action=null,fields={},success=''){
     const moved=t?.id!==state.task?.id || db?.board?.id!==state.board?.id || db?.dag?.currentStep!==state.dag?.currentStep ||
       db?.dag?.status!==state.dag?.status || db?.dag?.round!==state.dag?.round;
     db=state;t=db.task;c=db.config;disconnected=false;
+    if(action==='select')caseDesk.leave();
     if(modal.open)modal.close();
     render();
-    if(action && moved)window.scrollTo(0,0);
+    if(action && (moved||action==='select'))window.scrollTo(0,0);
     if(state.removalWarning)box('已删记录，文件未全部清理','<p>'+esc(state.removalWarning)+'</p>');
     else if(success)notify(success)
   }catch(err){
+    if(controlSaved){
+      if(modal.open)modal.close();
+      disconnected=true;
+      return notify('任务状态已保存，列表刷新失败。请刷新核对，勿重复提交。')
+    }
     if(!db)$('#root').innerHTML='<main><h2>无法连接本机工作台</h2><p>请检查启动窗口后刷新。</p>'+btn('reload','刷新','sync')+'</main>';
     notify(err.message)
   }finally{busy=false}
@@ -137,14 +151,179 @@ async function copyVersion(){
   try{await navigator.clipboard.writeText(el.value);result.textContent='版本信息已复制。'}
   catch{result.textContent='请按 Ctrl+C 复制选中的版本信息。'}
 }
+
+// Local navigation and checked IDs are deliberately separate from db.task.
+// Pin the checked revision so an edited case has to be checked again.
+const caseDesk=(()=>{
+  let active=false,filter='all';
+  const picks=new Map();
+  const eligible=x=>x.phase===0&&x.mode==='active'&&x.readyToBuild===true&&
+    !x.owner&&!x.pending&&!x.running&&!x.error;
+  const filters=[
+    ['all','全部',()=>true],['ready','可分派',eligible],['owned','已认领',x=>!!x.owner],
+    ['busy','在途',x=>x.running||x.pending],['review','待审模',x=>x.phase===1],
+    ['paused','已暂停',x=>x.mode==='paused'],['manual','人工接手',x=>x.mode==='manual'],
+    ['error','异常',x=>!!x.error],['archive','已归档',x=>x.phase===5]
+  ];
+  const matches=(x,query)=>[x.id,x.name,x.project,x.refdes,x.interface,x.p,x.n,x.owner,x.version,x.best,x.boardId]
+    .some(s=>String(s??'').toLowerCase().includes(query));
+  function page(){
+    return `<main id="case-center">
+      <div class="case-heading"><div><h1>任务总控</h1><p>勾选可分派的建模任务，每个子 Agent 只认领一个 ID。</p></div>
+        <div class="actions">${btn('reload','刷新','sync','plain')}${btn('cases-dispatch','分派指令','list','primary')}</div></div>
+      <section class="panel">
+        <div class="case-filters" role="group" aria-label="按状态筛选"></div>
+        <div class="case-tools">
+          <label>${icon('search')}<input id="case-query" type="search" autocomplete="off" placeholder="搜索项目、ID、器件、网络或负责人" aria-label="搜索任务"></label>
+          <span id="case-count" role="status"></span>${btn('cases-clear','清空勾选','','plain')}
+        </div>
+        <div class="case-grid case-labels" aria-hidden="true"><span>项目 / 任务</span><span>器件端 / 差分网络</span><span>阶段 / 负责人</span><span>试调 / 保留版</span><span>操作</span></div>
+        <div id="case-list"></div>
+      </section>
+      <p class="case-foot">每 5 秒同步本机记录。暂停或接手会撤销认领，正在执行的外部作业不会停止。</p>
+    </main>`
+  }
+  function row(x){
+    const ready=eligible(x),archived=x.phase===5,paused=x.mode!=='active';
+    const action=(op,label,cls='plain')=>btn('cases-'+op,label,'',cls);
+    const badges=[
+      archived?tag('已归档'):paused?tag(x.mode==='manual'?'人工接手':'已暂停','amber'):'',
+      x.running?tag(x.cutting?'裁剪中':'建模中','live'):'',x.pending?tag('作业在途','live'):'',
+      ready?tag('可分派','green'):'',
+      !paused&&x.phase===0&&!x.readyToBuild&&!x.owner&&!x.pending&&!x.running&&!x.error?tag('待准备 · 打开补齐'):'',
+      x.phase===1&&!paused?tag('待审模','amber'):''
+    ].join('');
+    const owner=x.mode==='manual'?'工程师':x.owner||(!archived?'未认领':'—');
+    return `<article class="case-grid case-item${picks.has(x.id)?' picked':''}" data-case="${esc(x.id)}">
+      <div class="case-name">
+        <input type="checkbox" aria-label="勾选 ${esc(x.name)} · ${esc(x.id)}" ${ready?'':'disabled'} ${picks.has(x.id)?'checked':''}>
+        <div><small>${esc(x.project||'—')}</small><strong>${esc(x.name)}</strong><code>${esc(x.id)}</code></div>
+      </div>
+      <div class="case-target"><strong>${esc([x.refdes,x.interface].filter(Boolean).join(' · ')||'—')}</strong>
+        <code>P　${esc(x.p||'—')}</code><code>N　${esc(x.n||'—')}</code></div>
+      <div class="case-phase"><strong>${esc(x.stage)}</strong><small>${icon('user')}${esc(owner)}</small>
+        ${badges?`<div>${badges}</div>`:''}</div>
+      <div class="case-history"><strong>${x.used==null?'—':esc(x.used)+' 轮'}</strong>
+        <small>保留版　${esc(x.best||'—')}</small><small>当前版　${esc(x.version||'—')}</small></div>
+      <div class="case-actions">${action('open','打开','chosen')}${archived?'':paused?action('resume','恢复'):action('pause','暂停')+action('manual','接手')}</div>
+      ${x.error?`<div class="case-error">异常 · ${esc(x.error)}</div>`:''}
+    </article>`
+  }
+  function count(){
+    const shown=document.querySelectorAll('#case-list article').length;
+    $('#case-count').textContent=`显示 ${shown} 项 · 已选 ${picks.size} 项`;
+    $('[data-action="cases-clear"]').hidden=!picks.size;
+    $('[data-action="cases-dispatch"]').disabled=!picks.size
+  }
+  function rows(){
+    const query=$('#case-query').value.trim().toLowerCase();
+    const test=filters.find(([key])=>filter===key)[2];
+    const visible=db.cases.filter(x=>test(x)&&matches(x,query));
+    const empty=db.cases.length?'没有匹配的任务，请调整搜索词或状态。':'还没有任务。请返回工作台导入源板或登记局部工程。';
+    $('#case-list').innerHTML=visible.map(row).join('')||`<p class="case-empty">${empty}</p>`;
+    count()
+  }
+  function update(){
+    const selected=db.cases.filter(x=>picks.has(x.id)&&picks.get(x.id)===x.revision&&eligible(x));
+    if(selected.length!==picks.size){
+      picks.clear();
+      for(const x of selected)picks.set(x.id,x.revision);
+      notify('部分任务已变化，已取消对应勾选。请重新核对。')
+    }
+    if(!disconnected)$('.local').innerHTML='<i></i>本机工作区';
+    $('.case-filters').innerHTML=filters.map(([key,label,test])=>{
+      const n=db.cases.filter(test).length;
+      return `<button type="button" data-action="cases-filter" data-filter="${key}" class="${key==='error'&&n?'has-errors':''}" aria-pressed="${key===filter}">${label}<b>${n}</b></button>`
+    }).join('');
+    rows()
+  }
+  function bind(){
+    $('#case-query').oninput=rows;
+    $('#case-list').onchange=e=>{
+      const item=e.target.closest('[data-case]'),x=db.cases.find(x=>x.id===item.dataset.case);
+      if(!x||!eligible(x))return rows();
+      if(e.target.checked)picks.set(x.id,x.revision);else picks.delete(x.id);
+      item.classList.toggle('picked',e.target.checked);
+      count()
+    };
+    update()
+  }
+  function prompt(chosen){
+    const targets=chosen.map(({id,revision})=>({id,revision}));
+    return `请在 DSH 总控会话里仅为这些任务 ID 和版本分工 ${JSON.stringify(targets)}。
+先用 via_workbench_cases({action:"list"}) 逐项核对，只给版本未变化且仍可分派的每个 ID 安排一个独立子 Agent，转交对应的 id、revision 和下列步骤。不得按名称或页面当前任务定位。总控只跟踪并按 ID 汇总负责人、验证报告和异常，不代交回执。
+每个子 Agent 只处理分给自己的一个 ID，按以下顺序执行。
+1. 用 via_workbench_cases({action:"list"}) 核对本案 revision，若与分派时不同则停止并回报。以自己的唯一名称为 owner，调用 via_workbench_cases({action:"claim",id,revision,owner})。未认领成功只能查看并回报，禁止替换目标。
+2. 认领后重新调用 via_workbench_status({id})。核对目标、参数和副本，仅当 nativePlan.available 为真时，使用此次返回的新 id、revision、modelInputHash 调用一次 via_workbench_build({id,revision,modelInputHash})。只在工作副本建模到 Validate。
+3. 重新调用 via_workbench_status({id})，核对工程重开、Validate 和回执，报告 .aedt 路径和证据。验证完成后用最新本案版本调用 via_workbench_cases({action:"release",id,revision})。
+遇到冲突、异常、暂停或在途作业，停止并报告。超时先核实状态，禁止自动重试、重复登记或在作业未明时释放。禁止代替人工审模、审批、确认配置或启动求解。`
+  }
+  function dispatch(){
+    const chosen=db.cases.filter(x=>eligible(x)&&picks.has(x.id)&&picks.get(x.id)===x.revision);
+    if(!chosen.length||chosen.length!==picks.size)return update();
+    box('DSH 分派指令 · '+chosen.length+' 项',
+      '<p>请核对全部勾选项，包括筛选隐藏的任务。复制后粘贴到 DSH 总控会话，工作台不会自动发送。</p>'+
+      chosen.map(x=>pair([x.name,x.refdes].filter(Boolean).join(' · '),x.id)).join('')+
+      `<textarea id="case-prompt" readonly rows="8" aria-label="分派指令">${esc(prompt(chosen))}</textarea>
+      <div class="actions">${btn('cases-copy','复制分派指令','list','primary')}<span id="case-copy-status" role="status"></span></div>`)
+  }
+  async function copy(){
+    const el=$('#case-prompt'),status=$('#case-copy-status');
+    el.select();
+    try{await navigator.clipboard.writeText(el.value);status.textContent='已复制，尚未发送。'}
+    catch{status.textContent='请按 Ctrl+C 复制选中的指令。'}
+  }
+  function control(op,id){
+    const x=db.cases.find(x=>x.id===id);
+    if(!x)return notify('任务已变化，请刷新。');
+    const resume=op==='resume',required=op==='manual'||resume&&x.mode==='manual';
+    const title={pause:'暂停后续',manual:'工程师接手',resume:'恢复工作'}[op];
+    const label={pause:'暂停原因（选填）',manual:'交接说明',resume:required?'接手期间的变更与复核结果':'复核说明（选填）'}[op];
+    box(title,pair('任务',x.name)+pair('任务 ID',x.id)+(x.owner?pair('负责人',x.owner):'')+
+      (x.running||x.pending?'<div class="banner">有在途作业，请先核对工作目录、进程与回执。</div>':'')+
+      '<p>'+(resume?'请核对最新模型和配置。恢复后需重新认领。':'暂停后续登记并撤销原认领。不会终止正在执行的原生进程或外部作业。')+'</p>'+
+      area(label,'detail',required),title,op);
+    const form=$('#form');
+    form.dataset.caseId=id;
+    form.dataset.revision=String(x.revision)
+  }
+  function submit(form,detail){
+    const {caseId,revision,op}=form.dataset;
+    if(form.elements.detail.required&&!detail.trim())return notify('请填写交接或复核说明。');
+    return request(op,{id:caseId,caseId,revision:Number(revision),detail:detail.trim()},'任务状态已更新')
+  }
+  function leave(){active=false;picks.clear();filter='all'}
+  function click(op,button){
+    if(op==='toggle'){
+      if(active)leave();else active=true;
+      render();window.scrollTo(0,0);return
+    }
+    if(op==='filter'){
+      filter=button.dataset.filter;
+      for(const el of document.querySelectorAll('[data-filter]'))el.setAttribute('aria-pressed',String(el===button));
+      return rows()
+    }
+    if(op==='clear'){picks.clear();return rows()}
+    if(op==='dispatch')return dispatch();
+    if(op==='copy')return copy();
+    const id=button.closest('[data-case]').dataset.case;
+    if(op==='open')return request('select',{id});
+    return control(op,id)
+  }
+  return {get active(){return active},page,bind,update,leave,click,control,submit}
+})();
 function frame(){
   const top=`<header><div class="brand"><i>${icon('logo')}</i><b>过孔优化工作台</b><button id="build-tag" class="${buildWarning?'mismatch':''}" type="button" title="核对页面和服务版本" aria-label="工作台版本 ${esc(uiRelease)}" data-action="version">v${esc(uiRelease)}</button><span>HFSS 3D Layout</span></div>
-    <div class="actions"><span class="local"><i></i>本机工作区</span>${t||db.board?btn('boards-home','项目首页','logo'):btn('reload','刷新','sync')}</div></header>
+    <div class="actions"><span class="local"><i></i>本机工作区</span>${caseDesk.active?btn('cases-toggle','返回工作台','arrow'):
+      (Array.isArray(db.cases)?btn('cases-toggle','任务总控','cases'):'')+
+      (t||db.board?btn('boards-home','项目首页','logo'):btn('reload','刷新','sync'))}</div></header>
     <div id="build-warning" role="alert" ${buildWarning?'':'hidden'}>${esc(buildWarning)}</div>`;
+  if(caseDesk.active)return top+caseDesk.page();
   if(!t)return top+boards.home();
   const sidebar=`<div class="layout"><aside>
     <div class="eyebrow">当前任务</div><div class="selectbox"><select aria-label="切换任务" id="tasks">${db.tasks.map(x=>`<option value="${esc(x.id)}" ${x.id===t.id?'selected':''}>${esc(boards.taskLabel(x))}</option>`).join('')}</select>${icon('down')}</div>
-    <div class="sub">${esc([t.refdes,t.interface,t.version].filter(Boolean).join('  /  '))}</div>`;
+    <div class="sub">${esc([t.refdes,t.interface,t.version].filter(Boolean).join('  /  '))}</div>
+    ${db.owner?`<div class="case-owner">${icon('user')}负责人 · ${esc(db.owner)}</div>`:''}`;
   if(t.storageError)return top+sidebar+`</aside><main id="content"><section class="panel">
     ${head('项目目录不可用',btn('reload','刷新','sync'))}
     <div class="inner"><div class="banner" role="alert">${esc(t.storageError)}</div>
@@ -181,7 +360,16 @@ function stageStatus(){
   return ['第 '+(t.steps.length+1)+' / 7 步','等待审模',c.ready?'待确认':c.preview?'待导入配置':'有待补项','待登记结果','已用 '+t.used+' 轮'][currentNode().phase]
 }
 function render(){
+  if(caseDesk.active&&$('#case-center')){
+    caseDesk.update();
+    return
+  }
   $('#root').innerHTML=frame();
+  if(caseDesk.active){
+    caseDesk.bind();
+    if(inDSH)window.parent.postMessage({type:'hfss-via-location',headline:'任务总控',detail:'按任务 ID 分工，跟踪负责人、进度和异常。'},location.origin);
+    return
+  }
   boards.bind();
   if($('#mi-root'))modelInputs.bind();
   if(inDSH)window.parent.postMessage({type:'hfss-via-location',headline:t?.storageError?'项目目录不可用':db.dag?.headline||boards.headline(),
@@ -434,6 +622,7 @@ function click(op,button){
     return notify('请先保存本项或放弃修改，再继续操作。');
   if(op==='close')return modal.close();
   if(op==='reload')return request(null,{},'已重新读取本地记录');
+  if(op.startsWith('cases-'))return caseDesk.click(op.slice(6),button);
   if(op.startsWith('boards-'))return boards.click(op,button);
   if(op==='new'||op==='newReviewed'){
     const reviewed=op==='newReviewed';
@@ -445,6 +634,7 @@ function click(op,button){
     return boards.bindProject()
   }
   if(!t)return;
+  if(['pause','manual','resume'].includes(op)&&db.cases)return caseDesk.control(op,t.id);
   if(op==='deleteTask')return confirmDeletion();
   if(op==='back'&&canBack()){
     if(t.phase===1)return reopenModel(6);
@@ -457,6 +647,7 @@ function click(op,button){
     return request('approve',{id:t.id,version:t.version,model:t.model,cycleId:t.cycleId??1},'审模通过，请核对优化配置')
   }
   if(op==='handoff'){
+    if(db.owner)return notify('当前任务已由 '+db.owner+' 认领。请先核对进度，避免重复分派。');
     const skill=t.phase<2?'hfss-via-opt-initial-modeling':'hfss-via-optimization';
     const initial=t.phase===0&&t.mode==='active'&&db.dag.current==='model';
     if(db.nativePlan?.running)return notify('快速建模进行中 · '+db.nativePlan.reason+'，请勿重复启动');
@@ -561,6 +752,7 @@ modal.addEventListener('submit',e=>{
  if(e.target.dataset.op.startsWith('mi-'))return modelInputs.submit(e.target);
  if(e.target.dataset.op.startsWith('boards-'))return boards.submit(e.target);
  const fields=Object.fromEntries(new FormData(e.target));
+ if(e.target.dataset.caseId)return caseDesk.submit(e.target,fields.detail);
  if(e.target.dataset.op==='deleteTask')return request('deleteTask',
    {confirmDelete:true,removeFiles:fields.removeFiles==='on'},fields.removeFiles?'任务和专属目录已删除':'任务记录已删除，磁盘文件已保留');
  if(e.target.dataset.op==='back')return request('back',fields.step==null?{}:{step:Number(fields.step)},'已返回，原记录保留');
@@ -592,9 +784,10 @@ async function watch(){
     if(!response.ok)throw Error();
     const fresh=await response.json();
     if(busy||modal.open||hasModelEdits()||db.revision!==revision)return;
-    if(disconnected||revision!==fresh.revision||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
+    const casesChanged=caseDesk.active&&JSON.stringify(db.cases)!==JSON.stringify(fresh.cases);
+    if(disconnected||revision!==fresh.revision||casesChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
       db=fresh;t=db.task;c=db.config;disconnected=false;render();
-      notify('已同步本机工作记录');
+      if(!caseDesk.active)notify('已同步本机工作记录');
     }
   }catch{
     disconnected=true;const status=$('.local');if(status)status.textContent='本机服务已断开';

@@ -25,6 +25,8 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 ## 接口与工作台交接
 
+**多任务分派。** 每个子 Agent 在 `via_workbench_cases({action:"list"})` 中核对分配的任务 ID 和版本，使用 `via_workbench_cases({action:"claim",id,revision,owner})` 认领一项。之后每次调用 `via_workbench_status({id})` 都显式传 ID，核对 `ownsClaim`、本任务版本、授权和在途回执。手工登记 step 时附执行时的 `stepId=dag.currentStep`。只在本任务副本操作，各案分别核对预算和配置。确认已完成交接后按最新版本调用 `via_workbench_cases({action:"release",id,revision})`。分派不代表审模、配置或求解授权。对状态未明的外部作业停止推进并回报。
+
 首次登记已审模型时，先指定项目名和本机绝对项目目录 `projectPath`，同一项目复用该路径。按当前任务记录的实际目录查配置和保存副本，新任务位于项目下的 `tasks/<id>/`。旧任务沿用原位置，避免在 `.dsh` 里新建 AEDT 工程。
 
 动手前按需查看[优化接口](references/优化接口.md)，区分历史回读和只核对过 SDK 的调用示例。使用 DSH 工作台时，先调用 via_workbench_status 核对当前任务、版本、DAG 节点、暂停状态和授权。仅在证据齐全后用 via_workbench_update 登记。任务或修订号变化时重读，工程师接手或暂停时停止推进。

@@ -15,6 +15,7 @@ import uuid
 
 import board_jobs
 import boards
+import case_control as cases
 import configs
 import fast_model
 import model_inputs
@@ -368,6 +369,8 @@ class Workbench:
         for task in db["tasks"].values():
             if task.get("modelInputsSha256"):
                 task["modelInputHash"] = _input_hash(task)
+        # Also catch background cut completions and legacy single-case edits.
+        cases.reconcile(db, self.read() if self.file.exists() else {"tasks": {}})
         with tempfile.NamedTemporaryFile(dir=self.root,delete=False) as f:
             f.write(json.dumps(db,ensure_ascii=False,indent=2,allow_nan=False).encode("utf-8"))
         Path(f.name).replace(self.file)
@@ -391,10 +394,38 @@ class Workbench:
         db["tasks"][task["id"]] = task
         db["current"] = task["id"]
 
-    def state(self):
+    def case_rows(self, db):
+        rows = []
+        for ident, t in db["tasks"].items():
+            cut = t.get("cut") or {}
+            running = cut.get("status") == "running"
+            error = "局部裁剪失败，请查看任务详情" if cut.get("status") == "failed" and not t["steps"] else ""
+            ready = False
+            try:
+                folder, _ = self.locations(t)
+                running |= bool(fast_model.progress(folder))
+                if t["phase"] == 0 and t.get("modelInputHash") and not running:
+                    ready = fast_model.plan(t, model_inputs.plan(t, folder))["available"]
+            except (ValueError, OSError, RuntimeError):
+                error = "任务目录或建模输入不可用"
+            row = {k: t.get(k, "") for k in ("id", "project", "name", "refdes", "p", "n", "interface",
+                                               "boardId", "phase", "mode", "version", "used")}
+            row.update(revision=cases.version(db, ident), stage=PHASES[t["phase"]],
+                       owner=cases.holder(db, ident), running=running, cutting=cut.get("status") == "running", error=error,
+                       readyToBuild=ready and not error, best=(t.get("best") or {}).get("version", ""),
+                       pending=bool(t.get("intent") or t.get("submission")))
+            rows.append(row)
+        return rows
+
+    def state(self, case_id=None, *, claim_key=None):
         db = self.refreshed()
-        task = db["tasks"].get(db["current"])
-        board = db["boards"].get(db["boardId"])
+        scoped = case_id is not None
+        ident = case_id if scoped else db["current"]
+        task = db["tasks"].get(ident)
+        require(not scoped or task is not None, "找不到这个任务")
+        board = db["boards"].get(task.get("boardId") if scoped else db["boardId"])
+        owner = cases.holder(db, ident)
+        owns = claim_key is not None and cases.owns(db, ident, claim_key)
         c = {}
         plan = None
         if task:
@@ -421,20 +452,77 @@ class Workbench:
         if plan and (step := fast_model.progress(folder)):
             native = dict(available=False, running=True, reason=step)
             dag.update(headline="快速建模 · " + step, detail="正在处理独立副本，重开核验通过后统一登记。请勿重复启动。")
+        elif native["available"] and owner and not owns:
+            native = dict(available=False, reason="任务已被认领，请由负责人执行")
+            dag["detail"] = native["reason"]
         elif native["available"]:
             dag["detail"] = "快速建模已就绪。交给助手可一次完成叠层到 Validate，随后等待审模。"
-        return dict(revision=db["revision"], task=task, config=c, modelPlan=plan,
+        context = dict(caseId=ident, revision=cases.version(db, ident), workspaceRevision=db["revision"],
+                       ownsClaim=owns) if scoped else dict(revision=db["revision"], cases=self.case_rows(db))
+        return dict(**context, owner=owner, task=task, config=c, modelPlan=plan,
                     nativePlan=native, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
                     canPickProjectPath=sys.platform == "win32",
                     dag=dag,
-                    board=board, boards=list(db["boards"].values()),
+                    board=board, boards=([board] if board else []) if scoped else list(db["boards"].values()),
                     tasks=[{k:t.get(k) for k in ("id","name","phase","mode","version","boardId",
                                                  "p","n","refdes","interface","project","projectPath")}
-                           for t in db["tasks"].values()])
+                           for t in ([task] if scoped else db["tasks"].values())])
+
+    def case_action(self, body):
+        op = body["action"]
+        if op == "caseList":
+            db = self.refreshed()
+            return dict(revision=db["revision"], cases=self.case_rows(db))
+        key = body.get("claimKey")
+        if op in ("caseState", "caseSummary"):
+            ident = text(body, "id", "任务编号")
+            require(ident == body["id"] == body.get("caseId", ident), "请核对任务编号")
+            state = self.state(ident, claim_key=key)
+            if op == "caseSummary":
+                from sync import summary
+                return summary(state)
+            return state
+        db = self.refreshed()
+        task = cases.authorize(db, body)
+        ident = task["id"]
+        if op == "caseClaim":
+            folder, _ = self.locations(task)
+            require(not fast_model.progress(folder), "正在建模，请核对原作业后再认领")
+            log(task, "认领任务", cases.holder(db, ident))
+        elif op == "caseRelease":
+            folder, _ = self.locations(task)
+            require(not fast_model.progress(folder), "建模尚未退出，请核对原作业后再交还")
+            log(task, "交还任务", cases.holder(db, ident))
+            del db["claims"][ident]
+        else:
+            require(task.get("boardId") == body.get("boardId", task.get("boardId")), "任务和源板不一致")
+            if op == "step" and task["phase"] in (0, 4):
+                phase = task["phase"]
+                steps = task["steps" if phase == 0 else "trial"]
+                prefix = "model" if phase == 0 else "trial"
+                require(len(steps) < len(STEP_IDS[phase])
+                        and body.get("stepId") == prefix + "." + STEP_IDS[phase][len(steps)],
+                        "步骤不匹配，请核对当前 dag.currentStep，勿重复登记")
+                require(not steps or text(body, "detail", "步骤依据") != steps[-1],
+                        "证据与上一步相同，请核对已登记的回执")
+                if phase == 0 and len(steps) == 6:
+                    model = Path(text(body, "model", "送审工程"))
+                    folder, _ = self.locations(task)
+                    require(model.is_absolute() and model.resolve().is_relative_to(folder)
+                            and model.is_file(), "多任务送审请使用本任务目录内已保存的工程")
+            self.change(task, body, op)
+            if op in cases.CONTROL:
+                db.get("claims", {}).pop(ident, None)
+        db["revision"] += 1
+        self.write(db)
+        return self.state(ident, claim_key=key)
 
     def act(self, body):
-        require(type(body) is dict and type(body.get("revision")) is int, "记录已更新，请刷新后重试")
-        op = body.get("action")
+        require(type(body) is dict and isinstance(body.get("action"), str), "请提供工作台操作")
+        op = body["action"]
+        if op in cases.READ or op in ("caseClaim", "caseRelease") or "caseId" in body or "claimKey" in body:
+            return self.case_action(body)
+        require(type(body.get("revision")) is int, "记录已更新，请刷新后重试")
         # 每个分块无需轮询其他任务的原生作业和局部副本。结束上传时再合并状态。
         db = self.read() if op in ("boardChunk", "boardOffset") else self.refreshed()
         # 已开启的上传只操作自己的暂存文件。完成时在锁内向最新记录追加板次。
@@ -442,6 +530,8 @@ class Workbench:
             require(0 <= body["revision"] <= db["revision"], "上传修订号无效")
         else:
             require(db["revision"] == body["revision"], "记录已更新，请刷新后重试")
+        if op in ("boardCut", "boardBox", "editTarget"):
+            require(not cases.holder(db, db["current"]), "任务已被认领，请先接手该任务")
         if op in ("boardOpen", "boardHome"):
             board_id = None
             if op == "boardOpen":
@@ -495,6 +585,10 @@ class Workbench:
         else:
             require(db["current"] and body.get("id")==db["current"], "请重新选择任务")
             task = db["tasks"][db["current"]]
+            if op in cases.CONTROL:
+                db.get("claims", {}).pop(task["id"], None)
+            else:
+                require(not cases.holder(db, task["id"]), "任务已被认领，请先接手该任务")
             if task.get("boardId"):
                 require(task["boardId"] == db["boardId"] == body.get("boardId", db["boardId"]),
                         "任务和源板不一致，请重新选择任务")
@@ -533,7 +627,6 @@ class Workbench:
 
     def change(self,t,b,op):
         phase = t["phase"]
-        folder, model = self.locations(t)
         require(phase != 5, "任务已归档，可导出历史记录")
         if op == "note":
             log(t,"工作备注",text(b,"detail","备注"))
@@ -545,6 +638,7 @@ class Workbench:
             log(t, {"pause":"暂停后续","manual":"工程师接手","resume":"恢复工作"}[op],detail or PHASES[phase])
             return
         require(t["mode"]=="active","暂停或接手期间请先恢复工作")
+        folder, model = self.locations(t)
         pending = t["intent"] or t["submission"]
         if pending:
             require(op in ("step", "submit", "record", "abort"), "请先核对并收尾在途作业，不可覆盖或绕过派发记录")

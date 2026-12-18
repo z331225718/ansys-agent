@@ -2,7 +2,11 @@
 
 本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已审模型可直接继续。
 
-**1.2.6**　导入或建模遇到本机目录只读时，可按项目配置 [Windows 原生作业目录](workflows/via-workbench/README.md#windows-原生作业目录)。
+**1.3.0**　点顶栏的[任务总控](workflows/via-workbench/README.md#任务总控)，勾选建模任务，复制分派指令给 DSH 总控。每个子 Agent 按 ID 认领一项，不同 case 能在各自副本上并行建模到 Validate。人工审模和求解仍分别授权。
+
+[详细计划](workflows/via-workbench/PLAN-MULTI-CASE.md) · [DSH 分工方法](workflows/via-workbench/dsh/README.md#多任务分工) · [验收结果与限制](workflows/via-workbench/MULTI-CASE-VERIFICATION.md)
+
+导入或建模遇到本机目录只读时，可按项目配置 [Windows 原生作业目录](workflows/via-workbench/README.md#windows-原生作业目录)。
 
 [观看 U21 初始建模教程（MP4，4 分 08 秒）](docs/tutorials/U21-DSH-Tutorial.mp4) · [中文字幕（SRT）](docs/tutorials/U21-DSH-Tutorial.srt)
 

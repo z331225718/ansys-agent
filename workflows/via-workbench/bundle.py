@@ -5,7 +5,8 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
 WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.md .gitignore evidence.py scoring.py start.cmd serve.py workflow.py sync.py configs.py bundle.py
-    task_removal.py tests/test_task_removal.py
+    task_removal.py tests/test_task_removal.py case_control.py PLAN-MULTI-CASE.md MULTI-CASE-VERIFICATION.md
+    tests/test_case_parallel.py tests/test_case_ui.py
     fast_model.py fast_edb.py fast_ports.py fast_setup.py serdes_112g.json
     tests/test_fast_model.py tests/test_fast_edb.py tests/test_fast_ports.py tests/test_fast_setup.py
     model_inputs.py model-inputs.example.xml web/model-inputs.js web/model-inputs.css
@@ -26,6 +27,8 @@ SKILLS = {
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**1.3.0** 在顶栏打开[任务总控](workflows/via-workbench/README.md#任务总控)，勾选已就绪的目标，复制分派指令给 DSH 总控会话。参见[多任务分工](workflows/via-workbench/dsh/README.md#多任务分工)与[验收结果](workflows/via-workbench/MULTI-CASE-VERIFICATION.md)。
 
 完整解压并保留 .agents 目录，安装 Python 3.10 或更新版本。若要导入 BRD/MCM 或执行 Cutout，请使用已配好 PyEDB 与本机 AEDT 转换器的 Python 环境。
 

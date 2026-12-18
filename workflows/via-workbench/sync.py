@@ -68,6 +68,9 @@ def _config_hint(t, config):
 def summary(state):
     t = state["task"]
     info = dict(revision=state["revision"], tasks=[])
+    for key in ("caseId", "workspaceRevision", "ownsClaim", "owner"):
+        if key in state:
+            info[key] = state[key]
     dag = state.get("dag")
     if dag:
         info["dag"] = {key: dag[key] for key in

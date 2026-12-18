@@ -178,22 +178,189 @@ test("native subprocess uses the service port and only accepts the final matchin
   // These stubs never open an AEDT session, a real workbench or a socket.
   await writeFile(join(dir,"serve.py"),'import sys\nprint(\'{"service":"via-workbench","port":49617}\',flush=True)\nsys.stdin.read()\n');
   await writeFile(join(dir,"fast_model.py"),[
-    "import json, sys",
+    "import json, os, sys",
     "args=dict(zip(sys.argv[1::2], sys.argv[2::2]))",
     "assert args['--port']=='49617' and args['--hash']=='9'*64",
     "rev=int(args['--revision'])",
+    "key=os.environ.get('VIA_CASE_CLAIM_KEY')",
+    "assert (not key) if rev<6 else (key=='c'*64 and key not in ' '.join(sys.argv))",
     "result=dict(ok=True, model='case.aedt', validated=True, revision=rev+1, id=args['--id'])",
     "if rev==2: result.update(ok=False, error='原生校验失败')",
     "if rev==3: result['id']='other'",
+    "if rev==7: result.update(ok=False,error=key)",
     "print('log')",
     "print('VIA_RESULT '+json.dumps(result,ensure_ascii=False))",
     "if rev==4: print('trailing output')",
     "if rev in (2,5): sys.exit(1)"
   ].join("\n"));
-  const run=revision=>local.build({id:"123456789abcde",modelInputHash:"9".repeat(64),revision});
+  const run=revision=>local.build({id:"123456789abcde",modelInputHash:"9".repeat(64),revision,
+    claimKey:revision>=6?"c".repeat(64):undefined});
   assert.equal((await run(1)).validated,true);
   assert.equal((await run(2)).error,"原生校验失败");
-  for(const rev of [3,4,5])await assert.rejects(run(rev),/建模回执/);
+  assert.equal((await run(6)).validated,true);
+  for(const rev of [3,4,5,7])await assert.rejects(run(rev),/建模回执/);
+});
+
+function agents(local) {
+  const registry = new Map();
+  registerTools({tools:{register(tool){registry.set(tool.name,tool)}}},local);
+  return ()=>{
+    const exec={agent:{}};
+    async function run(name,args){
+      const text=await registry.get("via_workbench_"+name).execute(args,exec);
+      assert.ok(!text.includes("claimKey"));
+      return JSON.parse(text);
+    }
+    return {
+      list:()=>run("cases",{action:"list"}),
+      claim:({id,revision},owner="子会话")=>run("cases",{action:"claim",id,revision,owner}),
+      release:({id,revision})=>run("cases",{action:"release",id,revision}),
+      read:id=>run("status",{id}),
+      build:({id,revision,modelInputHash})=>run("build",{id,revision,modelInputHash}),
+      note:({id,revision},extra)=>run("update",{event:JSON.stringify({action:"note",id,revision,detail:"测试"+id,...extra})})
+    };
+  };
+}
+
+test("two hosts and three agents isolate writes, stale claims and legacy selection",async t=>{
+  const [local,peer]=await fixture(t,2);
+  const make=agents(local), root=make(), legacy=make(), left=make(), right=agents(peer)();
+  async function post(body){
+    const r=await local.call("/api/action",Buffer.from(JSON.stringify(body)));
+    assert.equal(r.status,200,r.body.toString());
+    return JSON.parse(r.body);
+  }
+  const ids=[];
+  for(const i of [0,1,2]){
+    const s=await post({action:"new",...t.project,revision:i,name:"同名",interface:"BGA",refdes:"U"+i,p:"P",n:"N"});
+    ids.push(s.task.id);
+  }
+  const list=await root.list();
+  assert.equal(list.cases.length,3);
+  assert.ok(!JSON.stringify(list).includes("projectPath"));
+  const [a,b,c]=ids.map(id=>list.cases.find(row=>row.id===id));
+  await assert.rejects(root.note(await root.read(a.id)),/认领/);
+  const race=await Promise.allSettled([left.claim(a),right.claim(a)]);
+  assert.equal(race.filter(item=>item.status==="fulfilled").length,1);
+  const [worker,other]=race[0].status==="fulfilled"?[left,right]:[right,left];
+  await assert.rejects(worker.note({...a,revision:a.revision+1}),/同一会话/);
+  await assert.rejects(worker.claim(b),/先释放/);
+  await other.claim(b);
+  const sa=await worker.read(a.id), sb=await other.read(b.id);
+  assert.ok(sa.ownsClaim&&sb.ownsClaim);
+  await assert.rejects(worker.note(sb),/同一会话/);
+  await assert.rejects(worker.note(sa,{caseId:b.id}),/仅可登记/);
+  await assert.rejects(worker.note(sa,{claimKey:"0".repeat(64)}),/仅可登记/);
+  await assert.rejects(root.release(sa),/未认领/);
+  assert.equal((await legacy.note(await legacy.read())).id,c.id);
+  const [na,nb]=await Promise.all([worker.note(sa),other.note(sb)]);
+  assert.equal(na.revision,sa.revision+1);
+  assert.equal(nb.revision,sb.revision+1);
+  assert.equal((await legacy.read()).id,c.id);
+  await post({action:"select",id:a.id,revision:(await root.list()).revision});
+  await assert.rejects(legacy.note(await legacy.read()));
+  await assert.rejects(worker.note(await worker.read()),/认领/);
+  const old=await worker.read(a.id);
+  const paused=await post({action:"pause",caseId:a.id,id:a.id,revision:old.revision});
+  const restored=await post({action:"resume",caseId:a.id,id:a.id,revision:paused.revision,detail:"已确认无在途作业"});
+  await root.claim({id:a.id,revision:restored.revision}); // Deliberately reuse the owner's name.
+  await assert.rejects(worker.note(old),/会话记录|归属/);
+  await assert.rejects(worker.note(await worker.read(a.id)),/认领/);
+  await assert.rejects(worker.claim(c),/版本/); // The legacy note advanced C alone.
+  await worker.claim(await worker.read(c.id));
+  const nc=await worker.note(await worker.read(c.id));
+  await worker.release(nc);
+  await assert.rejects(worker.note(await worker.read(c.id)),/认领/);
+  await other.release(await other.note(nb));
+  assert.equal((await legacy.read()).id,a.id);
+  assert.equal((await root.list()).cases.filter(row=>row.owner).length,1);
+  await root.release(await root.read(a.id));
+  assert.ok((await root.list()).cases.every(row=>!row.owner));
+});
+
+test("a lost claim response can be reconciled only in the original session",async t=>{
+  const local=await fixture(t);
+  const response=await local.call("/api/action",Buffer.from(JSON.stringify({
+    action:"new",...t.project,revision:0,name:"中断",interface:"BGA",refdes:"U1",p:"P",n:"N"
+  })));
+  assert.equal(response.status,200);
+  const original=agents({
+    async call(path,data,signal){
+      const result=await local.call(path,data,signal);
+      if(JSON.parse(data).action==="caseClaim")throw new Error("模拟回执丢失");
+      return result;
+    }
+  })();
+  const [row]=(await original.list()).cases;
+  await assert.rejects(original.claim(row),/模拟回执丢失/);
+  const restarted=agents(local)();
+  const visible=await restarted.read(row.id);
+  assert.equal(visible.ownsClaim,false);
+  await assert.rejects(restarted.claim(visible),/已被认领/);
+  const recovered=await original.read(row.id);
+  assert.equal(recovered.ownsClaim,true);
+  await original.release(recovered);
+  await restarted.claim(await restarted.read(row.id));
+  await restarted.release(await restarted.read(row.id));
+});
+
+test("parallel builds are locked per case and use the claiming agent's credential",async ()=>{
+  const [a,b]=["a","b"].map(ch=>({id:ch.repeat(14),revision:1,modelInputHash:ch.repeat(64),
+    mode:"active",dag:{current:"model"},nativePlan:{available:true}}));
+  const rows=[a,b], keys=new Map();
+  let complete,started;
+  const barrier=new Promise(resolve=>{complete=resolve});
+  const running=new Promise(resolve=>{started=resolve});
+  const make=agents({
+    async call(path,data){
+      const {action,id,claimKey,caseId}=JSON.parse(data);
+      const row=rows.find(r=>r.id===id);
+      const send=value=>({status:200,body:Buffer.from(JSON.stringify(value))});
+      if(action==="caseList")return send({cases:rows});
+      if(action==="caseClaim"){
+        assert.equal(caseId,id);
+        assert.ok(/^[0-9a-f]{64}$/.test(claimKey));
+        keys.set(id,claimKey);
+        row.revision++;
+        return send({caseId:id,revision:row.revision});
+      }
+      assert.equal(action,"caseSummary");
+      return send({...row,caseId:id,ownsClaim:!!claimKey&&claimKey===keys.get(id)});
+    },
+    async build({id,caseId,claimKey}){
+      assert.equal(id,caseId);
+      assert.ok(claimKey&&claimKey===keys.get(id));
+      if(id===a.id){
+        started();
+        await barrier;
+        return {ok:false,error:"模拟原生失败"};
+      }
+      b.revision++;
+      b.model="b.aedt";
+      b.dag={current:"review"};
+      return {ok:true,id,model:b.model,revision:b.revision,validated:true};
+    }
+  });
+  const first=make(), second=make();
+  await assert.rejects(first.build(await first.read(a.id)),/认领/);
+  await assert.rejects(first.claim(a,"  "),/负责人/);
+  const pending=first.claim(a);
+  await assert.rejects(first.claim(b),/正在更改/);
+  await pending;
+  await second.claim(b);
+  assert.equal(new Set(keys.values()).size,2);
+  const sa=await first.read(a.id), sb=await second.read(b.id);
+  const build=first.build(sa);
+  await running;
+  try{
+    await assert.rejects(first.release(sa),/正在进行/);
+    await assert.rejects(second.build(sa),/正在进行/);
+    const done=await second.build(sb);
+    assert.equal(done.warning,undefined);
+    assert.equal(done.state.id,b.id);
+  }finally{complete()}
+  assert.equal((await build).ok,false);
+  await assert.rejects(first.build(sa),/同一会话/);
 });
 
 test("a successful update cannot acknowledge another selection or a concurrent revision", async () => {

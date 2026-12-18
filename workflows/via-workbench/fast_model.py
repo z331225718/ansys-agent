@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -220,7 +221,7 @@ def report_for(task, folder, body):
     return data, report
 
 
-def run(port, ident, revision, input_hash):
+def run(port, ident, revision, input_hash, *, claim_key=None):
     start = time.monotonic()
     timeline = []
 
@@ -232,7 +233,13 @@ def run(port, ident, revision, input_hash):
         print(f"[{elapsed:g}s] {step}", file=sys.stderr, flush=True)
 
     def current():
-        state = sync.call(port)
+        if claim_key is None:
+            state = sync.call(port)
+            require(not state.get("owner"), "该任务已由其他会话认领")
+        else:
+            state = sync.call(port, dict(action="caseState", id=ident, claimKey=claim_key))
+            require(state.get("caseId") == ident and state.get("ownsClaim") is True,
+                    "任务归属已变化，请核对工作台记录")
         task = state.get("task") or {}
         require((task.get("id"), state["revision"], task.get("modelInputHash")) == (ident, revision, input_hash),
                 "任务、配置或工作台版本已改变，本次不登记，请重新读取状态")
@@ -252,8 +259,11 @@ def run(port, ident, revision, input_hash):
             data.update(id=ident, revision=revision, modelInputHash=input_hash, timings=timeline,
                         sha256=artifacts(out), cutSha256=t["cut"]["aedbSha256"], xmlSha256=t["stackupFile"]["sha256"])
             report.write_text(json.dumps(data, ensure_ascii=False, default=str, indent=2, allow_nan=False), encoding="utf-8")
-            state = sync.call(port, dict(action="builtModel", id=ident, revision=revision, modelInputHash=input_hash,
-                                         run=out.name, reportSha256=digest(report)))
+            event = dict(action="builtModel", id=ident, revision=revision, modelInputHash=input_hash,
+                         run=out.name, reportSha256=digest(report))
+            if claim_key is not None:
+                event.update(caseId=ident, claimKey=claim_key)
+            state = sync.call(port, event)
             task = state["task"]
             require(task["id"] == ident and task["phase"] == 1 and task["model"] == str(out / "Initial.aedt"),
                     "请在工作台核对审模状态")
@@ -273,7 +283,9 @@ def main():
     parser.add_argument("--hash", required=True)
     args = parser.parse_args()
     try:
-        result = run(args.port, args.id, args.revision, args.hash)
+        # Consume before starting AEDT so neither the secret nor a command line reaches the solver.
+        key = os.environ.pop("VIA_CASE_CLAIM_KEY", None)
+        result = run(args.port, args.id, args.revision, args.hash, claim_key=key)
     except Exception as exc:
         result = dict(ok=False, error=str(exc))
     print("VIA_RESULT " + json.dumps(result, ensure_ascii=True), flush=True)

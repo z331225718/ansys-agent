@@ -55,6 +55,8 @@ description: 在 HFSS 3D Layout 中为高速差分过孔优化建立初始模型
 
 ## 接口与工作台交接
 
+**多任务分派。** 总控用 `via_workbench_cases({action:"list"})` 按用户选定的 ID 和版本分工。每个子 Agent 只处理自己的目标。用 list 核对版本和状态，调用 `via_workbench_cases({action:"claim",id,revision,owner})` 认领，随即调用 `via_workbench_status({id})`。仅当 `ownsClaim` 为真时使用这次返回的本案版本和参数摘要操作。此后每次读取都传同一 id，不能依赖页面选择。多任务手工 step 附执行时的 `stepId=dag.currentStep`，送审文件保存在本任务目录。确认工程重开、Validate 和回执后，按最新本案版本调用 `via_workbench_cases({action:"release",id,revision})`。遇到暂停、接手、版本变化或外部作业状态不清先停止并回报，不重派、不代审、不求解。
+
 动手前按需查看[建模接口](references/建模接口.md)，区分历史回读和只核对过 SDK 的调用示例。使用 DSH 工作台时，先调用 `via_workbench_status` 核对当前任务、版本、DAG 节点、暂停状态和授权。工程师接手或暂停时停止推进。
 
 **第 7 步默认自动完成设置。** 新任务使用内置 112G SerDes 预设（`modelInputs.setup.mode=serdes112g`）。无需向工程师索要脚本、Setup 名称或扫频参数。直接通过工作台对目标副本应用录制参数，不执行外部 Python 脚本。保留已指定的 `custom` 或 `existing`。预设写入前若发现已有 Setup，停止并说明冲突，不删改原设置。确认沿用时按 `existing` 核对。设置完成不等于授权求解。

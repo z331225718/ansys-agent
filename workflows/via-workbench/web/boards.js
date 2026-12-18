@@ -11,10 +11,11 @@ const boards=(()=>{
   const tasksFor=id=>db.tasks.filter(x=>id?x.boardId===id:!x.boardId);
   function taskList(id){
     const tasks=tasksFor(id);
+    const owners=new Map((db.cases||[]).map(x=>[x.id,x.owner]));
     const rows=tasks.slice().reverse().map(x=>{
       const state={paused:'已暂停',manual:'已接手'}[x.mode]||db.phases[x.phase];
       return `<button class="source-line" data-action="boards-task" data-id="${esc(x.id)}">
-        <span><strong>${esc(x.name)}</strong><small>${esc([!id&&x.project,x.refdes,x.interface,x.p,x.n,x.version].filter(Boolean).join(' · ')||x.id)}</small></span>
+        <span><strong>${esc(x.name)}</strong><small>${esc([!id&&x.project,x.refdes,x.interface,x.p,x.n,x.version,owners.get(x.id)&&'负责人 '+owners.get(x.id)].filter(Boolean).join(' · ')||x.id)}</small></span>
         ${tag(state)}${icon('arrow')}</button>`
     }).join('');
     if(!id&&!rows)return '';
@@ -223,6 +224,7 @@ const boards=(()=>{
     return extent(pins).map((v,i)=>i<2?Math.max(bounds[i],+(v-margin).toFixed(8)):Math.min(bounds[i],+(v+margin).toFixed(8)))
   }
   function problem({pins,other,bounds,p},box){
+    if(!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite))return '缺少源板范围，请重新核对板次与索引。';
     if(!box.every(Number.isFinite))return '请填写四边的毫米坐标。';
     if(box[0]>=box[2]||box[1]>=box[3])return '最小坐标必须小于最大坐标。';
     if(box.some((x,i)=>i<2?x<bounds[i]:x>bounds[i]))return '裁剪框越出源板范围。';

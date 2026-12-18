@@ -1,5 +1,5 @@
 // DSH host. Only the installation manifest selects Python, the project and data directory.
-import {createHash} from "node:crypto";
+import {createHash, randomBytes} from "node:crypto";
 import {spawn} from "node:child_process";
 import {readFileSync} from "node:fs";
 import {request} from "node:http";
@@ -45,11 +45,14 @@ function localRequest(port, path, data, signal) {
 }
 
 // A fixed entry point and service-owned interpreter/port keep tool arguments out of the shell.
-function launchBuild(python,cwd,port,{id,revision,modelInputHash}) {
+function launchBuild(python,cwd,port,{id,revision,modelInputHash,claimKey}) {
   const args=["-B","-X","utf8","-u","fast_model.py","--port",String(port),
     "--id",id,"--hash",modelInputHash,"--revision",String(revision)];
   return new Promise((resolve,reject)=>{
-    const child=spawn(python,args,{cwd,windowsHide:true,shell:false,stdio:["ignore","pipe","ignore"]});
+    const env={...process.env};
+    delete env.VIA_CASE_CLAIM_KEY;
+    if(claimKey)env.VIA_CASE_CLAIM_KEY=claimKey;
+    const child=spawn(python,args,{cwd,env,windowsHide:true,shell:false,stdio:["ignore","pipe","ignore"]});
     let tail="",expired=false;
     const timer=setTimeout(()=>{
       expired=true;
@@ -68,7 +71,7 @@ function launchBuild(python,cwd,port,{id,revision,modelInputHash}) {
       if(expired)return reject(new Error("快速建模超过 15 分钟，已停止本次 Python 进程。请核对工作台与 AEDT，勿重复启动"));
       const last=tail.trimEnd().split("\n").at(-1);
       try{
-        if(!last.startsWith("VIA_RESULT "))throw new Error();
+        if(!last.startsWith("VIA_RESULT ")||(claimKey&&last.includes(claimKey)))throw new Error();
         const result=JSON.parse(last.slice("VIA_RESULT ".length));
         if(result?.ok===false && typeof result.error==="string")return resolve(result);
         if(code!==0||result?.ok!==true||result.validated!==true||result.id!==id||
@@ -201,75 +204,168 @@ const output = {schema:{type:"string"}, render:(_args,value)=>[{type:"text",text
 
 export function registerTools(ctx,local) {
   const seen = new WeakMap();
-  let building=false;
+  const claims = new WeakMap(), scoped = new WeakSet(), changing = new WeakSet();
+  const building = new Set();
+  const caseId = {type:"string",pattern:"^[0-9a-f]{14}$"};
+  function checkId(id) {
+    if(typeof id!=="string"||!/^[0-9a-f]{14}$/.test(id))throw new Error("请提供完整的任务 ID");
+  }
+  async function post(body,signal) {
+    const r=await local.call("/api/action",Buffer.from(JSON.stringify(body)),signal);
+    const raw=r.body.toString();
+    if(body.claimKey&&raw.includes(body.claimKey))throw new Error("工作台响应异常，请核对认领状态");
+    const s=JSON.parse(raw);
+    if(r.status!==200)throw new Error(s.error||"工作台操作失败");
+    return s;
+  }
+  async function read(agent,id,signal) {
+    if(id===undefined)return local.summary(signal);
+    checkId(id);
+    const claim=claims.get(agent);
+    const key=claim?.id===id ? claim.claimKey : undefined;
+    const s=await post({action:"caseSummary",id,claimKey:key},signal);
+    if(s.caseId!==id||s.id!==id||!Number.isSafeInteger(s.revision)||s.revision<0)
+      throw new Error("工作台返回的任务或版本不匹配");
+    if(key && s.ownsClaim!==true && claims.get(agent)===claim){
+      claims.delete(agent);
+      seen.delete(agent);
+    }
+    return s;
+  }
+  function authorization(agent,prior) {
+    if(changing.has(agent))throw new Error("正在更改任务归属，请稍后重新读取");
+    if(!scoped.has(agent)&&!prior.caseId)return {};
+    const claim=claims.get(agent);
+    if(!claim||claim!==prior.claim||claim.id!==prior.caseId)
+      throw new Error("请先用 via_workbench_cases 认领该任务，再用 via_workbench_status({id}) 重新读取");
+    return {caseId:claim.id,claimKey:claim.claimKey};
+  }
   function acknowledge(exec,s,statusRead=false) {
-    const buildHash=statusRead&&!building&&s.nativePlan?.available===true ? s.modelInputHash : undefined;
-    if(exec.agent)seen.set(exec.agent,{id:s.id,revision:s.revision,buildHash});
+    const buildHash=statusRead&&!building.has(s.id)&&s.nativePlan?.available===true ? s.modelInputHash : undefined;
+    if(exec.agent)seen.set(exec.agent,{id:s.id,revision:s.revision,buildHash,caseId:s.caseId,
+      claim:s.ownsClaim===true ? claims.get(exec.agent) : undefined});
     return JSON.stringify(s);
   }
   ctx.tools.register({
-    name:"via_workbench_status",description:"仅在用户要求跟进 HFSS 过孔工作台时读取当前源板、目标、裁剪状态、DAG、可比轮次、出发版、派发记录 intent、在途提交 submission 和配置。建模用 modelInputs、stackupFile 和 modelPlan，nativePlan.available 为真时可用 via_workbench_build 一次生成初始模型。config 仅供后续优化，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
-    parameters:{type:"object",properties:{},additionalProperties:false},output,
+    name:"via_workbench_cases",
+    description:"总控用 list 查看任务简表。每个子 Agent 只认领分配给自己的一个 ID。claim 传 id、该行 revision 和负责人 owner，成功后用 via_workbench_status({id}) 重读才能写入。退出前核对作业和回执，用 release 传 id 和最新任务 revision 交还。冲突时重新列出并报告，禁止代其他会话登记。",
+    parameters:{type:"object",properties:{action:{type:"string",enum:["list","claim","release"]},
+      id:caseId,revision:{type:"integer",minimum:0},owner:{type:"string",minLength:1,maxLength:64}},
+      required:["action"],additionalProperties:false},
+    output,isConcurrencySafe:args=>args?.action==="list",
+    async execute({action,id,revision,owner}, {agent,signal}) {
+      if(action==="list")return JSON.stringify(await post({action:"caseList"},signal));
+      if(!agent||!["claim","release"].includes(action))throw new Error("请在同一 Agent 会话认领或释放任务");
+      checkId(id);
+      if(!Number.isSafeInteger(revision)||revision<0)throw new Error("请提供任务版本");
+      if(action==="claim"&&(typeof owner!=="string"||!owner.trim()||[...owner.trim()].length>64))
+        throw new Error("负责人须为 1 至 64 个字符");
+      if(changing.has(agent))throw new Error("正在更改任务归属，请勿重复操作");
+      if(building.has(id))throw new Error("快速建模正在进行，请先核对回执");
+      scoped.add(agent);
+      changing.add(agent);
+      seen.delete(agent);
+      try{
+        // Manual takeover may have invalidated a previous claim, even for the same owner name.
+        const previous=claims.get(agent);
+        if(previous){
+          try{await read(agent,previous.id,signal)}
+          catch(error){
+            // The engineer may have removed the case after taking it back.
+            const {cases}=await post({action:"caseList"},signal);
+            if(cases.some(row=>row.id===previous.id))throw error;
+            claims.delete(agent);
+          }
+        }
+        let claim=claims.get(agent);
+        signal?.throwIfAborted();
+        if(action==="claim"){
+          if(claim)throw new Error("当前 Agent 已认领任务 "+claim.id+"，请先释放");
+          claim={id,owner:owner.trim(),claimKey:randomBytes(32).toString("hex")};
+          // Keep the key if the reply is lost. The next read verifies whether the claim committed.
+          claims.set(agent,claim);
+        }else if(claim?.id!==id){
+          throw new Error("当前 Agent 未认领该任务或已被接手，请重新列出任务");
+        }
+        const s=await post({action:action==="claim"?"caseClaim":"caseRelease",caseId:id,revision,...claim});
+        if(s.caseId!==id||s.revision!==revision+1)throw new Error("任务归属回执异常，请重新核对任务");
+        if(action==="release")claims.delete(agent);
+        return JSON.stringify({action,id,revision:s.revision,owner:action==="claim"?claim.owner:null});
+      }finally{
+        seen.delete(agent);
+        changing.delete(agent);
+      }
+    }
+  });
+  ctx.tools.register({
+    name:"via_workbench_status",description:"多任务传 id 读取指定任务及其版本，写入前须在同一 Agent 认领再重读。旧单任务省略 id 时读取界面当前选择和全局版本。仅在用户要求跟进 HFSS 过孔工作台时读取源板、目标、裁剪状态、DAG、可比轮次、出发版、派发记录 intent、在途提交 submission 和配置。建模用 modelInputs、stackupFile 和 modelPlan，nativePlan.available 为真时可用 via_workbench_build 一次生成初始模型。config 仅供后续优化，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
+    parameters:{type:"object",properties:{id:caseId},additionalProperties:false},output,
     isConcurrencySafe:()=>true,
-    async execute(_args,exec){return acknowledge(exec,await local.summary(exec.signal),true)}
+    async execute({id}={},exec){
+      if(id!==undefined&&exec.agent)scoped.add(exec.agent);
+      if(changing.has(exec.agent))throw new Error("正在更改任务归属，请稍后重新读取");
+      return acknowledge(exec,await read(exec.agent,id,exec.signal),true);
+    }
   });
   ctx.tools.register({
     name:"via_workbench_build",
-    description:"仅在用户要求建立过孔初始模型时使用。先用 via_workbench_status 核对活动目标和 nativePlan.available，按读到的 id、revision、modelInputHash 调用一次。新任务默认内置 112G SerDes 设置，无需另要脚本或扫频参数。仅生成副本并 Validate，不求解，不代替审模。自动登记回读，结束后核对状态，异常时禁止重复启动。",
+    description:"仅在用户要求建立过孔初始模型时使用。多任务先认领，用 via_workbench_status({id}) 核对目标和 nativePlan.available，按读到的 id、revision、modelInputHash 调用一次。新任务默认内置 112G SerDes 设置，无需另要脚本或扫频参数。仅生成副本并 Validate，不求解，不代替审模。自动登记回读，结束后核对状态，异常时禁止重复启动。",
     parameters:{type:"object",properties:{
       id:{type:"string"},revision:{type:"integer",minimum:0},modelInputHash:{type:"string"}
     },required:["id","revision","modelInputHash"],additionalProperties:false},
     output,isConcurrencySafe:()=>false,
     async execute(args,exec){
-      if(building)throw new Error("快速建模正在进行，请勿重复启动");
+      if(building.has(args?.id))throw new Error("快速建模正在进行，请勿重复启动");
       const prior=seen.get(exec.agent);
       if(!prior?.buildHash||prior.id!==args?.id||prior.revision!==args.revision||
         prior.buildHash!==args.modelInputHash||!Number.isSafeInteger(args.revision)||args.revision<0||
         !/^[0-9a-f]{14}$/.test(args.id)||!/^[0-9a-f]{64}$/.test(args.modelInputHash))
         throw new Error("请先在同一会话用 via_workbench_status 核对可建模的目标、版本和参数摘要");
-      building=true;
+      const auth=authorization(exec.agent,prior);
+      building.add(prior.id);
       try{
-        const current=await local.summary(exec.signal);
+        const current=await read(exec.agent,prior.caseId,exec.signal);
         if(seen.get(exec.agent)!==prior)throw new Error("会话记录已更新，请重新核对");
         seen.delete(exec.agent);
         if(current.id!==prior.id||current.revision!==prior.revision||current.modelInputHash!==prior.buildHash||
-          current.mode!=="active"||current.dag?.current!=="model"||current.nativePlan?.available!==true)
+          (!prior.caseId&&current.owner)||current.mode!=="active"||current.dag?.current!=="model"||current.nativePlan?.available!==true)
           throw new Error("目标、版本、建模参数或就绪状态已变化，请重新读取 via_workbench_status");
         exec.signal?.throwIfAborted();
         // A cancelled chat must not interrupt native file writes after launch.
-        const result=await local.build({id:prior.id,revision:prior.revision,modelInputHash:prior.buildHash});
+        const result=await local.build({id:prior.id,revision:prior.revision,modelInputHash:prior.buildHash,...auth});
         let after;
-        try{after=await local.summary()}
+        try{after=await read(exec.agent,prior.caseId)}
         catch{return JSON.stringify({...result,warning:"工作台回读失败，请重新读取状态，勿重复启动"})}
         const state={id:after.id,revision:after.revision,mode:after.mode,currentStep:after.dag?.currentStep};
         if(result.ok&&(after.id!==result.id||after.revision!==result.revision||
            after.model!==result.model||after.dag?.current!=="review"))
           return JSON.stringify({...result,state,warning:"回执与当前任务状态不同，请核对原任务，勿重复启动"});
         return JSON.stringify({...result,state});
-      }finally{building=false}
+      }finally{building.delete(prior.id)}
     }
   });
   ctx.tools.register({
     name:"via_workbench_update",
     description:"在用户授权的过孔任务登记真实证据，不操作 AEDT。先用 via_workbench_status 核对。event 为 JSON 字符串，包含 id、revision、action。仅支持 note、step、prepare、submit、abort、record。建模 step 必须核对 modelPlan 当前步骤，带回当前 modelInputHash（如有）和真实回读 detail，提交设置后禁止自动求解。裁剪自动回读，模型副本保存在本任务 directory 下的 modeling 目录。第七步须提交 .aedt 文件位置及版本、Validate 证据。最后审模和配置确认由工程师完成。试调回读 step 除 detail 外要求 kind（antiPad 或 nfp）、layer、beforeMil、afterMil、limitMil、gapMil、netChanged、validated、readback。同半径跑道加桥用 bridge=true。授权后派发前先 prepare(version,detail)，核实外部状态，禁止重派。实际提交后用 submit(intentId,version,jobId,detail) 绑定回执。基线不扣预算。无派发回执时只有核实未发出才能 abort(notSubmitted=true,detail)。已有基线可直接 record。",
-    parameters:{type:"object",properties:{event:{type:"string",description:"工作台事件 JSON 字符串，不能含命令。"}},required:["event"],additionalProperties:false},
+    parameters:{type:"object",properties:{event:{type:"string",description:"工作台事件 JSON 字符串，不能含命令。多任务手动 step 须附本次实际执行时的 stepId（dag.currentStep），送审工程须在本任务目录。"}},required:["event"],additionalProperties:false},
     output,isConcurrencySafe:()=>false,
     async execute(args,exec) {
       const event=JSON.parse(args.event);
       const prior=seen.get(exec.agent);
-      if (!prior?.id || !actions.has(event?.action) || event.id!==prior.id || event.revision!==prior.revision)
+      if (!prior?.id || !actions.has(event?.action) || event.id!==prior.id || event.revision!==prior.revision ||
+          "caseId" in event || "claimKey" in event)
         throw new Error("请先在同一会话读取当前任务，仅可登记 note、step、prepare、submit、abort 或 record");
-      const s=await local.summary(exec.signal);
-      if(building)throw new Error("快速建模正在进行，暂不可登记其他结果");
+      const auth=authorization(exec.agent,prior);
+      const s=await read(exec.agent,prior.caseId,exec.signal);
+      if(building.has(prior.id))throw new Error("快速建模正在进行，暂不可登记其他结果");
       if(seen.get(exec.agent)!==prior)throw new Error("会话记录已更新，请重新核对");
       seen.delete(exec.agent);
-      if(s.id!==prior.id || s.revision!==prior.revision || s.mode!=="active" || s.dag?.status==="archived")
+      if(s.id!==prior.id || s.revision!==prior.revision || (!prior.caseId&&s.owner) || s.mode!=="active" || s.dag?.status==="archived")
         throw new Error("任务已变化、暂停、接手或归档，请重新核对");
-      const r=await local.call("/api/action",Buffer.from(JSON.stringify(event)),exec.signal);
-      if(r.status!==200)throw new Error(JSON.parse(r.body).error);
+      await post({...event,...auth},exec.signal);
       // The global selection can change between the POST and this GET.
       let after;
-      try {after=await local.summary(exec.signal)}
+      try {after=await read(exec.agent,prior.caseId,exec.signal)}
       catch {throw new Error("原任务已登记，但回读失败。请用 via_workbench_status 重新读取，勿重复登记")}
       if(after.id!==prior.id || after.revision!==prior.revision+1 || seen.has(exec.agent))
         throw new Error("原任务已登记，随后任务或记录发生变化。请用 via_workbench_status 重新读取，勿重复登记");

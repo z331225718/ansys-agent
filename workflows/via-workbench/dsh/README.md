@@ -46,6 +46,20 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop --clear-project-root
 ```
 
+## 多任务分工
+
+先在工作台的「任务总控」勾选已准备好的目标并复制分派指令。支持智能体团队的 DSH 版本可在根会话的模型与推理等级菜单打开团队协作，参见 [DSH 团队界面](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-agent-team/README.zh.md)和[共享任务工具](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/team/tool-agent-team/README.zh.md)。请先核实各子 Agent 可用下表工具。若子会话没有工作台工具，停止派发并检查宿主配置。
+
+总控只需读取列表、按选定 ID 分工和跟踪异常。每个子 Agent 使用自己的会话完成以下步骤。
+
+1. 调用 `via_workbench_cases({action:"list"})`，核对分派 ID、行版本、负责人及可用性。用 `via_workbench_cases({action:"claim",id,revision,owner})` 认领。名称只用于显示，宿主为每个会话保存独立的认领凭据。
+2. 认领后立刻用 `via_workbench_status({id})` 重新读取该项。核对 `ownsClaim`、目标、版本、输入摘要及授权。建模就绪时，使用这次返回的值调用一次 `via_workbench_build({id,revision,modelInputHash})`。页面切到别的任务不会改变这个 ID。
+3. 重新读取本案状态，核对本案的工程路径、回读报告和待审模状态。已核实完成时，以最新本案版本调用 `via_workbench_cases({action:"release",id,revision})` 交还。暂停或接手会撤销原认领，遇到冲突或回执不明先停下核查。
+
+领取、释放和实际写入都会改变本案版本。使用显式 ID 的会话只能写自己认领的目标。使用旧版「交给 DSH」单案指令时请使用独立单案会话。省略 ID 读取的是页面当前任务及全局版本。总控切勿代子 Agent 交回执。
+
+逐步登记时，`via_workbench_update` 仍使用字符串事件。多任务的 `step` 另带执行该步时的 `stepId`，取自当时的 `dag.currentStep`。手工送审须在该任务目录内实际保存工程。不要给同一证据改写步骤名重发。确认配置和求解授权由工程师分别处理。
+
 ## 确认进度与交接
 
 - 看任务顶部的 **DAG**。它标出当前阶段、轮次、子步骤和待处理项。绿色连线显示经过的节点，跳过审模时能看到「沿用签收版」。点击已完成节点可复核记录。
@@ -53,7 +67,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 > 请调用 via_workbench_status，告诉我当前任务在哪个 DAG 节点、缺哪些资料。暂不改模型，不求解。
 
-插件注册 [初始建模](../../../.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) 与 [过孔优化](../../../.agents/skills/hfss-via-optimization/SKILL.md) 两项 Skill。1.2.6 支持按项目配置 [Windows 原生作业目录](../README.md#windows-原生作业目录)。新建模型默认应用[112G SerDes 预设](../README.md#求解设置)，无需填写求解参数或提供脚本。其他项可[按步骤填建模参数](../README.md#填写建模参数)，或修改[示例](../model-inputs.example.xml)后另存为 `model-inputs.xml`，点「导入建模配置」。点「导入叠层 XML」另选对应板厂文件。审模后再用独立的[优化配置](../../../.agents/skills/hfss-via-optimization/config.example.xml) `config.xml`。
+插件注册 [初始建模](../../../.agents/skills/hfss-via-opt-initial-modeling/SKILL.md) 与 [过孔优化](../../../.agents/skills/hfss-via-optimization/SKILL.md) 两项 Skill。支持按项目配置 [Windows 原生作业目录](../README.md#windows-原生作业目录)。新建模型默认应用[112G SerDes 预设](../README.md#求解设置)，无需填写求解参数或提供脚本。其他项可[按步骤填建模参数](../README.md#填写建模参数)，或修改[示例](../model-inputs.example.xml)后另存为 `model-inputs.xml`，点「导入建模配置」。点「导入叠层 XML」另选对应板厂文件。审模后再用独立的[优化配置](../../../.agents/skills/hfss-via-optimization/config.example.xml) `config.xml`。
 
 例如，只想做到背钻时，可在「交给 DSH」里发送以下指令。
 
@@ -61,6 +75,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 | DSH 原生工具 | 使用方式 |
 |---|---|
+| `via_workbench_cases` | 总控用 list 列出任务。子 Agent 使用 claim 认领，核对回执后用 release 交还。 |
 | `via_workbench_status` | 读取当前任务的 `id`、`revision`、`dag.currentStep`、配置、出发版、保留版、最近可比结果、在途作业和余下观察轮数。空记录库只返回任务列表和版本号。 |
 | `via_workbench_build` | 用户要求完成初始建模且 `nativePlan.available` 为真时，在同一会话传入状态中的 `id`、`revision`、`modelInputHash`。一次调用，核对返回的 `model`、`report` 和 DAG。只到 Validate。遇到异常先重读状态。 |
 | `via_workbench_update` | 同一 Agent 先读取，核对授权和工程证据，再把含 `id`、`revision`、`action` 等字段的 JSON **字符串**传给 `event`。可登记 `note`、`step`、`prepare`、`submit`、`abort`、`record`。详见[事件字段](../README.md#工作台与-codex-共用记录)。 |
