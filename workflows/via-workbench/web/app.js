@@ -722,7 +722,7 @@ function adjustmentFields(){
   const num=(label,key)=>field(label,key,'mil',true,'number','','min="0"');
   return `<div class="grid2">
     <label>调整对象<select name="kind" required><option value="">选择已启用项</option>${kinds.map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
-    ${field('物理层','layer','例如 L2_GND')}
+    <div class="layer-field">${field('物理层','layer','例如 L2_GND')}</div>
     ${num('原尺寸 (mil)','beforeMil')+num('重开后尺寸 (mil)','afterMil')}
     ${num('本层可达上限 (mil)','limitMil')+num('实际最小铜间距 (mil)','gapMil')}
     </div><p>按实际板图核距，最小铜间距要求为 ${esc(v['最小铜间距'])} mil。新增 NFP 的原直径填 0。</p>
@@ -1045,9 +1045,12 @@ function click(op,button){
     check('notSubmitted','已核实没有发出作业',true)+area('核实依据与中断原因'),'撤回未派发计划','abort');
   if(op==='step'&&db.dag.current==='trial'){
     const i=t.trial.length,title=currentNode().steps.find(s=>s.id===db.dag.currentStep)?.label||currentNode().steps[i].label;
-    return box(title,(i===2?adjustmentFields():'')+
+    box(title,(i===2?adjustmentFields():'')+
       (t.submission?pair('外部作业编号',t.submission.jobId)+pair('候选版',t.submission.version)+'<p>本轮已计入预算，登记取数不会重复扣除。</p>':'')+
       area(["异常位置、出发版和预期方向","层、孔心、网络、原值、目标和限制","本版调整说明及核对结果","外部求解记录、Setup、Sweep 和结果路径"][i]),'保存记录','step')
+    if(i===2&&t.verification!=='reviewed'&&t.layers?.length)
+      boards.bindLayer($('#form [name="layer"]'),t.layers.map(layer=>layer.name));
+    return
   }
   if(op==='record')return box('登记外部结果',
     '<p>仅登记已核实的外部证据。人工登记不执行原生回读。分界频点同时属于两个频段。</p>'+

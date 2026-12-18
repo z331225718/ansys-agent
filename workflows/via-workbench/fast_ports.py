@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from fast_edb import _layer
+from layer_names import candidates, resolve
 
 
 # 裁剪框按毫米保留 6 位小数。GetPolygon 坐标始终为米，和显示单位无关。
@@ -156,7 +156,7 @@ def _edges(ed, task, layer, nets, box):
     return result
 
 
-def _port_pairs(ed, ex, task, coax, nets):
+def _port_pairs(ed, ex, task, coax, nets, requested):
     names = list(ex.GetAllPortsList())
     _check(len(names) == 4 and set(coax).issubset(names), f"端口与目标器件或引脚不符，实际为 {names}")
     remaining = set(names) - set(coax)
@@ -184,13 +184,25 @@ def _port_pairs(ed, ex, task, coax, nets):
     refs = [props[name]["Reference"].split(":", 2) for name in wave]
     _check(len(refs[0]) == 3 and refs[0][:2] == refs[1][:2] and all(refs[0]),
            "Wave 端口的 P/N 参考层或参考网络缺失、不一致")
-    requested = _references(task)
-    _check(requested.intersection(refs[0][:2]), f"Wave 参考与设置不符，实际为 {refs[0][:2]}")
+    _check(refs[0][0] in requested.values() or refs[0][1] in requested,
+           f"Wave 参考与设置不符，实际为 {refs[0][:2]}")
     return [coax, wave], props
 
 
-def _references(task):
-    return set(re.split(r"[,，/\s]+", task["modelInputs"]["trace"]["reference"].strip())) - {""}
+def _references(task, layers):
+    # 同一输入允许填层名或网络。只用原词核对网络，避免展开后的层名误命中同名网络。
+    requested = {}
+    ground = task["modelInputs"]["component"]["reference"]
+    text = task["modelInputs"]["trace"]["reference"].strip()
+    entries = [text] if text == ground or candidates(text, layers) else re.split(r"[,，/]", text)
+    for entry in entries:
+        # 先识别带空格的完整层名，再兼容空格分隔的多项旧输入。
+        entry = entry.strip()
+        tokens = [entry] if entry == ground or candidates(entry, layers) else entry.split()
+        for token in tokens:
+            requested[token] = None if token == ground else resolve(token, layers, label="走线端参考层", required=False)
+    _check(requested, "请填写走线端参考层或参考网络")
+    return requested
 
 
 def _read_pairs(ex, pairs, z):
@@ -210,7 +222,7 @@ def _read_pairs(ex, pairs, z):
     return rows
 
 
-def _saved_refs(path, waves, props, task):
+def _saved_refs(path, waves, props, requested):
     # AEDT 的 Reference 属性只显示一个面，保存的 LayoutObject 记录包含完整 ZReferences。
     result = {}
     for name in waves:
@@ -232,10 +244,10 @@ def _saved_refs(path, waves, props, task):
                 result[active] = [list(r) for r in refs]
     _check(set(result) == set(waves), "未能在已保存的工程中定位两个 Wave 端口的 ZReferences")
     sides = [{(r[0], r[1]) for r in result[name]} for name in waves]
-    requested = _references(task)
+    layers = {layer for layer, _ in sides[0]}
     networks = {net for _, net in sides[0]}
-    _check(sides[0] == sides[1] and requested <= {s for ref in sides[0] for s in ref}
-           and (not requested.intersection(networks) or networks <= requested),
+    _check(sides[0] == sides[1] and all(layer in layers or raw in networks for raw, layer in requested.items())
+           and (networks.isdisjoint(requested) or networks <= requested.keys()),
            f"走线端保存的参考层或参考网络不匹配，实际为 {sides}")
     return result
 
@@ -245,7 +257,9 @@ def _run(app, task, create):
     design = app.odesign
     ed = design.SetActiveEditor("Layout")
     ex = design.GetModule("Excitations")
-    layer = _layer(layer, list(ed.GetStackupLayerNames()))
+    layers = list(ed.GetStackupLayerNames())
+    layer = resolve(layer, layers, label="出线层")
+    requested = _references(task, layers)
     if create:
         _check(not list(ex.GetAllPortsList()), "副本存在已有端口，请先核实，未覆盖现有端口")
     edges = _edges(ed, task, layer, nets, box)
@@ -258,7 +272,7 @@ def _run(app, task, create):
         for e in edges:
             args.extend(["edge:=", ["et:=", "pe", "prim:=", e["prim"], "edge:=", e["index"]]])
         ed.CreateEdgePort(args + ["external:=", True, "btype:=", 0])
-    pairs, props = _port_pairs(ed, ex, task, coax, nets)
+    pairs, props = _port_pairs(ed, ex, task, coax, nets, requested)
     if create:
         args = ["NAME:DiffPairs"]
         for i, (p, n) in enumerate(pairs, 1):
@@ -267,7 +281,7 @@ def _run(app, task, create):
                                     "Com:=", f"Comm{i}", "CmZ:=", [z / 4, 0]]])
         ex.SetDiffPairs(args)
     rows = _read_pairs(ex, pairs, z)
-    saved = {} if create else _saved_refs(app.project_file, pairs[1], props, task)
+    saved = {} if create else _saved_refs(app.project_file, pairs[1], props, requested)
     refs = (", ".join(f"{r[0]}:{r[1]}" for r in saved[pairs[1][0]]) if saved
             else props[pairs[1][0]]["Reference"])
     return dict(component=f"{task['refdes']} 引脚 {task['pPin']}/{task['nPin']} 的两个 Gap(coax) 端口已核对，"
@@ -297,7 +311,7 @@ def verify_bundle(aedt, edb, task):
     _check(len(ends) == len(aedt["edges"]) == len(aedt["waves"]) == 2
            and {t["name"] for t in ends} == set(aedt["waves"]),
            "EDB 与 AEDT 波端口名称不一致")
-    layer = _layer(layer, [aedt["edges"][0]["layer"]])
+    layer = resolve(layer, [aedt["edges"][0]["layer"]], label="出线层")
     for name, net, edge in zip(aedt["waves"], nets, aedt["edges"]):
         t = next(t for t in ends if t["name"] == name)
         mid = [float(x) * 0.0254 for x in t["mid_mil"]]

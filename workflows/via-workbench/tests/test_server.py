@@ -113,6 +113,24 @@ class ServerTests(unittest.TestCase):
         path.write_bytes(b"changed\n")
         self.assertNotEqual(serve.fingerprint([path]), initial)
 
+    def test_impedance_sources_and_binary_affect_backend_build(self):
+        root = self.workbench.root
+        (root / "dsh").mkdir()
+        (root / "dsh/package.json").write_bytes(b'{"version":"2.0.0"}')
+        for name in ("dsh/index.js", "dsh/client.js", "serdes_112g.json"):
+            (root / name).touch()
+        with patch.object(serve, "ROOT", root):
+            for name in ("impedance_calc/engine.py", "native/engine_bridge.cpp", "native/build.ps1",
+                         "native/bin/impedance_engine_bridge.exe"):
+                asset = root / name
+                asset.parent.mkdir(parents=True, exist_ok=True)
+                asset.write_bytes(b"first\r\n")
+                before = serve.disk_build()
+                asset.write_bytes(b"first\n" if name.endswith(".exe") else b"second\n")
+                after = serve.disk_build()
+                self.assertNotEqual(before["backend"], after["backend"], name)
+                self.assertEqual(before["plugin"], after["plugin"])
+
     def test_picker_does_not_write_tasks_or_block_workbench(self):
         def choose():
             self.assertFalse(self.server.lock.locked())

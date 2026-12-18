@@ -39,9 +39,11 @@ class InstallationTests(unittest.TestCase):
                      "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
                      "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py",
                      "result_storage.py", "queue_staging.py", "web/report.js",
-                     "round_curves.py", "round_plots.py",
+                     "round_curves.py", "round_plots.py", *install.IMPEDANCE,
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
-            self.source.parent.joinpath(name).touch()
+            asset = self.source.parent / name
+            asset.parent.mkdir(parents=True, exist_ok=True)
+            asset.touch()
         self.skills = self.root / ".agents/skills"
         for name in (install.INITIAL, install.OPTIMIZE):
             skill = self.skills / name
@@ -57,6 +59,20 @@ class InstallationTests(unittest.TestCase):
     def call_installer(self, command, **kwargs):
         args = dict(command=command, home=self.home, profile="web", port=None, data_dir=None)
         return install.run(Namespace(**{**args, **kwargs}))
+
+    def test_impedance_files_are_in_release_and_required_before_install(self):
+        bundle_spec = spec_from_file_location("via_bundle", Path(__file__).resolve().parents[1] / "bundle.py")
+        bundle = module_from_spec(bundle_spec)
+        bundle_spec.loader.exec_module(bundle)
+        self.assertTrue(set(install.IMPEDANCE).issubset(bundle.WORKBENCH))
+        for name in ("stackup_source.py", "impedance_calc/engine.py", "native/bin/impedance_engine_bridge.exe"):
+            item = self.source.parent / name
+            item.unlink()
+            with self.subTest(file=name), self.assertRaisesRegex(ValueError, "缺少 " + name):
+                self.call_installer("install")
+            self.assertEqual(self.package.read_bytes(), self.original)
+            self.assertFalse(self.bundle.exists())
+            item.touch()
 
     def test_project_scope_is_opt_in_and_revocable(self):
         installed = self.call_installer("install")

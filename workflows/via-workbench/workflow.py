@@ -15,11 +15,13 @@ import tempfile
 import uuid
 
 import board_ground
+import board_impedance
 import board_jobs
 import boards
 import case_control as cases
 import configs
 import fast_model
+import layer_names
 import model_inputs
 import task_removal
 from project_paths import resolve_project, storage_available, storage_root
@@ -81,6 +83,7 @@ def create_target(board, index, body):
     # 目标的网名和引脚已匹配索引，不能同时传入用户自填的工程位置和签收信息。
     fields = {k: body.get(k, "") for k in ("name", "p", "n", "refdes", "interface", "route")}
     task = create(dict(fields, design=index["design"], pins=f"{selected['pPin']} / {selected['nPin']}"))
+    task["route"] = layer_names.resolve(task["route"], index["layers"], label="出线层", required=False)
     task.update(boardId=board["id"], project=board["project"], sourceFilename=board["filename"],
                 sourceSha256=board["sha256"], cut=None, cutHistory=[], **selected)
     if board.get("projectPath"):
@@ -334,6 +337,8 @@ def _input_hash(task):
     target = [task.get(k) for k in ("boardId", "p", "n", "refdes", "pPin", "nPin", "interface", "bbox")]
     if task.get("traceWidthMm"):
         target.append(task["traceWidthMm"])
+    if task.get("impedance"):
+        target.append(task["impedance"])
     identity = [task["id"], task["cycleId"], target, (task.get("cut") or {}).get("jobId"),
                 task["modelInputsSha256"], task["modelInputs"], task.get("stackupFile")]
     return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -575,6 +580,9 @@ class Workbench:
                 task["projectConfigAllowed"] = model is not None
                 if task["phase"] == 0:
                     plan = model_inputs.plan(task, folder, self.board_signal_count(db, task))
+                    source = db["boards"].get(task.get("boardId"))
+                    if source and not plan["conductorLayers"] and not task.get("stackupFile"):
+                        plan["conductorLayers"] = source.get("layers") or []
             task["stale"] = bool(task["frozen"] and (not c["ready"] or c["snapshot"] != task["frozen"]))
         dag = project(task, c, PHASES, MODELING, TRIAL) if task else board_progress(board)
         if (plan and task.get("modelInputHash") and task["mode"] == "active"
@@ -677,7 +685,7 @@ class Workbench:
                     folder, _ = self.locations(task)
                     require(model.is_absolute() and model.resolve().is_relative_to(folder)
                             and model.is_file(), "多任务送审请使用本任务目录内已保存的工程")
-            self.change(task, body, op, self.board_signal_count(db, task))
+            self.change(task, body, op, self.board_signal_count(db, task), db.get("boards", {}).get(task.get("boardId")))
             if op in cases.CONTROL:
                 db.get("claims", {}).pop(ident, None)
         db["revision"] += 1
@@ -705,7 +713,8 @@ class Workbench:
             return self.case_action(body)
         require(type(body.get("revision")) is int, "记录已更新，请刷新后重试")
         # 文件分块和地孔预览轮询不推进其他任务的原生作业，结束上传时再合并状态。
-        db = self.read() if op in ("boardChunk", "boardOffset", "boardGround") else self.refreshed()
+        queries = ("boardChunk", "boardOffset", "boardGround", "boardImpedance", "boardImpedanceStackup")
+        db = self.read() if op in queries else self.refreshed()
         # 已开启的上传只操作自己的暂存文件。完成时在锁内向最新记录追加板次。
         if op in ("boardChunk", "boardOffset", "boardFinish"):
             require(0 <= body["revision"] <= db["revision"], "上传修订号无效")
@@ -738,25 +747,43 @@ class Workbench:
                     and not task["rounds"] and not task["intent"] and not task["submission"]
                     and (task.get("cut") or {}).get("status") in (None, "failed"),
                     "只可修改待裁剪且尚无仿真结果的目标")
-            fields = dict(body)
+            index = board_jobs.load_index(self.root, board)
+            folder, _ = self.locations(task)
+            fields, match, attachment = board_impedance.resolve(self.root, board, index, body, task, folder)
             fields.setdefault("traceWidthMm", task.get("traceWidthMm", ""))
-            updated = create_target(board, board_jobs.load_index(self.root, board), fields)
+            updated = create_target(board, index, fields)
             boards.reset_cut(task)
             keys = ("name", "p", "n", "refdes", "pPin", "nPin", "interface", "route", "pins", "bbox",
                     "anchorPins", "otherPins", "traceWidthMm")
             log(task, "修改优化目标", f"原目标 {task['refdes']} · {task['p']} / {task['n']}，请重新核对参数与裁剪范围")
             task.update({key: updated[key] for key in keys})
-        elif op in ("boardSearch", "boardPins", "boardGround", "boardTarget"):
+            board_impedance.bind(task, folder, index, match, attachment)
+        elif op in ("boardSearch", "boardPins", "boardGround", "boardTarget",
+                    "boardImpedance", "boardImpedanceStackup"):
             board = self.selected_board(db, body)
             require(board["status"] == "ready", "请等待源板导入和索引回读成功")
             index = board_jobs.load_index(self.root, board)
             if op == "boardGround":
                 return dict(revision=db["revision"], **board_ground.preview(self.root, board, index, body))
+            if op == "boardImpedanceStackup":
+                return dict(revision=db["revision"], **board_impedance.upload(self.root, board, index, body))
+            if op == "boardImpedance":
+                task = folder = None
+                if body.get("taskId"):
+                    task = db["tasks"].get(db["current"])
+                    require(task and task["id"] == body["taskId"], "请重新选择当前目标")
+                    boards.check_binding(task, board)
+                    folder, _ = self.locations(task)
+                preview = board_impedance.preview(self.root, board, index, body, task, folder)
+                return dict(revision=db["revision"], **preview)
             if op != "boardTarget":
                 query = boards.search if op == "boardSearch" else boards.pair
                 return dict(revision=db["revision"], **query(index, body))
-            t = create_target(board, index, body)
+            fields, match, attachment = board_impedance.resolve(self.root, board, index, body)
+            t = create_target(board, index, fields)
             self.add_task(db, t)
+            if attachment:
+                board_impedance.bind(t, self.locations(t)[0], index, match, attachment)
         elif op == "new":
             t = create(body)
             t["project"] = text(body, "project", "项目名称")
@@ -796,7 +823,7 @@ class Workbench:
                     raise
                 warning = task_removal.finish(ticket) if ticket else None
                 return dict(self.state(), removalWarning=warning)
-            self.change(task, body, op, self.board_signal_count(db, task))
+            self.change(task, body, op, self.board_signal_count(db, task), db.get("boards", {}).get(task.get("boardId")))
         db["revision"] += 1
         self._save_action(db, task if op == "record" else None, body)
         return self.state()
@@ -872,14 +899,19 @@ class Workbench:
         task = db["tasks"].get(db["current"])
         require(task and body.get("id") == task["id"], "请重新选择当前目标")
         index = board_jobs.load_index(self.root, board)
+        if body["action"] == "boardBox":
+            folder, _ = self.locations(task)
+            body, match, attachment = board_impedance.resolve(self.root, board, index, body, task, folder)
+            body["_matchChanged"] = match != task.get("impedance") or bool(body.get("stackupKey"))
         bbox = boards.check_edit(task, board, index, body)
         if body["action"] == "boardBox":
             width = boards.trace_width(body.get("traceWidthMm", task.get("traceWidthMm", "")))
             boards.reset_cut(task)
             task.update(steps=[], model="", bbox=bbox, traceWidthMm=width)
+            board_impedance.bind(task, folder, index, match, attachment)
             log(task, "调整裁剪框", f"{bbox} mm · P/N " + (f"线宽 {width} mm" if width else "保留原宽"))
 
-    def change(self, t, b, op, board_count=None):
+    def change(self, t, b, op, board_count=None, board=None):
         phase = t["phase"]
         require(phase != 5, "任务已归档，可导出历史记录")
         if op == "note":
@@ -927,7 +959,17 @@ class Workbench:
                 log(t, "返回试调", "重新核对" + TRIAL[len(t["trial"])] + "，原模型和已用预算保持不变")
                 return
         if op in ("modelInputs", "modelImport", "stackupUpload"):
-            detail = model_inputs.apply(t, folder, b, board_count)
+            if op == "stackupUpload" and t.get("impedance"):
+                _, raw, _ = model_inputs._upload(b)
+                require(hashlib.sha256(raw).hexdigest() == t["impedance"]["stackupSha256"],
+                        "当前线宽按已绑定叠层综合。请在调整裁剪框时选择新 XML 重新测算，或先切换手动线宽。")
+            index = None
+            if board and (op != "modelInputs" or b.get("key") in ("drill", "trace")):
+                try:
+                    index = board_jobs.load_index(self.root, board)
+                except (OSError, ValueError, RuntimeError, KeyError):
+                    pass  # 旧任务的索引可能已不在本机，仍由已核对的叠层附件提供候选。
+            detail = model_inputs.apply(t, folder, b, board_count, index=index)
             log(t, "保存建模参数", detail)
             return
         if op == "direction":
@@ -1000,7 +1042,7 @@ class Workbench:
                 sha256=t.get("sha256", {}), verification=t.get("verification"), direction=t["direction"],
                 frozen=t["frozen"], frozenHash=t["frozenHash"], steps=t["steps"], adjustment=t["adjustment"],
                 modelInputs=t.get("modelInputs", {}), stackupFile=t.get("stackupFile"),
-                traceWidthMm=t.get("traceWidthMm", ""),
+                traceWidthMm=t.get("traceWidthMm", ""), impedance=t.get("impedance"),
                 modelInputHash=t.get("modelInputHash"), time=now(), reason=reason, step=i))
             if i == 0 and t.get("boardId"):
                 boards.reset_cut(t)
@@ -1063,6 +1105,10 @@ class Workbench:
                 detail = evidence(b, "detail", "步骤依据")
                 if i == 2:
                     t["adjustment"] = adjustment(b, c["values"])
+                    if t.get("verification") != "reviewed":
+                        names = [row["name"] for row in t.get("layers", []) if isinstance(row, dict) and row.get("name")]
+                        t["adjustment"]["layer"] = layer_names.resolve(t["adjustment"]["layer"], names,
+                                                                        label="物理层", required=False)
                 t["trial"].append(detail)
                 if i == 3:
                     t["attempts"][-1].update(status="collected", collection=detail)

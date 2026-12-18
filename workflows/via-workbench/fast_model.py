@@ -160,7 +160,12 @@ def build(t, out, mark):
     # 不将工作台会话、任务历史或认领凭据交给 Ansys。
     fields = ("id", "resourceRoot", "design", "p", "n", "refdes", "pPin", "nPin",
               "route", "bbox", "modelInputs", "cut", "stackupFile")
-    return supervise({k: t[k] for k in fields if k in t}, out, mark)
+    inputs = {k: t[k] for k in fields if k in t}
+    if t.get("impedance"):
+        require(t["impedance"]["stackupSha256"] == t["stackupFile"]["sha256"], "综合后叠层变化，请重新测算")
+        # 应用 XML 后的端口和背钻在 XML 层名下查找。
+        inputs["route"] = t["impedance"]["xmlLayer"]
+    return supervise(inputs, out, mark)
 
 
 def _import_stackup(app, stackup, expected_sha, watch):

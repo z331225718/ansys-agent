@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**1.9.1 · 逐轮保留双图**　[下载离线包](downloads/HFSS-Via-Workbench-1.9.1.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**2.0.0 · 裁剪前自动计算差分线宽**　[下载离线包](downloads/HFSS-Via-Workbench-2.0.0.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+选中 P/N 后，工作台读取走线层、单根线宽、中心距和叠层，默认在 **10 GHz** 测算。输入目标差分阻抗后，保持中心线不动，综合线宽并复算。确认裁剪时先在整板副本改宽，保存、重开核对后再切板。[查看操作和适用范围](workflows/via-workbench/README.md#裁剪前设置线宽)
+
+配置出线层、背钻目标层和走线参考层时可用[层名简写](workflows/via-workbench/README.md#层名简写)。例如输入 `L3` 可找到 `L03_SIG`，多个候选可直接选择全名。
 
 每轮保存 [SDD11 / SDD21 双轴图和 Diff1 阶跃阻抗图](workflows/via-workbench/OPTIMIZATION.md#逐轮曲线)。可在工作台查看并下载独立 SVG，离线报告也附每轮两张图。
 

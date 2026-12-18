@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 
 from evidence import require
 from fast_setup import SERDES_112G
+import layer_names
 
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -308,7 +309,7 @@ def _check_config(task, path, incoming=None):
         require(incoming is not None, f"建模配置文件缺失，请重新导入配置，原位置为 {path}")
 
 
-def _check_stackup(task, folder, expected, board_count):
+def _check_stackup(task, folder, expected, board_count, *, collect=None):
     info = task.get("stackupFile")
     require(info, f"请上传叠层 XML 文件 {expected}".strip())
     require(expected == info.get("name"), "请上传与预期文件名一致的叠层 XML")
@@ -320,7 +321,42 @@ def _check_stackup(task, folder, expected, board_count):
     require(len(raw) == info.get("size") and sha256(raw).hexdigest() == digest,
             "叠层文件摘要已变化，请重新上传叠层 XML")
     # 旧附件只保存了条目总数，始终从已核对摘要的文件重算，不回写历史记录。
-    return stackup_counts(parse_xml(raw), board_count)
+    document = parse_xml(raw)
+    counts = stackup_counts(document, board_count)
+    if collect is not None:
+        collect.extend(_conductors(document))
+    return counts
+
+
+def _conductors(document):
+    layers = next(node for node in document.iter() if node.tag.rsplit("}", 1)[-1] == "Layers")
+    return [node.get("Name").strip() for node in layers
+            if node.get("Type", "").strip().casefold() in ("signal", "conductor")]
+
+
+def _layer_values(key, values, names, nets):
+    """解析当前可用层表。网络名称不按层号展开，未能匹配的旧输入留给原生回读核对。"""
+    if not names:
+        return
+    for group, field, label in (("cut", "route", "出线层"), ("drill", "toLayer", "背钻目标层")):
+        if key == group and values.get(field):
+            values[field] = layer_names.resolve(values[field], names, label=label, required=False)
+    if key == "trace" and values.get("reference"):
+        def resolve(name):
+            if name in nets:
+                return name
+            expanded = layer_names.resolve(name, names, label="参考层", required=False)
+            # 只有输入原词才能作为网络匹配，不能让层号展开后误认同名网络。
+            return name if expanded in nets else expanded
+
+        def group(match):
+            raw = match.group()
+            name = raw.strip()
+            if name and (name in nets or layer_names.candidates(name, names)):
+                return raw.replace(name, resolve(name), 1)
+            return re.sub(r"\S+", lambda m: resolve(m.group()), raw)
+
+        values["reference"] = re.sub(r"[^,，/]+", group, values["reference"])
 
 
 def _validate_group(key, values):
@@ -339,6 +375,7 @@ def plan(task, folder, board_count=None):
     groups = _groups(task)
     issues = {key: [] for key in KEYS}
     counts = None
+    layers = []
     path = folder / FILENAME if folder is not None else None
     pending = [key for key in KEYS if not _locked(task, key)]
     for key in pending:
@@ -346,9 +383,14 @@ def plan(task, folder, board_count=None):
             values = _values(key, groups.get(key, {}))
             issues[key] = _validate_group(key, values)
             if key == "stackup" and folder is not None:
-                counts = _check_stackup(task, folder, values.get("file", ""), board_count)
+                counts = _check_stackup(task, folder, values.get("file", ""), board_count, collect=layers)
         except (ValueError, OSError, RuntimeError) as exc:
             issues[key].append(f"叠层文件不可用，请重新上传，{exc}" if isinstance(exc, OSError) else str(exc))
+    if "stackup" not in pending and folder is not None and task.get("stackupFile"):
+        try:
+            _check_stackup(task, folder, groups.get("stackup", {}).get("file", ""), board_count, collect=layers)
+        except (OSError, ValueError, RuntimeError):
+            pass
     try:
         require(path is not None, "任务目录不可用，请检查项目磁盘")
         _check_config(task, path)
@@ -357,12 +399,12 @@ def plan(task, folder, board_count=None):
             issues[key].insert(0, str(exc))
     ready = [key for key in KEYS if not issues[key]]
     return dict(issues=issues, readyKeys=ready, ready=len(ready) == len(KEYS),
-                boardSignalCount=board_count, stackupCounts=counts,
+                boardSignalCount=board_count, stackupCounts=counts, conductorLayers=layers,
                 nextKey=next((k for k in KEYS if issues[k]), ""),
                 xml=_task_xml(task, groups), template=_xml({}, board, template=True), xmlPath=str(path or ""))
 
 
-def apply(task, folder, body, board_count=None):
+def apply(task, folder, body, board_count=None, *, index=None):
     """调用方持有工作台锁。先完整校验候选值，再发布 XML，最后更新任务记录。"""
     require(task.get("phase") == 0 and task.get("mode", "active") == "active", "仅可在建模阶段编辑输入")
     require(folder is not None and len(task["steps"]) < len(KEYS), "任务目录不可用或建模已完成")
@@ -398,6 +440,22 @@ def apply(task, folder, body, board_count=None):
         message = f"已保存叠层文件 {name}，导体 {counts['signal']} 层，介质 {counts['dielectric']} 层"
     else:
         raise ValueError("未知建模输入操作")
+    # 表单、导入建模配置、后补叠层三个入口采用相同规则。已回读步骤不改写。
+    layers = []
+    if attachment:
+        layers = _conductors(root)
+    elif task.get("stackupFile"):
+        try:
+            _check_stackup(task, folder, groups.get("stackup", {}).get("file", ""), board_count, collect=layers)
+        except (OSError, ValueError, RuntimeError):
+            pass
+    elif index:
+        layers = index.get("layers", [])
+    nets = set((index or {}).get("nets", ()))
+    nets.add(groups.get("component", {}).get("reference"))
+    for section in ("cut", "drill", "trace"):
+        if section in groups and not _locked(task, section) and (op != "modelInputs" or section == key):
+            _layer_values(section, groups[section], layers, nets)
     path = folder / FILENAME
     xml = _task_xml(task, groups).encode()
     try:

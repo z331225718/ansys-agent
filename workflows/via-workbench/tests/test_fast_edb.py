@@ -53,6 +53,30 @@ class FastEdbTests(unittest.TestCase):
                 v.set_hole_overrides.assert_not_called()
                 v.set_backdrill_bottom.assert_not_called()
 
+    def test_old_route_and_drill_use_the_actual_stackup_name_without_rewriting_task(self):
+        self.db.stackup.signal_layers[2] = "L03_SIG"
+        self.inputs["cut"] = dict(route="l003")
+        plan = edb._plan(self.db, self.task)
+        self.assertEqual(plan["target"], "L03_SIG")
+        self.task["route"] = ""
+        plan = edb._plan(self.db, self.task)
+        edb._set_holes(plan)
+        for i in (1, 2):
+            self.vias[i].set_backdrill_bottom.assert_called_once_with("L03_SIG", "0.31mm", "0mil")
+        self.assertEqual((self.inputs["cut"]["route"], self.inputs["drill"]["toLayer"]), ("l003", "L3"))
+
+    def test_ambiguous_route_or_drill_stops_before_writing(self):
+        self.db.stackup.signal_layers[2:3] = ["L03_SIG", "L03_AUX"]
+        for route, label in (("L3", "出线层"), ("L03_SIG", "背钻截止层")):
+            self.task["route"] = route
+            with self.subTest(route=route), patch.object(edb, "_open", return_value=nullcontext(self.db)), \
+                    self.assertRaisesRegex(ValueError, label + ".*L03_SIG.*L03_AUX"):
+                edb.apply(Path("test.aedb"), self.task, "version")
+        self.db.save.assert_not_called()
+        self.vias[1].set_backdrill_bottom.assert_not_called()
+        self.inputs["drill"]["toLayer"] = "L03_SIG"
+        self.assertEqual(edb._plan(self.db, self.task)["target"], "L03_SIG")
+
     def test_ambiguous_deep_holes_and_bad_pins_are_blocked(self):
         self.vias[8] = via("N")
         with self.assertRaisesRegex(ValueError, "2 个"):

@@ -249,11 +249,65 @@ class FastPorts(unittest.TestCase):
             ports.apply(self.app, self.task)
         self._assert_no_port_writes()
 
-    def test_ambiguous_layer_name_prevents_port_creation(self):
-        self.ed.GetStackupLayerNames.return_value = ["L05", "L5"]
-        with self.assertRaisesRegex(ValueError, "唯一匹配"):
-            ports.apply(self.app, self.task)
-        self.ed.CreatePortsOnComponentsByNet.assert_not_called()
+    def test_exact_layer_wins_before_numeric_fallback(self):
+        self.ed.GetStackupLayerNames.return_value = ["L4", "L05", "L5", "L6"]
+        live = ports.apply(self.app, self.task)
+        self.assertEqual([e["layer"] for e in live["edges"]], ["L5", "L5"])
+
+    def test_ambiguous_route_or_reference_prevents_port_creation(self):
+        for layers, reason in ((["L4", "L05_A", "L05_B", "L6"], "出线层.*L05_A.*L05_B"),
+                               (["L04_A", "L04_B", "L5", "L6"], "走线端参考层.*L04_A.*L04_B")):
+            self.ed.GetStackupLayerNames.return_value = layers
+            with self.subTest(layers=layers), self.assertRaisesRegex(ValueError, reason):
+                ports.apply(self.app, self.task)
+            self._assert_no_port_writes()
+
+    def test_old_route_and_references_are_resolved_for_live_saved_and_edb_checks(self):
+        self.ed.GetStackupLayerNames.return_value = ["L04 Ground", "L04 Shield", "L05_SIG", "L06_GND"]
+        self.ed.FindObjects.side_effect = lambda field, value: list(self.nets) if value in ("poly", "L05_SIG") else []
+        for name in self.wave:
+            self.props["Excitations:" + name]["Reference"] = "L06_GND:GND:g6"
+        saved = self.project.read_text(encoding="utf-8").replace("'L4'", "'L04 Ground'").replace("'L6'", "'L06_GND'")
+        self.project.write_text(saved, encoding="utf-8")
+        reference = "L04 Ground，l6/GND"
+        self.task["modelInputs"]["trace"]["reference"] = reference
+        live = ports.apply(self.app, self.task)  # 旧任务只有 drill.toLayer=L5
+        self.assertEqual(live["edges"][0]["layer"], "L05_SIG")
+        self.task["route"] = "L005"
+        reopened = ports.verify(self.app, self.task)
+        self.assertIn("L04 Ground:GND", reopened["trace"])
+        self.assertIn("L06_GND:GND", reopened["trace"])
+        edb = self._bundle()
+        for terminal in edb["bundles"][0]["terminals"]:
+            terminal["layer"] = "L05_SIG"
+        self.assertEqual(ports.verify_bundle(reopened, edb, self.task)["layer"], "L05_SIG")
+        self.assertEqual(self.task["modelInputs"]["trace"]["reference"], reference)
+        self.assertEqual(self.ed.GetStackupLayerNames.call_count, 2)
+
+    def test_layer_alias_must_not_match_a_reference_network(self):
+        # 板上另有名为 GND 的层，端口实际参考面仍为 L6 和 L4，网络 GND 大小写不能放宽。
+        self.ed.GetStackupLayerNames.return_value.append("GND")
+        trace = self.task["modelInputs"]["trace"]
+        trace["reference"] = "GND"
+        ports.apply(self.app, self.task)
+        ports.verify(self.app, self.task)
+        for reference, reason in (("gnd", "Wave 参考"), ("L6 gnd", "保存的参考层")):
+            trace["reference"] = reference
+            with self.subTest(reference=reference), self.assertRaisesRegex(ValueError, reason):
+                ports.verify(self.app, self.task)
+
+    def test_known_reference_network_does_not_trigger_layer_number_resolution(self):
+        self.ed.GetStackupLayerNames.return_value = ["L04_A", "L04_B", "L5", "L6"]
+        for side in ("trace", "component"):
+            self.task["modelInputs"][side]["reference"] = "L4"
+        for name in self.coax:
+            self.props["Excitations:" + name]["Reference Net"] = "L4"
+        for name in self.wave:
+            self.props["Excitations:" + name]["Reference"] = "L6:L4:g6"
+        saved = self.project.read_text(encoding="utf-8").replace("'L4'", "'L04_A'").replace("'GND'", "'L4'")
+        self.project.write_text(saved, encoding="utf-8")
+        ports.apply(self.app, self.task)
+        self.assertIn("L04_A:L4", ports.verify(self.app, self.task)["trace"])
 
     def test_wrong_pin_stops_before_wave_creation(self):
         self.task["pPin"] = "J3"

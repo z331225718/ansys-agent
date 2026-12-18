@@ -279,7 +279,21 @@ def _shape(poly):
             float(poly.Area()) * 1e6)
 
 
-def _sized_paths(db, nets, points, width, *, write):
+def _coupled_paths(db, nets, box, match, width):
+    from boards import check_section
+    from pair_geometry import measure
+
+    rows = measure(db, *nets, layer=match["layer"], bbox=box)
+    keys = ("pPathIds", "nPathIds", "pitchMm", "widthMm", "lengthMm")
+    selected = [row for row in rows if all(row[k] == match[k] for k in keys)]
+    if width != round(match["finalWidthMm"], 12) or len(selected) != 1:
+        raise ValueError("裁剪副本的耦合段、中心距或原宽与阻抗预览不一致，请重新测算")
+    check_section(selected[0], rows, width)
+    return {(net, match["layer"], ident) for net, field in zip(nets, ("pPathIds", "nPathIds"))
+            for ident in match[field]}
+
+
+def _sized_paths(db, nets, points, width, *, write, scope=None, centers=None):
     coordinates = [[f"{x}mm", f"{y}mm"] for x, y in points]
     extent = db.modeler.shape_to_polygon_data(db.modeler.Shape("polygon", points=coordinates))
     if not extent or extent.IsNull():
@@ -288,12 +302,25 @@ def _sized_paths(db, nets, points, width, *, write):
     for net, layer, path in _net_copper(db, nets):
         if path.GetPrimitiveType().ToString() != "Path":
             continue
+        key = net, layer, int(path.GetId())
+        if scope is not None and key not in scope:
+            continue
         parts = _clipped_parts(extent, path)
         if not parts:
             continue
         if list(path.Voids):
             raise ValueError(f"{net} 的 {layer} 层 Path 含挖空，请人工核对后调整线宽")
-        selected[net, layer, path.GetId()] = (path, _path_width(path), parts)
+        selected[key] = (path, _path_width(path), parts)
+        if centers is not None:
+            # 弧段在两端点之间保存有符号弧高，弧高记录的 Y 并非坐标。
+            line = [("arc", _mm(pt.GetArcHeight())) if pt.IsArc() else (_mm(pt.X), _mm(pt.Y))
+                    for pt in path.GetCenterLine().Points]
+            if write:
+                centers[key] = line
+            elif centers.get(key) != line:
+                raise RuntimeError(f"{net} 的 {layer} 层走线中心线发生变化，请重新核对")
+    if scope is not None and selected.keys() != scope:
+        raise ValueError("未找到全部已选耦合走线，已停止改宽")
     report = dict(targetMm=width, nets={})
     for net in nets:
         originals = [w for (name, _, _), (_, w, _) in selected.items() if name == net]
@@ -323,7 +350,7 @@ def _verify_width(db, report, expected):
         pieces.setdefault((net, layer), []).extend(parts)
     for net, layer, primitive in _net_copper(db, report["nets"]):
         kind = primitive.GetPrimitiveType().ToString()
-        if kind == "Path" and not math.isclose(_path_width(primitive), report["targetMm"]):
+        if "choice" not in report and kind == "Path" and not math.isclose(_path_width(primitive), report["targetMm"]):
             raise RuntimeError(f"裁剪后 {net} 的 {layer} 层仍有线宽不符的 Path")
         pending = pieces.get((net, layer))
         if not pending or kind not in ("Path", "Polygon"):
@@ -389,14 +416,19 @@ def cut_board(aedb: Path, output_dir: Path, target: dict) -> dict:
             if Path(db.edbpath).resolve() != local:
                 raise RuntimeError("线宽调整仅允许在本次裁剪副本上操作")
             nets = (target["p"], target["n"])
-            report, expected = _sized_paths(db, nets, points, width, write=True)
+            match = target.get("impedance")
+            options = dict(scope=_coupled_paths(db, nets, box, match, width), centers={}) if match else {}
+            report, expected = _sized_paths(db, nets, points, width, write=True, **options)
+            if match:
+                report.update({k: match[k] for k in ("choice", "layer", "pitchMm", "frequencyGHz",
+                                                      "actualOhm", "targetOhm", "finalOhm", "stackupSha256")})
             if not db.save():
                 raise RuntimeError("改线宽的裁剪副本保存失败")
             files.close()
             db = files.enter_context(_open(_database(local), readonly=False))
             if Path(db.edbpath).resolve() != local or db.active_cell.GetName() != before["design"]:
                 raise RuntimeError("改线宽后重开的副本或设计不符")
-            _, persisted = _sized_paths(db, nets, points, width, write=False)
+            _, persisted = _sized_paths(db, nets, points, width, write=False, **options)
             if persisted.keys() != expected.keys():
                 raise RuntimeError("改线宽后重开时目标走线发生变化")
         # PyEDB 0.80.2 clips every net when both lists are empty with a custom extent.
@@ -413,6 +445,10 @@ def cut_board(aedb: Path, output_dir: Path, target: dict) -> dict:
             _verify_width(db, report, expected)
             verified["traceWidth"] = report
             changes = "、".join(f"{net} {row['changed']}/{row['paths']} 条" for net, row in report["nets"].items())
-            verified["evidence"] += (f" 裁剪前框内 P/N 走线目标 {width:g} mm，实际修改 {changes}，"
-                                     "其余 Path 已为目标宽度。重开已核对线宽，裁剪后已复核铜形范围和面积。")
+            if match:
+                verified["evidence"] += (f" {match['layer']} 所选耦合走线中心距 {match['pitchMm']:g} mm，"
+                                         f"重开核对中心线未动。{match['frequencyGHz']:g} GHz 截面计算 "
+                                         f"{match['actualOhm']:.3f} → {match['finalOhm']:.3f} Ω。")
+            verified["evidence"] += (f" 裁剪前框内 P/N 走线目标 {width:g} mm，实际修改 {changes}。"
+                                     "重开已核对线宽，裁剪后已复核铜形范围和面积。")
     return {"aedb": str(local), **verified}

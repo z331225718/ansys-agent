@@ -46,7 +46,8 @@ def fingerprint(files):
     """Compare an unpacked release and a Windows checkout without exposing local paths."""
     digest = sha256()
     for file in files:
-        digest.update(file.read_bytes().replace(b"\r\n", b"\n"))
+        data = file.read_bytes()
+        digest.update(data if file.suffix.lower() == ".exe" else data.replace(b"\r\n", b"\n"))
         digest.update(b"\0")
     return digest.hexdigest()[:12]
 
@@ -60,7 +61,12 @@ def disk_build():
     version = json.loads((plugin / "package.json").read_bytes())["version"]
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-.][\w.-]+)?", version):
         raise ValueError("工作台版本格式错误")
-    return dict(version=version, backend=fingerprint([*sorted(ROOT.glob("*.py")), ROOT / "serdes_112g.json"]),
+    backend = [*sorted(ROOT.glob("*.py")), ROOT / "serdes_112g.json", *sorted(ROOT.glob("impedance_calc/*.py"))]
+    for file in ("native/build.ps1", "native/engine_bridge.cpp", "native/bin/impedance_engine_bridge.exe"):
+        path = ROOT / file
+        if path.is_file():
+            backend.append(path)
+    return dict(version=version, backend=fingerprint(backend),
                 plugin=fingerprint(plugin / name for name in ("index.js", "client.js", "package.json")))
 
 

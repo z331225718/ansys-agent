@@ -107,17 +107,109 @@ const boards=(()=>{
     return [item.name,source?.project||item.project,source?.name,item.interface].filter(Boolean).join(' · ')
   }
   const widthLabel=width=>width?`每根 ${width} mm`:'沿用源板线宽';
-  function widthField(value=''){
-    return `<div class="source-width">
-      ${field('P/N 单根线宽（选填）','traceWidthMm','留空沿用源板线宽',false,'text',value,
+  // Mirror layer_names.candidates for suggestions only. Saving still uses the server's layer table.
+  function layerParts(text){
+    const hits=Array.from(text.matchAll(/(?<![a-z0-9])l(?:ayer)?[ _-]?([0-9]+)/g));
+    if(hits.length!==1)return null;
+    const [hit]=hits;
+    return {prefix:text.slice(0,hit.index),number:hit[1].replace(/^0+/,'')||'0',suffix:text.slice(hit.index+hit[0].length)}
+  }
+  function layerMatches(query,names){
+    const folded=query.toLowerCase(),part=layerParts(folded);
+    const exact=[],insensitive=[],numbered=[];
+    for(const name of names){
+      const text=name.trim().toLowerCase();
+      if(name===query)exact.push(name);
+      else if(text===folded)insensitive.push(name);
+      else if(part){
+        const other=layerParts(text);
+        if(other?.number===part.number&&(!part.prefix&&!part.suffix||
+            part.prefix===other.prefix&&part.suffix===other.suffix))numbered.push(name)
+      }
+    }
+    return exact.length?exact:insensitive.length?insensitive:numbered
+  }
+  let hintId=0;
+  function bindLayer(input,source,multiple=false){
+    const names=(source||[]).filter(name=>typeof name==='string'&&name.trim());
+    const host=input?.closest?.('label');
+    if(!host||!names.length)return ()=>{};
+    const hint=document.createElement('div');
+    hint.className='layer-hint';hint.id='layer-hint-'+(++hintId);
+    hint.setAttribute('aria-live','polite');
+    input.setAttribute('aria-describedby',hint.id);
+    host.after(hint);
+    function update(){
+      const value=input.value,replacements=[];
+      const tokens=[];
+      for(const group of value.matchAll(multiple?/[^,，/]+/g:/.+/g)){
+        const raw=group[0].trim();
+        if(!raw)continue;
+        const start=group.index+group[0].indexOf(raw);
+        // A conductor name may itself contain spaces. Treat an intact match as a unit.
+        if(!multiple||layerMatches(raw,names).length)tokens.push({raw,start});
+        else for(const word of raw.matchAll(/\S+/g))tokens.push({raw:word[0],start:start+word.index})
+      }
+      function buttons(candidates,start,end){
+        return `<div class="layer-picks">${candidates.map(name=>{
+          const i=replacements.push({name,start,end})-1;
+          return `<button type="button" data-layer-index="${i}">${esc(name)}</button>`
+        }).join('')}</div>`
+      }
+      const rows=tokens.map(({raw,start})=>{
+        const found=layerMatches(raw,names),text=esc(raw);
+        if(!found.length)return multiple?`<span>${text} · 保留网络名</span>`:'<span class="layer-warn">层表中未找到该名称，请核对层号或全名。</span>';
+        if(found.length===1&&found[0]===raw)return `<span>已匹配 · ${text}</span>`;
+        return (found.length===1?`<span>${text} 对应</span>`:`<span class="layer-warn">${text} 有多个匹配，请选全名</span>`)+
+          buttons(found,start,start+raw.length)
+      });
+      if(!tokens.length||multiple&&/[,，/\s]$/.test(value)){
+        rows.push(`<details><summary>可选层名（${names.length}）</summary>${buttons(names,value.length,value.length)}</details>`)
+      }
+      hint.innerHTML=rows.join('');
+      hint.onclick=e=>{
+        const pick=replacements[e.target.closest('[data-layer-index]')?.dataset.layerIndex];
+        if(!pick||value!==input.value)return;
+        let left=value.slice(0,pick.start),right=value.slice(pick.end);
+        if(multiple&&/\s/.test(pick.name)){
+          // Isolate a multiword name from adjacent, whitespace-delimited references.
+          if(/[^,，/\s]\s+$/.test(left))left=left.replace(/(\s+)$/,',$1');
+          if(/^\s+[^,，/\s]/.test(right))right=','+right
+        }
+        input.value=left+pick.name+right;
+        const cursor=left.length+pick.name.length;
+        input.focus();input.setSelectionRange(cursor,cursor);
+        input.dispatchEvent(new Event('input',{bubbles:true}))
+      }
+    }
+    input.addEventListener('input',update);
+    update();
+    return update
+  }
+  const frequencyDefault=10;
+  const widthEditors=new WeakMap(),stackupUploads=new WeakMap();
+  function widthField(task){
+    const z=task?.impedance,decimal='inputmode="decimal" autocomplete="off" maxlength="32"';
+    return `<section class="source-z" aria-label="差分阻抗与线宽">
+      <div class="source-z-head"><b>差分阻抗</b><span id="z-reading"></span><button type="button" class="btn plain" id="z-retry">重新测算</button></div>
+      <div class="grid2">
+        ${field('目标差分阻抗 (Ω)','targetOhm','留空仅测量',false,'text',z?.targetOhm??'',decimal)}
+        ${field('频率 (GHz)','frequencyGHz',String(frequencyDefault),false,'text',z?.frequencyGHz??frequencyDefault,decimal)}
+      </div>
+      <div class="source-z-stack">
+        <input type="file" id="z-xml" accept=".xml,application/xml,text/xml" hidden>
+        <button type="button" class="btn" id="z-upload">${icon('upload')}选择叠层 XML</button>
+        <span id="z-stack"></span><button type="button" class="btn plain" id="z-clear" hidden>撤销上传</button>
+      </div>
+      <label id="z-options" hidden>选择耦合线段<select id="z-choice"></select></label>
+      <div id="z-result" role="status" aria-live="polite"></div>
+    </section><div class="source-width">
+      ${field('手动指定单根线宽（选填）','traceWidthMm','留空沿用源板线宽',false,'text',z?.targetOhm?'':task?.traceWidthMm,
         'inputmode="decimal" autocomplete="off" maxlength="32" aria-describedby="width-hint"')}
       <label>单位<select name="traceWidthUnit"><option>mm</option><option>mil</option></select></label>
-      <div class="source-width-tools">
-        <button type="button" class="source-width-calc" disabled>根据阻抗计算 · 暂未接入</button>
-        <output aria-live="polite"></output>
-      </div>
-      <p id="width-hint">请手动填写目标阻抗对应的单根线宽。裁剪前仅修改副本中经过选区的 P/N 走线（Path），两根等宽。焊盘和多边形铜皮不变。</p>
-    </div>`
+      <output aria-live="polite"></output>
+    </div>
+    <p id="width-hint">填目标时固定中心距，仅调整所选层耦合组的整条 P/N 走线（Path）。手动改宽会调整经过选区的两网走线。操作仅在副本进行，焊盘和多边形铜皮不变。</p>`
   }
   function widthMm(raw,unit){
     if(typeof raw!=='string')return null;
@@ -132,15 +224,177 @@ const boards=(()=>{
     const mm=(digits.slice(0,-scale)+'.'+digits.slice(-scale)).replace(/\.?0+$/,'');
     return mm.length<=32?mm:null
   }
-  function bindWidth(){
+  function impedanceSummary(z){
+    if(!z)return '';
+    const length=x=>Number.isFinite(x)?mm(x)+' mm':'—';
+    const resistance=x=>Number.isFinite(x)?Number(x.toFixed(3))+' Ω':'—';
+    const target=z.targetOhm!=null;
+    const row=(name,before,after)=>`<tr><th scope="row">${name}</th><td>${before}</td>${target?`<td>${after}</td>`:''}</tr>`;
+    const layers=[z.topReference,z.bottomReference].filter(Boolean);
+    const gap=Number.isFinite(z.finalWidthMm)?z.pitchMm-z.finalWidthMm:null;
+    return `<div class="source-z-summary">
+      <div class="source-z-head"><b>${esc(z.layer)}</b><span>${esc(z.frequencyGHz)} GHz${target?' · 目标 '+resistance(z.targetOhm):''}</span></div>
+      <table><thead><tr><th scope="col">差分对</th><th scope="col">当前</th>${target?'<th scope="col">改宽后</th>':''}</tr></thead><tbody>
+      ${row('差分阻抗',resistance(z.actualOhm),resistance(z.finalOhm))}
+      ${row('单根线宽',length(z.widthMm),length(z.finalWidthMm))}
+      ${row('净间距',length(z.gapMm),length(gap))}
+      </tbody></table>
+      <p>中心距 ${length(z.pitchMm)} · 耦合长度 ${length(z.lengthMm)}</p>
+      <p>${esc(z.stackupName||'源板叠层')}${z.xmlLayer?' · '+esc(z.xmlLayer):''}${layers.length?' · 参考层 '+esc(layers.join(' / ')):''}</p>
+    </div>`
+  }
+  function bindWidth(task,route=null,editing=task){
+    const form=$('#form'),submit=form.querySelector('[type=submit]'),boardId=db.board.id,revision=db.revision;
     const input=$('.source-width input'),unit=$('.source-width select'),hint=$('.source-width output');
+    const target=form.elements.namedItem('targetOhm'),freq=form.elements.namedItem('frequencyGHz');
+    const result=$('#z-result'),choices=$('#z-choice'),file=$('#z-xml'),stack=$('#z-stack'),clear=$('#z-clear');
+    const existing=editing?.stackupFile,prior=task?.impedance,uploaded=stackupUploads.get(form);
+    const hintRoute=bindLayer(route,db.board.layers);
+    let range,match,timer,version=0,lastKey,layer=prior?.layer||route?.value||'',choice=prior?.choice||'';
+    let stackupKey=uploaded?.stackupKey||'',uploading=false,uploadSequence=0,uploadError='';
+    let automaticRoute=route?.value===prior?.layer?route?.value:'',resolvedRoute='';
     function update(){
       const value=widthMm(input.value,unit.value);
       hint.textContent=value===null?'请输入大于零的十进制线宽。':value&&unit.value==='mil'?widthLabel(value):'';
     }
     input.oninput=unit.onchange=update;
-    // 后续在此绑定 .source-width-calc，确认计算值后回填数值与单位并调用 update()。
-    update()
+    update();
+    const wantsTarget=()=>!!target.value.trim();
+    const number=raw=>/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw.trim())?Number(raw):NaN;
+    function params(){
+      return {boardId,...range,layer,choice,targetOhm:wantsTarget()?number(target.value):null,
+        frequencyGHz:freq.value.trim()?number(freq.value):frequencyDefault,
+        ...(existing?{taskId:editing.id}:{}),...(stackupKey?{stackupKey}:{})}
+    }
+    // In JSON a failed number parse becomes null, just like the measure-only target.
+    const signature=()=>JSON.stringify([params(),target.value,freq.value]);
+    const active=()=>widthEditors.get(form)===editor&&form.isConnected&&result.isConnected!==false&&!form.closest?.('dialog:not([open])')&&
+      db.revision===revision&&db.board?.id===boardId;
+    const blocked=()=>!range||uploading||!!uploadError||(wantsTarget()&&!match?.token);
+    const message=(msg,error=false)=>{
+      result.innerHTML=`<p class="${error?'z-error':''}">${esc(msg)}</p>`;
+      submit.disabled=blocked()
+    };
+    function setChoices(list,selected){
+      const options=[...list];
+      $('#z-options').hidden=!options.length||!!selected&&options.length===1&&!choice;
+      const format=x=>Number.isFinite(x)?mm(x):'—';
+      const width=x=>x.widthMm==null?[format(x.pWidthMm),format(x.nWidthMm)].join('/'):format(x.widthMm);
+      const chosen=x=>x.layer===(selected?.layer??layer)&&(x.choice||'')===(selected?.choice??choice);
+      choices.innerHTML='<option value="">选择出线层与线段</option>'+options.map((x,i)=>
+        `<option value="${i}" ${chosen(x)?'selected':''}>${esc(x.layer)}${x.reachesEdge?' · 切边':''} · 宽 ${width(x)} · 中心距 ${format(x.pitchMm)} · 长 ${format(x.lengthMm)} mm</option>`).join('');
+      choices.onchange=()=>{
+        const item=options[choices.value];
+        layer=item?.layer||'';choice=item?.choice||'';
+        refresh()
+      }
+    }
+    async function calculate(args,id){
+      const current=()=>id===version&&active()&&lastKey===signature();
+      if(!current())return;
+      try{
+        const data=await apiAction('boardImpedance',args,revision);
+        if(!current())return;
+        if(data.revision!==revision)throw Error('记录已变化，请关闭弹窗并刷新后核对。');
+        if(data.pending){
+          message(data.detail||'正在读取走线与叠层…');
+          timer=setTimeout(()=>calculate(args,id),900);
+          return
+        }
+        const z=data.match,typed=route?.value.trim(),resolved=data.resolvedLayer||args.layer;
+        // Keep the server's expansion of the typed alias when the user picks a specific segment.
+        if(typed&&typed===args.layer)resolvedRoute=resolved;
+        if(data.choices)setChoices(data.choices,z);
+        if(!z)return message(data.detail||(data.choices?.length?'请选择耦合线段。':'未找到可测量的差分线段。'),true);
+        if(!Number.isFinite(z.actualOhm)||z.frequencyGHz!==args.frequencyGHz||(z.targetOhm??null)!==args.targetOhm||
+           (resolved&&resolved!==z.layer)||(args.choice&&args.choice!==z.choice))
+          throw Error('计算结果与当前选择不符，请重新测算。');
+        if(wantsTarget()&&typed&&route.value!==automaticRoute&&typed!==z.layer&&resolvedRoute!==z.layer)
+          throw Error('所选线段与手填出线层不符，请修改或清空出线层后再测算。');
+        if(args.targetOhm!==null&&(!z.token||
+           !Number.isFinite(z.finalWidthMm)||!(z.finalWidthMm>0&&z.finalWidthMm<z.pitchMm)||!Number.isFinite(z.finalOhm)||
+           Math.abs(z.finalOhm-args.targetOhm)>.1))
+          throw Error(data.detail||'当前条件不能达到目标 ±0.1 Ω，请核对目标或叠层。');
+        match=z;
+        if(route&&(!route.value||route.value===automaticRoute)){
+          route.value=automaticRoute=z.layer;hintRoute()
+        }
+        $('#z-reading').textContent=`${z.layer} · ${Number(z.actualOhm.toFixed(3))} Ω`;
+        result.innerHTML=impedanceSummary(z)+(data.detail?`<p>${esc(data.detail)}</p>`:'')+
+          (wantsTarget()?`<p class="z-ready">复算符合目标 ±0.1 Ω。确认裁剪时采用计算线宽，建模沿用${stackupKey||existing?'当前叠层 XML':'从源板生成的叠层 XML'}。</p>`:'');
+        submit.disabled=blocked()
+      }catch(err){
+        if(current())message(err.message+(wantsTarget()?' 清空目标可改为手动设置。':''),true)
+      }
+    }
+    function refresh(force=false){
+      if(!active())return;
+      const args=params(),key=signature();
+      if(!force&&lastKey===key)return;
+      lastKey=key;match=null;clearTimeout(timer);
+      const id=++version;
+      $('#z-reading').textContent='';
+      input.disabled=unit.disabled=$('.source-width').hidden=wantsTarget();
+      if(uploading||uploadError)return message(uploadError||'正在核对叠层 XML…',!!uploadError);
+      if(!range)return message('选择引脚并确认有效裁剪框后自动测量。');
+      if(wantsTarget()&&!(args.targetOhm>0))return message('请输入大于零的目标阻抗，或留空仅测量。',true);
+      if(!(args.frequencyGHz>0))return message('请输入大于零的频率。',true);
+      message(wantsTarget()?'正在计算目标线宽…':'正在测量当前差分阻抗…');
+      timer=setTimeout(()=>calculate(args,id),300)
+    }
+    const editor={
+      select(data,bbox){
+        const next=data&&!problem(data,bbox)?{p:data.p,n:data.n,bbox}:null;
+        if(range&&JSON.stringify(next)!==JSON.stringify(range)){
+          layer=route&&route.value!==automaticRoute?route.value.trim():'';
+          if(route&&automaticRoute&&route.value===automaticRoute){route.value=automaticRoute='';hintRoute()}
+          choice='';setChoices([])
+        }
+        range=next;refresh()
+      },
+      settings(actual){
+        if(!active()||blocked()||lastKey!==signature()||
+           JSON.stringify(range)!==JSON.stringify(actual))return null;
+        return {impedanceToken:wantsTarget()?match.token:'',...(stackupKey?{stackupKey}:{})}
+      }
+    };
+    widthEditors.set(form,editor);
+    target.oninput=freq.oninput=()=>refresh();
+    if(route)route.oninput=()=>{automaticRoute=resolvedRoute='';layer=route.value.trim();choice='';refresh()};
+    $('#z-retry').onclick=()=>refresh(true);
+    const stackLabel=()=>existing?'任务附件 · '+existing.name:'自动读取源板叠层';
+    stack.textContent=uploaded?.stackupName||stackLabel();
+    clear.hidden=!stackupKey;
+    $('#z-upload').onclick=()=>file.click();
+    clear.onclick=()=>{
+      ++uploadSequence;file.value='';stackupKey=uploadError='';clear.hidden=true;uploading=false;
+      stackupUploads.delete(form);
+      stack.textContent=stackLabel();refresh(true)
+    };
+    file.onchange=async()=>{
+      const xml=file.files[0];
+      if(!xml)return;
+      const id=++uploadSequence;
+      stackupUploads.delete(form);
+      uploading=true;stackupKey=uploadError='';clear.hidden=false;file.value='';
+      stack.textContent=xml.name;refresh(true);
+      try{
+        if(!xml.size||xml.size>4194304||!/\.xml$/i.test(xml.name))throw Error('请选择 4 MiB 以内的非空 XML 文件。');
+        const data=await encode(xml);
+        if(id!==uploadSequence||!active())return;
+        const saved=await apiAction('boardImpedanceStackup',{boardId,filename:xml.name,data},revision);
+        if(id!==uploadSequence||!active())return;
+        if(saved.revision!==revision||!saved.stackupKey)throw Error('叠层未确认，请刷新后重新选择。');
+        stackupUploads.set(form,saved);
+        stackupKey=saved.stackupKey;stack.textContent=saved.stackupName||xml.name
+      }catch(err){
+        if(id===uploadSequence)uploadError=err.message
+      }finally{
+        if(id===uploadSequence){uploading=false;refresh(true)}
+      }
+    };
+    refresh();
+    return editor
   }
   function handoff(){
     const storage=t.directory?`任务目录 ${t.directory}，请在该目录下的 modeling 文件夹保存新建工程和证据。\n`:'';
@@ -160,7 +414,7 @@ const boards=(()=>{
   }
   function details(){
     return t.boardId?pair('源板',t.sourceFilename)+pair('板次 ID',t.boardId)+pair('源板 SHA-256',t.sourceSha256)+pair('裁剪框',formatBox(t.bbox))+
-      pair('P/N 线宽设定',widthLabel(t.traceWidthMm))+cutDetails(t.cut):''
+      pair('P/N 线宽设定',widthLabel(t.traceWidthMm))+impedanceSummary(t.impedance)+cutDetails(t.cut):''
   }
 
   function projectFields(){
@@ -394,7 +648,7 @@ const boards=(()=>{
       ${pins.map((pin,i)=>pair(i?'N 引脚':'P 引脚',coord(pin))).join('')}
       <p class="source-note">${mapNote(data)}</p>`
   }
-  function bindMap(root,data,initial,edit=false){
+  function bindMap(root,data,initial,edit=false,editor){
     const inputs=Array.from(root.querySelectorAll('.source-coords input'));
     const overview=root.querySelector('.overview');
     const toggle=root.querySelector('.ground-toggle'),plot=root.querySelector('.source-preview');
@@ -428,7 +682,8 @@ const boards=(()=>{
       ground=pending?{groundState:'loading'}:null;
       draw();
       if(pending)timer=setTimeout(()=>query(box),150);
-      if(edit)$('#form [type=submit]').disabled=!!problem(data,box)
+      if(editor)editor.select(data,box);
+      else if(edit)$('#form [type=submit]').disabled=!!problem(data,box)
     };
     toggle.onchange=update;
     if(overview)overview.onchange=draw;
@@ -442,9 +697,9 @@ const boards=(()=>{
     return draw
   }
   const taskData=()=>({pins:t.anchorPins,other:t.otherPins||[],bounds:db.board.bounds,p:t.p,n:t.n});
-  async function bindTaskMap(root,edit=false){
+  async function bindTaskMap(root,edit=false,editor){
     const data=taskData(),revision=db.revision;
-    const draw=bindMap(root,data,t.bbox,edit),note=root.querySelector('.source-note');
+    const draw=bindMap(root,data,t.bbox,edit,editor),note=root.querySelector('.source-note');
     try{
       const {paths,vias,previewTruncated,revision:received}=await apiAction('boardPins',{boardId:t.boardId,p:t.p,n:t.n},revision);
       if(!root.isConnected||db.revision!==revision)return;
@@ -468,6 +723,7 @@ const boards=(()=>{
         <div class="inner source-plot">${mapPanel(taskData(),t.bbox)}</div></section>
       <section class="panel">${head('局部裁剪',tag(state,ready?'green':'amber'))}<div class="inner">
         ${pair('目标端',t.refdes+' · '+t.interface)+pair('P 网络',t.p)+pair('N 网络',t.n)+pair('P/N 线宽设定',widthLabel(t.traceWidthMm))}
+        ${impedanceSummary(t.impedance)}
         ${status==='running'?'<progress aria-label="正在裁剪和回读"></progress><p>本机正在生成独立副本。可切换任务，结果会自动更新。</p>':''}
         ${error?`<div class="banner" role="alert">${esc(error)}</div>`:''}
         ${cutDetails(t.cut)}
@@ -501,6 +757,7 @@ const boards=(()=>{
     let searchId=0,pairId=0,delay,p=edit?t.p:'',n=edit?t.n:'';
     const reset=()=>{
       submit.disabled=true;
+      widthEditors.get(form)?.select();
       plot.innerHTML='<div class="source-empty">'+icon('board')+'<strong>局部预览</strong><p>选择一对真实网络、共同器件端和引脚，生成初始裁剪框。</p></div>'
     };
     async function read(action,fields){
@@ -529,6 +786,7 @@ const boards=(()=>{
       if(role==='N')n=net;
       const id=++pairId;
       $('#chosen').innerHTML=pair('P 网络',p)+pair('N 网络',n);
+      widthEditors.delete(form);
       hint.textContent='';ends.innerHTML='';reset();
       if(!p&&!n)return;
       if(p===n){hint.textContent='请选择两个不同的网络。';return}
@@ -550,8 +808,29 @@ const boards=(()=>{
         const data=await read('boardPins',{p,n});
         if(id!==pairId||!form.isConnected)return;
         hint.innerHTML=(data.warnings||[]).map(s=>`<p class="banner">${esc(s)}</p>`).join('');
-        showEnds(data)
+        showEnds(data);
+        const ref=form.elements.namedItem('refdes');
+        if(!ref.value)overview(id,data.bounds,ref)
       }catch(err){if(id===pairId)hint.textContent=err.message}
+    }
+    async function overview(id,bounds,ref){
+      // 未选器件端时提供整对概览。选端后按该端的裁剪框独立测算。
+      const live=()=>pairId===id&&form.isConnected&&plot.isConnected&&db.revision===revision&&
+        !ref.value&&!form.closest?.('dialog:not([open])');
+      if(!live())return;
+      try{
+        const info=await read('boardImpedance',{p,n,bbox:bounds,overview:true,frequencyGHz:frequencyDefault});
+        if(!live())return;
+        if(info.pending){
+          plot.textContent=info.detail;
+          setTimeout(()=>overview(id,bounds,ref),900);
+          return
+        }
+        if(info.match){
+          plot.innerHTML='<div class="source-z"><b>整对概览 · 累计耦合最长的截面</b>'+
+            impedanceSummary(info.match)+'<p>选择共同器件端后，按局部裁剪框重新测算。</p></div>'
+        }else plot.textContent=info.detail||'选择器件端后按局部裁剪框测算。'
+      }catch(err){if(live())plot.textContent=err.message}
     }
     function showEnds({pPins,nPins,bounds,paths,vias,previewTruncated}){
       const nRefs=new Set(nPins.map(pin=>pin.refdes));
@@ -565,6 +844,7 @@ const boards=(()=>{
       const refdes=form.elements.namedItem('refdes');
       refdes.onchange=()=>{
         const ref=refdes.value;
+        widthEditors.delete(form);
         reset();$('#pins').innerHTML='';
         if(!ref)return;
         const pinSelect=(label,key,pins)=>{
@@ -574,12 +854,12 @@ const boards=(()=>{
         };
         const same=edit&&p===t.p&&n===t.n&&ref===t.refdes;
         $('#pins').innerHTML=pinSelect('P 引脚','pPin',pPins)+pinSelect('N 引脚','nPin',nPins)+
-          widthField(same?t.traceWidthMm:'')+'<div class="grid2">'+
-          field('目标名称','name','',true,'text',p+' · '+ref)+field('出线层（选填）','route','',false)+'</div>';
-        bindWidth();
+          '<div class="grid2">'+field('目标名称','name','',true,'text',p+' · '+ref)+
+          '<div class="layer-field">'+field('出线层（选填）','route','自动识别',false)+'</div></div>'+widthField(same?t:null);
         if(same){
           for(const key of ['pPin','nPin','route','name'])form.elements.namedItem(key).value=t[key]||''
         }
+        const editor=bindWidth(same?t:null,form.elements.namedItem('route'),edit?t:null);
         const draw=()=>{
           const selected=(pins,key)=>pins.find(pin=>pin.refdes===ref&&pin.pin===form.elements.namedItem(key).value);
           const a=selected(pPins,'pPin'),b=selected(nPins,'nPin');
@@ -590,7 +870,7 @@ const boards=(()=>{
           const remaining=(pins,anchor,net)=>pins.filter(pin=>pin!==anchor).map(pin=>({...pin,net}));
           const data={pins:[a,b],other:[...remaining(pPins,a,p),...remaining(nPins,b,n)],bounds,p,n,paths,vias,previewTruncated};
           const initial=same&&a.pin===t.pPin&&b.pin===t.nPin?t.bbox:candidate(data,1);
-          plot.innerHTML=mapPanel(data,initial,true);bindMap(plot,data,initial,true)
+          plot.innerHTML=mapPanel(data,initial,true);bindMap(plot,data,initial,true,editor)
         };
         for(const key of ['pPin','nPin'])form.elements.namedItem(key).onchange=draw;
         draw()
@@ -599,6 +879,9 @@ const boards=(()=>{
         form.elements.namedItem('interface').value=t.interface;
         refdes.value=t.refdes;
         if(refdes.value)refdes.onchange()
+      }else if(refs.length===1){
+        refdes.value=refs[0];
+        refdes.onchange()
       }
     }
     choose();search(++searchId);query.focus()
@@ -638,13 +921,14 @@ const boards=(()=>{
     if(op==='boards-edit-target')return targetDialog(true);
     if(op==='boards-box'){
       const notice=t.cut?.status==='ready'?'<p class="banner">修改范围或线宽后需要重新裁剪。当前副本会保留在裁剪记录中。</p>':'';
-      box('调整裁剪范围与线宽',notice+widthField(t.traceWidthMm)+`<div class="source-plot">${mapPanel(taskData(),t.bbox,true)}</div>`,'保存设置',op);
-      bindWidth();
-      return bindTaskMap($('#form .source-plot'),true)
+      box('调整裁剪范围与线宽',notice+widthField(t)+`<div class="source-plot">${mapPanel(taskData(),t.bbox,true)}</div>`,'保存设置',op);
+      return bindTaskMap($('#form .source-plot'),true,bindWidth(t))
     }
     if(op==='boards-cut')return box('确认执行 Cutout',pair('源板',t.sourceFilename)+pair('目标',t.name)+pair('器件端',t.refdes+' · '+t.interface)+
       pair('P / N',t.p+' / '+t.n)+pair('左下 → 右上',formatBox(t.bbox))+pair('裁剪前 P/N 线宽',widthLabel(t.traceWidthMm))+
-      (t.traceWidthMm?'<p>先在副本中等宽调整两网经过选区的 Path。仅由多边形构成的走线无法直接改宽，届时将停止裁剪。</p>':'')+
+      impedanceSummary(t.impedance)+
+      (t.impedance?.targetOhm?'<p>仅等宽调整所选物理层和耦合组所属的整条 P/N 走线（Path），保留中心距和其他线段的线宽。</p>':
+        t.traceWidthMm?'<p>先在副本中等宽调整两网经过选区的 Path。仅由多边形构成的走线无法直接改宽，届时将停止裁剪。</p>':'')+
       '<p>将启动本机原生裁剪，生成独立 AEDB 并重开核实。不会修改整板或启动求解。</p>'+
       check('scope','已核对差分极性、引脚、范围和线宽，确认只处理该端',true),'执行裁剪',op)
   }
@@ -660,18 +944,21 @@ const boards=(()=>{
     if(op==='boards-import')return upload(form,fields);
     const boardId=db.board.id;
     if(op==='boards-cut')return request('boardCut',{boardId});
-    const traceWidthMm=widthMm(fields.traceWidthMm,fields.traceWidthUnit);
-    if(traceWidthMm===null)return notify('请输入大于零的十进制线宽，或留空沿用源板线宽。');
     const bbox=[0,1,2,3].map(i=>form.elements.namedItem('edge'+i).valueAsNumber);
-    if(op==='boards-box')return request('boardBox',{boardId,bbox,traceWidthMm});
+    const {p,n}=op==='boards-box'?t:fields;
+    const settings=widthEditors.get(form)?.settings({p,n,bbox});
+    if(!settings)return notify('请核对当前裁剪范围、叠层和阻抗计算状态后再保存。');
+    const traceWidthMm=settings.impedanceToken?'':widthMm(fields.traceWidthMm,fields.traceWidthUnit);
+    if(traceWidthMm===null)return notify('请输入大于零的十进制线宽，或留空沿用源板线宽。');
+    if(op==='boards-box')return request('boardBox',{boardId,bbox,traceWidthMm,...settings});
     if(op==='boards-target'||op==='boards-edit-target'){
-      const {name,p,n,refdes,interface:side,pPin,nPin,route}=fields;
-      return request(op==='boards-edit-target'?'editTarget':'boardTarget',{boardId,name,p,n,refdes,interface:side,pPin,nPin,route,bbox,traceWidthMm})
+      const {name,refdes,interface:side,pPin,nPin,route}=fields;
+      return request(op==='boards-edit-target'?'editTarget':'boardTarget',{boardId,name,p,n,refdes,interface:side,pPin,nPin,route,bbox,traceWidthMm,...settings})
     }
   }
   function bind(){
     const plot=$('#root .source-plot');
     if(plot)bindTaskMap(plot)
   }
-  return {home,headline,next,origin,taskLabel,handoff,details,cutPage,click,submit,bind,projectFields,bindProject}
+  return {home,headline,next,origin,taskLabel,handoff,details,cutPage,click,submit,bind,projectFields,bindProject,bindLayer}
 })();

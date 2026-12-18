@@ -47,7 +47,7 @@ const modelInputs=(()=>{
       ['mode','出线方式',{existing:'使用现有走线',synthesize:'合成出线'}],
       ['trim','切边处理',{auto:'必要时规整',keep:'保留现有切边'}],
       ['impedanceOhm','差分阻抗 (Ω)'],
-      ['reference','参考层或网络'],
+      ['reference','参考层或网络','多个名称用逗号、斜线或空格分隔'],
       ['pitchMil','线对中心距 (mil)','','mode:synthesize'],
       ['frequencyGHz','设计频率 (GHz)','','mode:synthesize']
     ],
@@ -314,6 +314,11 @@ const modelInputs=(()=>{
     };
     if(!fields)return;
     if(selected==='component')bindPortSizes(fields);
+    const layerField={cut:'route',drill:'toLayer',trace:'reference'}[selected];
+    if(layerField){
+      const layers=db.modelPlan.conductorLayers;
+      boards.bindLayer(fields.elements.namedItem(layerField),layers?.length?layers:db.board?.layers,selected==='trace')
+    }
     updateFields(fields);
     fields.oninput=()=>{
       updateFields(fields);
@@ -341,7 +346,7 @@ const modelInputs=(()=>{
   async function save(fields,key,reopen){
     if(!fields||fields.disabled)return;
     const values={},before=db,taskId=t.id;
-    for(const el of fields.elements)if(!el.closest('[hidden]'))values[el.name]=el.value.trim();
+    for(const el of fields.elements)if(el.name&&!el.closest('[hidden]'))values[el.name]=el.value.trim();
     fields.disabled=true;
     try{
       await request('modelInputs',{key:selected,values},'参数已保存');

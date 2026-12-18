@@ -19,6 +19,10 @@ BUNDLE = "hfss-via-workbench-bundle"
 DEP = "link:" + BUNDLE
 MANIFEST = ".hfss-via-workbench-install.json"
 FILES = ("package.json", "cordis.patch.yml", "index.js", "client.js")
+IMPEDANCE = ("board_impedance.py", "stackup_source.py", "pair_geometry.py", "impedance_match.py", "layer_names.py",
+             "impedance_calc/__init__.py", "impedance_calc/engine.py", "impedance_calc/stackup.py",
+             "impedance_calc/units.py", "native/build.ps1", "native/engine_bridge.cpp",
+             "native/bin/impedance_engine_bridge.exe")
 INITIAL = "hfss-via-opt-initial-modeling"
 OPTIMIZE = "hfss-via-optimization"
 
@@ -174,7 +178,7 @@ def run(args):
                      "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
                      "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py",
                      "result_storage.py", "queue_staging.py", "web/report.js",
-                     "round_curves.py", "round_plots.py",
+                     "round_curves.py", "round_plots.py", *IMPEDANCE,
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
             require((HERE.parent / name).is_file(), f"工作台不完整，缺少 {name}")
         skill_dir = json.dumps(str(checked_skills()), ensure_ascii=False)

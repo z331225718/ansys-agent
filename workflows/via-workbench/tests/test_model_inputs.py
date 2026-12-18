@@ -121,6 +121,36 @@ class ModelInputs(unittest.TestCase):
         self.task.update(phase=1)
         self.reject(upload(STACK, "stackupUpload"))
 
+    def test_layer_shorthand_uses_verified_stackup_for_forms_xml_and_late_attachment(self):
+        layers = b'<Layer Name="L02_GND" Type="conductor"/><Layer Name="L03_SIG" Type="conductor"/>'
+        stack = STACK.replace(b"</Layers>", layers + b"</Layers>")
+        self.save("cut", model="example.aedt", route="l3")
+        self.apply(upload(stack, "stackupUpload"))
+        self.assertEqual(self.plan()["conductorLayers"], ["L1", "L02_GND", "L03_SIG"])
+        self.assertEqual(self.task["modelInputs"]["cut"]["route"], "L03_SIG")
+        self.apply(upload('<viaModel version="1"><drill toLayer="L3"/><trace reference="L2 / VSS"/></viaModel>'))
+        self.assertEqual(self.task["modelInputs"]["drill"]["toLayer"], "L03_SIG")
+        self.assertEqual(self.task["modelInputs"]["trace"]["reference"], "L02_GND / VSS")
+        self.assertIn('toLayer="L03_SIG"', self.config.read_text(encoding="utf-8"))
+        self.save("drill", toLayer="layer003")
+        self.assertEqual(self.task["modelInputs"]["drill"]["toLayer"], "L03_SIG")
+        mi.apply(self.task, self.folder, dict(action="modelInputs", key="trace", values=dict(reference="L2")),
+                 index=dict(nets={"L2": []}))
+        self.assertEqual(self.task["modelInputs"]["trace"]["reference"], "L2")
+
+    def test_ambiguous_layer_rejects_without_publishing_configuration(self):
+        layers = b'<Layer Name="L03_SIG" Type="conductor"/><Layer Name="L03_GND" Type="conductor"/>'
+        self.apply(upload(STACK.replace(b"</Layers>", layers + b"</Layers>"), "stackupUpload"))
+        self.reject(dict(action="modelInputs", key="drill", values=dict(toLayer="L3")))
+        self.reject(upload('<viaModel version="1"><trace reference="L3"/></viaModel>'))
+        self.save("drill", toLayer="l03_sig")
+        self.assertEqual(self.task["modelInputs"]["drill"]["toLayer"], "L03_SIG")
+
+    def test_full_reference_with_spaces_and_exact_networks(self):
+        values = {"reference": "L2 GND, L3 / L4 VSS / gnd"}
+        mi._layer_values("trace", values, ["L02 GND", "L02_SIG", "L03_REF", "L04_GND", "GND"], {"L4", "GND"})
+        self.assertEqual(values["reference"], "L02 GND, L03_REF / L4 VSS / gnd")
+
     def test_conditional_fields_and_units(self):
         self.task.update(steps=["局部工程", "叠层回读"])
         self.save("drill", signalMm="na", groundMm="0.2", backdrill="bottom", toolMm=".4", stubMil="0", toLayer="L3")

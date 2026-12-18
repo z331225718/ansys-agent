@@ -2,6 +2,12 @@
 
 工作台在独立 Python 进程中导入 `board_native.py`。本机使用 Windows、Ansys 2026 R1、PyEDB 0.80.2 的 .NET 后端和 Ansys 自带的 `anstranslator.exe`。转换 Cadence 版图还需本机可用的 Cadence 数据提取环境。缺少依赖时查看任务日志与输出目录的 `Translator.log`。该模块不启动 AEDT、不建端口、不求解。
 
+## 阻抗测算的本机依赖
+
+离线包内含 `impedance_calc` 的差分计算代码、Windows x64 桥接程序与构建源码。本机需安装兼容的 AEDT，已用 2026 R1 的 `StackupCalcWrapper.dll` 验证。非标准安装可用 `IMPEDANCE_CALC_WRAPPER_DLL` 指定本机安装目录中的该文件。重编桥接程序时在装有 Visual Studio C++ 构建工具的 Windows 上运行 `native/build.ps1`。包内不分发 Ansys DLL 或示例板卡。
+
+`boardImpedance` 只读打开整板，提取本对 Path 的直段和单区域层压板标量材料，忽略表面 0 厚 AIR 占位。圆弧不作为直线测量。若存在未解析的频变材料、填充或层厚，请核对并选择适用于目标频率的材料 XML。计算仅自动选择相邻导体作为参考面，不能判断局部开窗。可在选端前查看整对概览，只有按局部框复算通过的结果才能用于自动改宽。确认结果与板次、P/N、框、叠层摘要和图元选择绑定。裁剪副本重新测量，按选中层、网络、Path ID 设宽，核对后再切板。
+
 ## 文件与返回值
 
 - `import_board(source: Path, output_dir: Path)` 接受非空 BRD 或 MCM。先复制成隔离目录中的 `board.brd` 或 `board.mcm`，交给 PyEDB 转换。关闭并以只读模式重新打开 `board.aedb`，返回含 `aedb` 绝对路径与 `index` 的字典。输入副本在转换步骤结束后清理，上传源文件由工作台留存。

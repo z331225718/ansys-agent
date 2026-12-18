@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 from xml.etree import ElementTree as ET
 
+from layer_names import resolve
+
 
 def _check(ok, reason):
     if not ok:
@@ -33,15 +35,6 @@ def _number(group, key):
     val = float(group[key])
     _check(isfinite(val) and (val > 0 or (val == 0 and key == "stubMil")), f"{key} 数值无效")
     return val
-
-
-def _layer(name, layers):
-    # 导入叠层时常见 L07 → L7。不能用层号猜测 _GND 或其他后缀。
-    def norm(s):
-        return re.sub(r"^L0+(?=\d)", "L", s.upper())
-    found = [v for v in layers if norm(v) == norm(name)]
-    _check(len(found) == 1, f"叠层中无法唯一匹配 {name}")
-    return found[0]
 
 
 def preflight_stackup(aedb, xml, design, version):
@@ -178,11 +171,11 @@ def _plan(db, task):
     _check(side in ("top", "bottom", "none"), "背钻方向无效")
     route = task.get("route") or inputs.get("cut", {}).get("route")
     if route:
-        route = _layer(route, layers)
+        route = resolve(route, layers, label="出线层")
         _check(span[0] <= layers.index(route) <= span[1], "出线层超出深孔范围")
     target = None
     if side != "none":
-        target = _layer(drill["toLayer"], layers)
+        target = resolve(drill["toLayer"], layers, label="背钻截止层")
         _check((not route or target == route) and span[0] < layers.index(target) < span[1],
                "背钻截止层与出线层或孔段不符")
         _check((side == "bottom") == (c.placement_layer == layers[0]), "背钻方向与器件放置面冲突")

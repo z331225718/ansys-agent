@@ -98,6 +98,8 @@ def summary(state):
         "model", "version", "design", "signed", "verification", "returned", "steps", "checks", "trial", "traceWidthMm",
         "direction", "cycleId", "intent", "adjustment", "frozenHash", "directory", "stale", "used", "observation", "submission", "frozen", "frozenValues"
     )})
+    if t.get("impedance"):
+        info["impedance"] = {k: v for k, v in t["impedance"].items() if not k.endswith("PathIds")}
     if phase == 0 and state.get("nativePlan"):
         info["nativePlan"] = state["nativePlan"]
     if state.get("modelPlan"):

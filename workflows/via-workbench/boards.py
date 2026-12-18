@@ -81,12 +81,38 @@ def trace_width(value):
     return ((whole.lstrip("0") or "0") + "." + fraction.rstrip("0")).rstrip(".")
 
 
+def check_section(row, groups, width):
+    """EDB 以完整 Path 设宽。扇出与直段共用 Path 时额外核对其他平行段的净距。"""
+    require(0 < width < row["pitchMm"], "综合线宽须小于中心距")
+    if not row.get("sharedPaths"):
+        return
+    require(row.get("reachesEdge") and not row.get("branched"),
+            "同一 Path 有多组耦合或分叉，请选唯一到达切边的主线、调整裁剪框或手动设定")
+    p, n = set(row["pPathIds"]), set(row["nPathIds"])
+    for other in groups:
+        if other["layer"] != row["layer"]:
+            continue
+        apply_p = not p.isdisjoint(other["pPathIds"])
+        apply_n = not n.isdisjoint(other["nPathIds"])
+        if apply_p or apply_n:
+            w1 = width if apply_p else other["pWidthMm"]
+            w2 = width if apply_n else other["nWidthMm"]
+            require(not other.get("branched") and other["pitchMm"] > (w1 + w2) / 2,
+                    "共用 Path 存在分叉或改宽后其他耦合段净距不足，请人工核对")
+
+
 def cut_target(task):
     """旧作业没有线宽字段。新作业只接受服务端已保存并确认的宽度。"""
     target = {k: task[k] for k in ("p", "n", "refdes", "pPin", "nPin", "interface", "bbox")}
     width = trace_width(task.get("traceWidthMm", ""))
     if width:
         target["traceWidthMm"] = width
+    if task.get("impedance"):
+        match = task["impedance"]
+        require(width and float(width) == round(match["finalWidthMm"], 12)
+                and match["stackupSha256"] == (task.get("stackupFile") or {}).get("sha256"),
+                "已确认的线宽或叠层已变化，请重新测算")
+        target["impedance"] = match
     return target
 
 
@@ -143,7 +169,7 @@ def check_edit(task, board, index, body):
             "当前裁剪正在执行或已回读，请先核对结果")
     bbox = body.get("bbox") if editing else task["bbox"]
     width = trace_width(body.get("traceWidthMm", task.get("traceWidthMm", "")))
-    changed = width != task.get("traceWidthMm", "")
+    changed = width != task.get("traceWidthMm", "") or (editing and body.get("_matchChanged"))
     require(editing or not changed, "请先保存目标线宽并重新确认裁剪")
     require(status != "ready" or bbox != task["bbox"] or changed, "裁剪框和线宽没有变化，已保留原回读结果")
     selected = selection(index, dict(task, bbox=bbox))
@@ -167,8 +193,16 @@ def check_width(target, result):
     require(isinstance(report, dict) and type(report.get("targetMm")) in (int, float)
             and report["targetMm"] == float(width), "目标线宽与原生回读不匹配")
     rows = report.get("nets")
+    match = target.get("impedance")
+    if match:
+        require(report.get("layer") == match["layer"] and report.get("pitchMm") == match["pitchMm"]
+                and report.get("choice") == match["choice"], "裁剪回读与综合层、线段或中心距不符")
     require(isinstance(rows, dict) and set(rows) == {target["p"], target["n"]}, "缺少 P/N 两网的线宽回读")
     for net, row in rows.items():
+        if match:
+            ids = match["pPathIds" if net == target["p"] else "nPathIds"]
+            require(isinstance(row, dict) and row.get("paths") == len(ids)
+                    and row.get("originalMm") == [match["widthMm"]], "改宽图元数或原宽与综合依据不符")
         require(isinstance(row, dict) and type(row.get("paths")) is int and row["paths"] > 0
                 and type(row.get("changed")) is int and 0 <= row["changed"] <= row["paths"]
                 and isinstance(row.get("originalMm"), list) and row["originalMm"]
