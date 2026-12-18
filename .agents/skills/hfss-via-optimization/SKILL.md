@@ -7,6 +7,14 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 一次处理已确认的一对 P/N、一个器件端和一个局部模型。**TDR 指导下一步，分段回损决定保留版，插损用于查异常。** 用中文报告。先读[工作流](WORKFLOW.md)，从有证据的最近一步继续。
 
+## 1.5.0 · JobQueue 托管
+
+在「任务总控 → 资源与队列」或用 DSH 的 `via_workbench_queue({})` 只读核对本机配额、等待原因、任务 ID、版号、作业号及模式。快速建模与托管求解共用 CPU、内存和许可预算。远端状态以最近一次对账为准。
+
+工程师签收、冻结配置、登记派发意图并确认任务已交还后，按[队列说明](../../../workflows/via-workbench/JOBQUEUE.md)在本机逐项授权、派发和同步。候选版需独立副本及试调回读。助手不读取令牌、不代为授权。用 `via_workbench_status({id})` 核对 `intent` 或 `submission`，发现 `queueManaged=true` 时，不用 `submit` 或 `abort` 代替队列操作。失联先核对，禁止重派，`RECONCILING` 仍占名额。
+
+结果取回后交工程师核对。仅 `queueMode=real` 且 `queueTerminal=SUCCEEDED` 的托管作业可在人工复核后登记指标。模拟、失败、取消均不得评分，核实终态后由工程师在工作台记录中断。不要据队列状态启动下一轮。
+
 ## 1.4.0 · DSH 团队交接
 
 「交给 DSH 团队」只做初始建模。用户从根会话开启「智能体团队协作」，在「任务总控」勾选 1–3 项，核对 ID、版本和草稿后自行发送。按 `$hfss-via-opt-initial-modeling` 处理，根会话仅按选定清单调用一次 `via_workbench_team({action:"dispatch",cases})`，指定子会话仅调用一次 `via_workbench_worker({})`，建模到 Validate 即停。
@@ -40,5 +48,5 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 恢复时区分保留版 best、上一试调版 lastTrial 与本轮出发版 resumeVersion。先核对审模周期 cycleId、当前基线、派发计划 intent、在途 submission 和冻结快照。返工或重建基线后，不能凭同一版号沿用旧重评。
 
 1. 已有可比基线直接 record。试调按方向、预览、回读分别登记 step。第三次除 detail 外带 kind（antiPad 半径或 nfp 直径）、layer、beforeMil、afterMil、limitMil、gapMil、readback、netChanged=true 和 validated=true。尺寸、实测上限和最小铜间距用 mil。首次添加 NFP 的原直径填 0，同半径双圆加桥用 bridge=true 并核实桥下净距。
-2. 需要派发时先核实授权，用 prepare(version, detail) 记录计划。发现已有计划或作业时，先查外部队列，禁止重派。实际提交后立即用 submit(intentId, version, jobId, detail) 绑定回执。基线不扣试调预算，试调只扣一轮。试调取数再用 step，结果用 record。中断用 abort 说明原因，已扣轮数保留。只有核实未派发才可用 notSubmitted=true 撤回计划。按原快照收尾后再确认变更。
+2. 需要派发时先核实授权，用 prepare(version, detail) 记录计划。发现已有计划或作业时，先查外部队列，禁止重派。基线不扣试调预算，试调绑定回执时只扣一轮。托管作业按上文处理。仅在手动流程中，实际提交后立即用 submit(intentId, version, jobId, detail) 绑定回执。试调取数再用 step，结果用 record。中断用 abort 说明原因，已扣轮数保留。只有核实未派发才可用 notSubmitted=true 撤回计划。按原快照收尾后再确认变更。
 3. 以 TDR 续调时，出发版和当前版要有相同 tdrWindow、完整 tdrOffset 和 tdrRipple（Ω），曲线更平坦且偏移受控才标 flatter=true。两版均达标后，换版要有针对当前保留版的 bandEvidence，核对全带、高段和求解波动。最差值不得变差，单段改善、持平或取舍时还需 bandBetter=true。

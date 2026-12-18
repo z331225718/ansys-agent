@@ -34,7 +34,7 @@ const state={revision:50,cases:[a,b,{...task,id:'case-C',revision:9,owner:'<work
 const requests=[];
 const context={
   document:{querySelector:element,querySelectorAll:()=>[],body:element('body'),addEventListener(){}},
-  location:{search:''},window:{scrollTo(){}},URLSearchParams,boards:{home:()=>''},
+  location:{search:''},window:{scrollTo(){}},URLSearchParams,boards:{home:()=>'',details:()=>''},
   setInterval(){},setTimeout(){},clearTimeout(){},
   async fetch(path,options){
     if(path==='api/action'){
@@ -43,6 +43,7 @@ const context={
       return {ok:true,json:async()=>({caseId:body.caseId,revision:body.revision+1})}
     }
     assert.ok(['api/state','api/version'].includes(path));
+    if(context.offline)throw Error('offline');
     return {ok:true,json:async()=>JSON.parse(JSON.stringify(state))}
   }
 };
@@ -66,6 +67,57 @@ setImmediate(async()=>{
   assert.doesNotMatch(list.innerHTML,/case-A/);
   check('case-B');
   assert.equal(team.disabled,false);
+  const panel=element('#case-queue'),info=element('#queue-info'),overview=element('#queue-overview');
+  assert.equal(panel.hidden,true); // v1.4 service
+  state.queue={configured:false,limits:{build:2,solve:2,cores:8,memoryGB:24,licenses:2},
+    used:{build:1,solve:0,cores:4,memoryGB:8,licenses:0},entries:[],jobs:[]};
+  await context.watch();
+  assert.equal(panel.hidden,false);
+  assert.match(overview.innerHTML,/JobQueue 未配置/);
+  assert.match(element('#queue-budget').innerHTML,/建模.*1 \/ 2.*求解.*0 \/ 2.*CPU.*4 \/ 8.*内存.*8 \/ 24.*许可.*0 \/ 2/);
+  panel.open=true;
+  state.queue.configured=true;
+  state.queue.entries=[
+    {id:'case-A',kind:'build',state:'active'},
+    {id:'case-B',kind:'build',state:'waiting',reason:'CPU <4'},
+    {id:'<unknown>',kind:'solve',state:'waiting',reason:'<img onerror="x">'}
+  ];
+  const job={id:'case-A',mode:'mock',version:'<rev>',intentId:'<intent>',state:'RECONCILING',
+    jobId:12,detail:'<script>',fetched:false};
+  state.queue.jobs=[job,{...job,id:'case-B',mode:'real',state:'DISPATCHING',jobId:null}];
+  await context.watch(); // queue-only changes don't bump the case revision
+  assert.equal(panel.open,true);
+  assert.equal(query.value,'tx1_p');
+  assert.match(element('#case-count').textContent,/已选 2 项/);
+  assert.match(overview.innerHTML,/本机排队 2/);
+  assert.match(info.innerHTML,/占用中.*case-A[^]*排队第 1 位.*case-B[^]*CPU &lt;4[^]*排队第 2 位.*&lt;unknown&gt;/);
+  assert.match(info.innerHTML,/模拟 · mock.*仍占用名额.*#12.*case-A[^]*&lt;rev&gt;.*&lt;intent&gt;[^]*真实 · real.*派发中.*暂无作业号.*case-B/);
+  assert.doesNotMatch(info.innerHTML,/<button|data-action|<img|<script>|<unknown>|<rev>|<intent>|<same>/);
+  for(const [state,label] of [['WAITING','等待资源'],['UNKNOWN','失联待核对'],['QUEUED','已接收'],
+      ['DISPATCHED','已分配'],['RUNNING','执行中'],['STAGE_OUT','结果回传中'],['WITHDRAWN','已撤回'],
+      ['CANCELLED','已取消'],['<future>','&lt;future&gt;']]){
+    job.state=state;
+    await context.watch();
+    assert.ok(info.innerHTML.includes(label));
+  }
+  job.state='SUCCEEDED';
+  await context.watch();
+  assert.match(info.innerHTML,/待取回/);
+  job.fetched=true;
+  job.closed=true;
+  state.queue.jobs.push({...job,state:'FAILED',fetched:false});
+  state.queue.error='<error>';
+  await context.watch();
+  assert.match(info.innerHTML,/&lt;error&gt;[^]*含最近结束的 2 项[^]*已取回/);
+  assert.match(overview.innerHTML,/在途 1 项/);
+  assert.doesNotMatch(overview.innerHTML,/待关注/);
+  context.offline=true;
+  await context.watch();
+  assert.match(overview.innerHTML,/已断开/);
+  context.offline=false;
+  delete state.queue;
+  await context.watch();
+  assert.equal(panel.hidden,true);
   click('cases-team');
   const draft=modal.innerHTML.match(/<textarea id="handoff"[^>]*>([^]*?)<\/textarea>/)[1].replaceAll('&quot;','"');
   assert.doesNotMatch(draft,/case-C|same|TX0_P|TX1_P|U21|via_workbench_cases|via_workbench_build/);
@@ -119,6 +171,23 @@ setImmediate(async()=>{
   assert.deepEqual(requests,[{action:'manual',id:'case-A',caseId:'case-A',revision:3,detail:'核对作业'}]);
   await click('cases-open',item('case-A'));
   assert.deepEqual(requests[1],{action:'select',id:'case-A',revision:51});
+  const managed={queueManaged:true,queueMode:'real',version:'R1',intentId:'i1'};
+  function actions(fields,trial=null){
+    context.current={...task,phase:trial?4:3,trial:trial||[],rounds:[],checks:[],frozen:'abcdef',...fields};
+    return vm.runInNewContext(`t=current;db.dag={current:t.phase===3?'baseline':'trial',nodes:[{id:'trial',steps:[]}]};renderPage()`,context)
+  }
+  assert.match(actions({intent:{}}),/data-action="submit"[^]*data-action="abort"/);
+  assert.doesNotMatch(actions({intent:managed}),/data-action="(submit|abort|record|step|prepare)"/);
+  assert.doesNotMatch(actions({submission:managed}),/data-action="(abort|record|step)"/);
+  for(const queueTerminal of ['FAILED','CANCELLED','SUCCEEDED']){
+    const html=actions({submission:{...managed,queueMode:'mock',queueTerminal}});
+    assert.match(html,/JobQueue 托管 · 模拟[^]*data-action="abort"/);
+    assert.doesNotMatch(html,/data-action="(record|step)"/);
+  }
+  const success={submission:{...managed,queueTerminal:'SUCCEEDED'}};
+  assert.match(actions(success),/JobQueue 托管 · 真实[^]*data-action="record"/);
+  assert.match(actions(success,[1,2,3]),/data-action="step"/);
+  assert.match(actions(success,[1,2,3,4]),/data-action="record"/);
   console.log('ok')
 });
 """

@@ -8,6 +8,8 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     task_removal.py tests/test_task_removal.py case_control.py PLAN-MULTI-CASE.md MULTI-CASE-VERIFICATION.md
     tests/test_case_parallel.py tests/test_case_ui.py PLAN-1.4.md TEAM-VERIFICATION.md
     tests/test_team_status.py dsh/test_team.mjs
+    PLAN-1.5.md JOBQUEUE.md capacity.py via_queue.py jq_client.py
+    tests/test_capacity.py tests/test_via_queue.py tests/test_jq_client.py tests/test_queue_workflow.py tests/jobqueue_cluster.py
     fast_model.py fast_edb.py fast_ports.py fast_setup.py serdes_112g.json
     tests/test_fast_model.py tests/test_fast_edb.py tests/test_fast_ports.py tests/test_fast_setup.py
     model_inputs.py model-inputs.example.xml web/model-inputs.js web/model-inputs.css
@@ -29,7 +31,7 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
-**1.4.0** 在 DSH 根会话开启「智能体团队协作」。打开[任务总控](workflows/via-workbench/README.md#任务总控)，勾选 1–3 个就绪目标，选择「交给 DSH 团队」，核对草稿后发送。每个子会话只建一份副本到 Validate。参见[多任务分工](workflows/via-workbench/dsh/README.md#多任务分工)和[验收计划](workflows/via-workbench/PLAN-1.4.md)。
+**1.5.0** 在 DSH 根会话开启「智能体团队协作」。打开[任务总控](workflows/via-workbench/README.md#任务总控)，勾选 1–3 个就绪目标，选择「交给 DSH 团队」，核对草稿后发送。每个子会话只建一份副本到 Validate。参见[并发资源与 JobQueue](workflows/via-workbench/JOBQUEUE.md)及[多任务分工](workflows/via-workbench/dsh/README.md#多任务分工)。
 
 完整解压并保留 .agents 目录，安装 Python 3.10 或更新版本。若要导入 BRD/MCM 或执行 Cutout，请使用已配好 PyEDB 与本机 AEDT 转换器的 Python 环境。
 

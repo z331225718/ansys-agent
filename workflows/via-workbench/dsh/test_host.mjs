@@ -363,6 +363,31 @@ test("parallel builds are locked per case and use the claiming agent's credentia
   await assert.rejects(first.build(sa),/同一会话/);
 });
 
+test("DSH queue read is local, bounded to public fields and cannot authorize or abort", async () => {
+  const registry=new Map(), exec={agent:{}}, actions=[];
+  const state={id:"A",revision:2,mode:"active",submission:{queueManaged:true}};
+  registerTools({tools:{register(tool){registry.set(tool.name,tool)}}},{
+    async summary(){return state},
+    async call(path,body){
+      assert.equal(path,"/api/action");
+      actions.push(JSON.parse(body));
+      return {status:200,body:Buffer.from(JSON.stringify({limits:{build:2},used:{build:1},configured:true,
+        entries:[{id:"A",kind:"build",state:"active",workerPid:1234,key:"private"}],
+        jobs:[{id:"B",mode:"mock",state:"SUCCEEDED",jobId:32,detail:"verified",intentId:"private"}],
+        server:"private",token:"private"}))};
+    }
+  });
+  const queue=registry.get("via_workbench_queue");
+  const summary=await queue.execute({},exec);
+  assert.doesNotMatch(summary,/private|workerPid|intentId/);
+  assert.equal(JSON.parse(summary).jobs[0].jobId,32);
+  await assert.rejects(queue.execute({action:"run"},exec),/只读/);
+  await registry.get("via_workbench_status").execute({},exec);
+  await assert.rejects(registry.get("via_workbench_update").execute({
+    event:JSON.stringify({id:"A",revision:2,action:"abort",detail:"requested"})},exec),/工程师/);
+  assert.deepEqual(actions,[{action:"queueStatus"}]);
+});
+
 test("a successful update cannot acknowledge another selection or a concurrent revision", async () => {
   const registry = new Map();
   const exec = {agent:{}};

@@ -14,11 +14,17 @@ import time
 import traceback
 import uuid
 
+import capacity
 import sync
 from model_inputs import setup_defaults
 
 VERSION = "2026.1"
 FIELDS = ("stackup", "drill", "copper", "component", "trace", "setup")
+WAIT_SECONDS = 300
+
+
+class DesktopUnconfirmed(RuntimeError):
+    """原生进程可能仍在使用工程，保留建模批次和资源占位。"""
 
 
 def require(ok, message):
@@ -107,6 +113,8 @@ def workspace(folder):
         stream = lock.open("x", encoding="ascii")
     except FileExistsError:
         raise ValueError("任务正在建模，禁止重复启动。异常中断请确认进程已退出再清理 build.lock") from None
+    keep = False
+    identity = os.fstat(stream.fileno())
     try:
         with stream:
             out = root / uuid.uuid4().hex[:12]
@@ -114,8 +122,37 @@ def workspace(folder):
             stream.flush()
             out.mkdir()
             yield out
+    except DesktopUnconfirmed:
+        keep = True
+        raise
     finally:
-        lock.unlink(missing_ok=True)
+        if not keep and lock.is_file() and os.path.samestat(identity, lock.lstat()):
+            lock.unlink()
+
+
+def _admitted_build(root, t, out, mark, current):
+    key = "build-" + out.name
+    deadline = time.monotonic() + WAIT_SECONDS
+    admitted = capacity.acquire(root, key, t["id"], "build")
+    keep = False
+    try:
+        if not admitted:
+            mark("等待本机建模资源，请在任务总控查看容量")
+        while not admitted:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "本机资源等待超时，已撤回排队，本次未启动 AEDT")
+            time.sleep(min(1, remaining))
+            current()
+            admitted = capacity.acquire(root, key, t["id"], "build")
+        # 等待时不持有工作台记录锁或 SQLite 事务。真正启动前再次核对归属和输入。
+        current()
+        return build(dict(t, resourceRoot=str(root)), out, mark)
+    except DesktopUnconfirmed:
+        keep = True
+        raise
+    finally:
+        if not keep:
+            capacity.release(root, key)
 
 
 def build(t, out, mark):
@@ -138,9 +175,13 @@ def build(t, out, mark):
         shutil.copyfile(src, dst)
         require(digest(dst) == sha, "复制期间输入发生了变化")
     mark("打开局部副本")
-    app = Hfss3dLayout(project=str(db), version=VERSION, new_desktop=True,
-                       non_graphical=True, close_on_exit=True)
-    desktop = app.desktop_class
+    try:
+        app = Hfss3dLayout(project=str(db), version=VERSION, new_desktop=True,
+                           non_graphical=True, close_on_exit=True)
+        desktop = app.desktop_class
+        pid = int(desktop.aedt_process_id)
+    except (Exception, KeyboardInterrupt, SystemExit) as exc:
+        raise DesktopUnconfirmed(f"AEDT 启动状态不明，请核对原生进程，{exc}") from exc
 
     def check(current):
         require(current and Path(current.project_file).resolve() == project and current.design_name == t["design"],
@@ -160,6 +201,7 @@ def build(t, out, mark):
         return current
 
     try:
+        capacity.note_desktop(Path(t["resourceRoot"]), "build-" + out.name, pid)
         check(app)
         mark("导入叠层")
         editor = app.modeler.oeditor
@@ -189,7 +231,15 @@ def build(t, out, mark):
         errors = list(app.odesktop.GetMessages("", "", 2) or [])
         require(status == 1 and not errors, f"Validate 未通过，返回 {status}，{(errors or messages)[-4:]}")
     finally:
-        desktop.release_desktop(close_projects=True, close_on_exit=True)
+        try:
+            require(desktop.release_desktop(close_projects=True, close_on_exit=True), "关闭 AEDT 失败")
+            deadline = time.monotonic() + 10
+            while capacity.running(pid) and time.monotonic() < deadline:
+                time.sleep(0.2)
+            require(not capacity.running(pid) and not project.with_suffix(".aedt.lock").exists(),
+                    "AEDT 或工程锁尚未释放")
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            raise DesktopUnconfirmed(f"请核对 AEDT 进程 {pid}，{exc}") from exc
     mark("独立回读最终 AEDB")
     saved = fast_edb.verify(db, t, VERSION)
     require(saved["design"] == t["design"] and saved["ball"] == initial["ball"]
@@ -245,17 +295,23 @@ def run(port, ident, revision, input_hash, *, claim_key=None):
                 "任务、配置或工作台版本已改变，本次不登记，请重新读取状态")
         eligibility = plan(task, state.get("modelPlan"))
         require(eligibility["available"], eligibility["reason"])
-        return task
+        path = state.get("resourceRoot")
+        require(isinstance(path, str) and Path(path).is_absolute(), "未提供资源记录目录，请先升级工作台服务")
+        return task, Path(path)
 
-    t = current()
+    t, root = current()
     folder = Path(t["directory"])
+
+    def recheck():
+        task, resource_root = current()
+        require(root == resource_root and task["directory"] == str(folder), "资源记录目录或工作目录已变更")
+
     with workspace(folder) as out:
         report = out / "readback.json"
         try:
-            current()
-            data = build(t, out, mark)
+            data = _admitted_build(root, t, out, mark, recheck)
             mark("完成重开检查")
-            require(current()["directory"] == str(folder), "工作目录已变更")
+            recheck()
             data.update(id=ident, revision=revision, modelInputHash=input_hash, timings=timeline,
                         sha256=artifacts(out), cutSha256=t["cut"]["aedbSha256"], xmlSha256=t["stackupFile"]["sha256"])
             report.write_text(json.dumps(data, ensure_ascii=False, default=str, indent=2, allow_nan=False), encoding="utf-8")
@@ -271,7 +327,12 @@ def run(port, ident, revision, input_hash, *, claim_key=None):
                         warnings=data.get("messages", [])[:5], validated=True, solved=False, elapsed=round(time.monotonic() - start, 2))
         except Exception as exc:
             failure = out / "failure.txt"
-            failure.write_text(traceback.format_exc(), encoding="utf-8")
+            try:
+                failure.write_text(traceback.format_exc(), encoding="utf-8")
+            except OSError as diagnostic:
+                failure = f"未写入，{diagnostic}"
+            if isinstance(exc, DesktopUnconfirmed):
+                raise DesktopUnconfirmed(f"{exc}。已保留 build-{out.name} 占位和建模锁。诊断文件 {failure}") from exc
             raise RuntimeError(f"{timeline[-1]['step'] if timeline else '预检'}失败，{exc}。诊断文件 {failure}") from exc
 
 

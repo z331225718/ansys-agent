@@ -170,7 +170,7 @@ def run(args):
         updated = initial if first == pkg else encode(pkg)
         after, metadata = {}, None
     else:
-        for name in ("serve.py", "fast_setup.py", "serdes_112g.json"):
+        for name in ("serve.py", "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py"):
             require((HERE.parent / name).is_file(), f"工作台不完整，缺少 {name}")
         skill_dir = json.dumps(str(checked_skills()), ensure_ascii=False)
         after = {name: (HERE / name).read_bytes() for name in FILES}

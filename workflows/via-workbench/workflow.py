@@ -247,13 +247,16 @@ def prepare(t, body):
     log(t, f"第 {number} 轮 · 登记派发意图", f"{version} · {detail}")
 
 
-def submit(t, body):
+def submit(t, body, *, queue_instance=None):
     intent = t["intent"]
     require(intent and intent["intentId"] == body.get("intentId"), "请核对当前派发意图，勿重复提交")
+    require(bool(intent.get("queueManaged")) == (queue_instance is not None),
+            "该计划由 JobQueue 托管，请先核对队列回执，不可手工绑定")
     require(evidence(body, "version", "作业版号") == intent["version"], "作业版号与派发意图不一致")
     job = evidence(body, "jobId", "本任务唯一的外部提交编号")
     detail = evidence(body, "detail", "外部提交依据")
-    require(not any(a.get("jobId") == job for a in t["attempts"]), "该提交已记账，请勿重复提交")
+    require(not any(a.get("jobId") == job and (queue_instance is None or a.get("queueInstance") == queue_instance)
+                    for a in t["attempts"]), "该提交已记账，请勿重复提交")
     number = intent["number"]
     if number:
         t["used"] += 1
@@ -262,6 +265,36 @@ def submit(t, body):
     t["attempts"][-1].update(t["submission"], status="submitted")
     t["intent"] = None
     log(t, f"第 {number} 轮 · 登记提交 {job}", f"{intent['version']} · {detail}")
+
+
+def queue_bind(db, t, *, instance, job_id, intent_id, version, created_at):
+    """仅登记已核实的远端回执。调用方持记录锁，连同队列状态及修订号一次写入。"""
+    require(isinstance(instance, str) and instance.strip() and type(job_id) is int and job_id > 0
+            and isinstance(created_at, str) and created_at.strip(), "JobQueue 实例、作业号或创建时间无效")
+    # 任务收尾或删除后仍保留索引。不同实例允许使用相同的外部编号。
+    key = json.dumps([instance, job_id], separators=(",", ":"))
+    receipt = dict(caseId=t["id"], intentId=intent_id, version=version, createdAt=created_at)
+    receipts = db.get("queueReceipts", {})
+    if key in receipts:
+        require(receipts[key] == receipt, "该 JobQueue 作业已登记，任务、派发计划、版本或创建时间不一致")
+        return False
+    require(db["tasks"].get(t["id"]) is t, "请重新读取任务后核对队列回执")
+    intent = t["intent"]
+    require(intent and intent.get("queueManaged") is True and intent["intentId"] == intent_id
+            and intent["version"] == version
+            and not t["submission"] and t["attempts"] and t["attempts"][-1].get("intentId") == intent_id
+            and intent.get("queueInstance", instance) == instance, "请核对 JobQueue 托管计划与实例")
+    require(t["phase"] in (3, 4) and intent["number"] == (0 if t["phase"] == 3 else t["used"] + 1)
+            and intent["cycleId"] == t["cycleId"] and intent["roundStart"] == t["roundStart"]
+            and intent["snapshot"] == t["frozen"] and intent["frozenHash"] == t["frozenHash"],
+            "作业与当前审模周期、轮次或冻结配置不一致")
+    # 已发出的作业即使遇到暂停或接手也要记账，不通过此入口启动求解。
+    submit(t, dict(intentId=intent_id, version=version, jobId=str(job_id),
+                   detail=f"JobQueue 回执 · 创建时间 {created_at}"), queue_instance=instance)
+    for entry in (t["submission"], t["attempts"][-1]):
+        entry.update(queueInstance=instance, queueCreatedAt=created_at)
+    db.setdefault("queueReceipts", {})[key] = receipt
+    return True
 
 
 def close_attempt(t, status, detail):
@@ -506,7 +539,10 @@ class Workbench:
             dag["detail"] = "快速建模已就绪。交给助手可一次完成叠层到 Validate，随后等待审模。"
         context = dict(caseId=ident, revision=cases.version(db, ident), workspaceRevision=db["revision"],
                        ownsClaim=owns) if scoped else dict(revision=db["revision"], cases=self.case_rows(db))
-        return dict(**context, owner=owner, task=task, config=c, modelPlan=plan,
+        if not scoped:
+            import via_queue
+            context["queue"] = via_queue.dashboard(self.root, db)
+        return dict(**context, resourceRoot=str(self.root.resolve()), owner=owner, task=task, config=c, modelPlan=plan,
                     nativePlan=native, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
                     canPickProjectPath=sys.platform == "win32",
                     dag=dag,
@@ -560,6 +596,8 @@ class Workbench:
             del db["claims"][ident]
         else:
             require(task.get("boardId") == body.get("boardId", task.get("boardId")), "任务和源板不一致")
+            require(op != "abort" or not (task.get("submission") or {}).get("queueManaged"),
+                    "托管作业请交还工程师在工作台人工记录中断")
             if op == "step" and task["phase"] in (0, 4):
                 phase = task["phase"]
                 steps = task["steps" if phase == 0 else "trial"]
@@ -584,6 +622,9 @@ class Workbench:
     def act(self, body):
         require(type(body) is dict and isinstance(body.get("action"), str), "请提供工作台操作")
         op = body["action"]
+        if op == "queueStatus":
+            import via_queue
+            return via_queue.dashboard(self.root, self.read())
         if op in cases.READ or op in ("caseClaim", "caseRelease") or "caseId" in body or "claimKey" in body:
             return self.case_action(body)
         require(type(body.get("revision")) is int, "记录已更新，请刷新后重试")
@@ -657,6 +698,10 @@ class Workbench:
                 require(task["boardId"] == db["boardId"] == body.get("boardId", db["boardId"]),
                         "任务和源板不一致，请重新选择任务")
             if op == "deleteTask":
+                import capacity
+                require(not any(entry["id"] == task["id"] for entry in capacity.snapshot(self.root)["entries"]),
+                        "任务正在排队或占用资源，请先核对作业再删除")
+                # remove 统一检查在途 intent/submission，包含未收尾的 JobQueue 作业。
                 ticket = task_removal.remove(self.root, db, task, body)
                 try:
                     db["revision"] += 1
@@ -706,6 +751,14 @@ class Workbench:
         pending = t["intent"] or t["submission"]
         if pending:
             require(op in ("step", "submit", "record", "abort"), "请先核对并收尾在途作业，不可覆盖或绕过派发记录")
+            if pending.get("queueManaged"):
+                require(t["submission"], "派发计划由 JobQueue 托管，请先核对队列回执")
+                terminal = pending.get("queueTerminal")
+                if op == "abort":
+                    require(terminal in ("SUCCEEDED", "FAILED", "CANCELLED"), "JobQueue 作业尚未结束，不能手工中断记账")
+                elif op in ("step", "record"):
+                    require(terminal == "SUCCEEDED" and pending.get("queueMode") == "real",
+                            "仅可登记已成功的真实 JobQueue 作业结果")
         if op == "back":
             require((t.get("cut") or {}).get("status") != "running", "裁剪进行中，请等待回读")
             if phase in (0, 1):

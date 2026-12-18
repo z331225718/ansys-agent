@@ -1,3 +1,7 @@
 .via-workbench/
 __pycache__/
 /native-runtime.local.json
+/capacity.local.json
+/jobqueue.local.json
+/capacity.sqlite3*
+/jobqueue/

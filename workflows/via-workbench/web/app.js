@@ -152,6 +152,62 @@ async function copyVersion(){
   catch{result.textContent='请按 Ctrl+C 复制选中的版本信息。'}
 }
 
+// Show local admission budgets and the last known JobQueue states. Never poll the Master from the browser.
+function updateQueue(){
+  const panel=$('#case-queue'),q=db.queue;
+  panel.hidden=!q;
+  if(!q)return;
+  const {limits={},used={},entries=[],jobs=[]}=q;
+  const resources=[['build','建模'],['solve','求解'],['cores','CPU 核'],['memoryGB','内存 GB'],['licenses','许可']];
+  $('#queue-budget').innerHTML=resources.map(([key,label])=>
+    `<span>${label} <b>${esc(used[key]??'—')} / ${esc(limits[key]??'—')}</b></span>`).join('');
+
+  const names=new Map(db.cases.map(x=>[x.id,x.name]));
+  const identity=id=>`<strong>${esc(names.get(id)||'未找到任务')}</strong> <code>${esc(id)}</code>`;
+  let waiting=0,alerts=0;
+  const reservations=entries.map(x=>{
+    const pending=x.state==='waiting';
+    if(pending)waiting++;
+    if(!pending&&x.reason)alerts++;
+    const state=pending?'排队第 '+waiting+' 位':x.state==='active'?'占用中':x.state;
+    return `<li><div>${tag(x.kind==='build'?'建模':'求解')}${tag(state,pending||x.reason?'amber':'green')}${identity(x.id)}</div>
+      ${x.reason?`<p>${esc(x.reason)}</p>`:''}</li>`
+  }).join('');
+  const states=new Map([
+    ['WAITING','等待资源'],['DISPATCHING','派发中'],['UNKNOWN','失联待核对'],['QUEUED','已接收 · 排队中'],
+    ['DISPATCHED','已分配'],['RUNNING','执行中'],['STAGE_OUT','结果回传中'],['RECONCILING','核对中 · 仍占用名额'],
+    ['SUCCEEDED','成功'],['FAILED','失败'],['CANCELLED','已取消'],['WITHDRAWN','已撤回']
+  ]);
+  const live=jobs.filter(j=>!j.closed).length;
+  const records=jobs.map(j=>{
+    const warning=['UNKNOWN','RECONCILING','FAILED'].includes(j.state)||!states.has(j.state)||j.state==='SUCCEEDED'&&!j.fetched;
+    if(warning&&!j.closed)alerts++;
+    const mode=j.mode==='mock'?tag('模拟 · mock'):j.mode==='real'?tag('真实 · real','real'):tag('模式未知','amber');
+    const status=tag(states.get(j.state)||j.state||'状态未知',warning?'amber':j.state==='SUCCEEDED'?'green':'');
+    const result=j.fetched?'已取回':j.state==='SUCCEEDED'?'待取回核验':'';
+    const updated=j.updated?'更新于 '+String(j.updated).replace('T',' ').slice(0,19):'';
+    return `<li><div>${mode}${status}${j.closed?tag('已结束'):''}<b>${j.jobId==null?'暂无作业号':'#'+esc(j.jobId)}</b>${identity(j.id)}</div>
+      <p>版本 ${esc(j.version||'—')} · 意图 <code>${esc(j.intentId||'—')}</code></p>
+      ${result||j.detail||updated?`<p>${esc([result,j.detail,updated].filter(Boolean).join(' · '))}</p>`:''}</li>`
+  }).join('');
+  $('#queue-overview').innerHTML=[
+    waiting?tag('本机排队 '+waiting,'amber'):'',
+    q.configured||live?'JobQueue 在途 '+live+' 项':q.error?'JobQueue':'JobQueue 未配置',
+    alerts?tag(alerts+' 项待关注','amber'):'',
+    q.error?tag('读取异常','amber'):'',
+    disconnected?tag('已断开 · 显示上次记录','amber'):''
+  ].join('');
+  const offsets=['#queue-reservations','#queue-jobs'].map(id=>[id,$(id)?.scrollTop]);
+  $('#queue-info').innerHTML=`
+    ${q.error?`<div class="case-error" role="alert">${esc(q.error)}</div>`:''}
+    <section><h2>本机资源 <small>已用 / 工作台预算</small></h2>
+      ${waiting?'<p>按申请时间编号，资源满足后可执行。</p>':''}
+      ${reservations?`<ul id="queue-reservations">${reservations}</ul>`:!q.error?'<p>暂无占用或排队任务</p>':''}</section>
+    <section><h2>JobQueue <small>只读${jobs.length>live?' · 含最近结束的 '+(jobs.length-live)+' 项':''}</small></h2>
+      ${q.configured?'<p>页面只读本机记录，远端状态由队列工具同步。</p>':!q.error?'<p>未配置 JobQueue，仍可使用本机建模。</p>':''}
+      ${records?`<ul id="queue-jobs">${records}</ul>`:q.configured&&!q.error?'<p>暂无作业</p>':''}</section>`;
+  for(const [id,offset] of offsets)if(offset&&$(id))$(id).scrollTop=offset
+}
 // Local navigation and checked IDs are deliberately separate from db.task.
 // Pin the checked revision so an edited case has to be checked again.
 const caseDesk=(()=>{
@@ -172,6 +228,10 @@ const caseDesk=(()=>{
     return `<main id="case-center">
       <div class="case-heading"><div><h1>任务总控</h1><p>勾选建模任务，在 DSH 开启团队协作。每批 1–${teamLimit} 项，每个子会话负责一项。</p></div>
         <div class="actions">${btn('reload','刷新','sync','plain')}${btn('cases-dispatch','手动分派','list')}${btn('cases-team','交给 DSH 团队','cases','primary')}</div></div>
+      <details id="case-queue" class="panel" hidden>
+        <summary><strong>资源与队列</strong><span id="queue-budget"></span><span id="queue-overview"></span>${icon('down')}</summary>
+        <div id="queue-info"></div>
+      </details>
       <section class="panel">
         <div class="case-filters" role="group" aria-label="按状态筛选"></div>
         <div class="case-tools">
@@ -234,6 +294,7 @@ const caseDesk=(()=>{
       notify('部分任务已变化，已取消对应勾选。请重新核对。')
     }
     if(!disconnected)$('.local').innerHTML='<i></i>本机工作区';
+    updateQueue();
     $('.case-filters').innerHTML=filters.map(([key,label,test])=>{
       const n=db.cases.filter(test).length;
       return `<button type="button" data-action="cases-filter" data-filter="${key}" class="${key==='error'&&n?'has-errors':''}" aria-pressed="${key===filter}">${label}<b>${n}</b></button>`
@@ -348,7 +409,7 @@ function frame(){
   return top+sidebar+`
     <div class="rule"></div><div class="eyebrow">任务资料</div>
     ${btn('details','模型与端口','board','flat')+btn('history','工作记录','clock','flat')+btn('handoff','交给 '+agentName,'list','flat')+btn('export','导出记录','save','flat')}
-    <div class="asidefoot">${esc(t.id)}<br>本地记录 · 无求解连接</div></aside><main id="content">
+    <div class="asidefoot">${esc(t.id)}<br>本地记录 · 求解需单独授权</div></aside><main id="content">
     ${boards.origin()}
     <div class="row crumb"><div>${esc(t.name)}<span> / </span>${esc(t.interface)}${t.route?' · '+esc(t.route)+' 出线':''}</div>
     <div class="actions">${btn('reload','刷新','sync','plain')}${btn('note','备注','edit','plain')}</div></div>
@@ -367,6 +428,7 @@ function stageStatus(){
   if(t.phase===5)return '已归档';
   if(t.mode==='manual')return '工程师接手';
   if(t.mode==='paused')return '已暂停';
+  if(t.intent?.queueManaged)return 'JobQueue 待核对';
   if(t.intent)return '待核对派发';
   if(t.submission)return t.trial.length===4?'待判定':'已提交';
   if(t.stale && db.dag.current==='config')return '待复核配置';
@@ -528,19 +590,33 @@ function adjustmentFields(){
     ${check('netChanged','已核实目标层有实际铜形变化',true)}
     ${check('validated','已核对本版端口、配对并通过 Validate',true)}`
 }
-function submissionInfo(){
+function managedJob(){
+  const job=t.intent||t.submission;
+  if(!job?.queueManaged)return null;
+  const terminal=t.submission?.queueTerminal;
+  const ended=['SUCCEEDED','FAILED','CANCELLED'].includes(terminal);
+  const canRecord=terminal==='SUCCEEDED'&&job.queueMode==='real';
+  const mode=job.queueMode==='mock'?'模拟 · mock':job.queueMode==='real'?'真实 · real':'模式未知';
+  const hint=!ended?'请在任务总控查看队列记录，等待回执与结果核验。请勿重复提交。':
+    terminal==='FAILED'?'作业失败，请核实后记录中断。':terminal==='CANCELLED'?'作业已取消，请核实后记录中断。':
+    canRecord?'真实作业结果已取回，请人工复核后登记。':'仅可登记真实作业结果，请核实后记录中断。';
+  return {ended,canRecord,mode,hint}
+}
+function submissionInfo(managed){
   const job=t.submission||t.intent;
   if(!job)return '';
   const label=t.phase===3?'基线 · 不扣预算':t.trial.length===4?'已取数 · 已计 1 轮':'已提交 · 已计 1 轮';
   return `<div class="submission">
     ${tag(t.intent?'待核对外部派发 · 未计次':label,t.intent?'amber':'green')}
+    ${managed?tag('JobQueue 托管 · '+managed.mode):''}
     ${t.intent?pair('派发记录号',job.intentId):pair('外部作业编号',job.jobId)}
     ${pair('版本',job.version)+pair('配置快照',job.snapshot||t.frozen)+pair('依据',job.detail)}
-    <p>${t.intent?'先核实外部是否已有作业，避免重复提交。收到回执后登记编号。':'按提交时快照收尾。取数和登记结果不重复计数。'}</p>
+    <p>${managed?managed.hint:t.intent?'先核实外部是否已有作业，避免重复提交。收到回执后登记编号。':'按提交时快照收尾。取数和登记结果不重复计数。'}</p>
     </div>`
 }
-function nextAction(){
+function nextAction(managed){
   if(t.mode!=='active'||db.dag.current==='archive')return btn('export','导出记录','save');
+  if(managed&&!managed.canRecord)return '';
   if(t.intent)return btn('submit','登记已提交','plus','primary');
   if(db.dag.current==='baseline'){
     if(t.submission)return btn('record','登记基线结果','plus','primary');
@@ -566,13 +642,14 @@ function renderPage(){
         ${active?`<div class="actions trial-actions">${actions}</div>`:''}
         ${details()}</div></section></div>`
   }
-  const last=activeRounds().at(-1),limit=t.frozenValues?.['最大试调轮数'];
+  const last=activeRounds().at(-1),limit=t.frozenValues?.['最大试调轮数'],managed=managedJob();
+  const canAbort=active&&(pendingJob()||t.trial.length)&&(!managed||managed.ended);
   return `<div class="columns"><section class="panel">${head(stage==='archive'?'归档结论':stage==='baseline'?'基线证据':'试调记录',tag('已用 '+t.used+(limit==null?'':' / '+limit)+' 轮'))}
   <div class="inner">${stage==='baseline'?'<p>请复核所选设计、Setup、Sweep 和端口。用已获授权的结果登记基线。</p>':''}
   ${(stage==='trial'||stage==='baseline')&&t.stale?`<div class="banner">配置已变更。请按原快照 ${esc(t.frozen.slice(0,8))} 收尾，再复核新配置。</div>`:''}
-  ${submissionInfo()}
-  <div class="actions trial-actions">${nextAction()}
-  ${(pendingJob()||t.trial.length)&&active?btn('abort',t.intent?'撤回计划':'记录中断'):''}${active&&stage!=='archive'&&!pendingJob()&&!t.trial.length?btn('finish','结束并归档'):''}</div>
+  ${submissionInfo(managed)}
+  <div class="actions trial-actions">${nextAction(managed)}
+  ${canAbort?btn('abort',t.intent?'撤回计划':'记录中断'):''}${active&&stage!=='archive'&&!pendingJob()&&!t.trial.length?btn('finish','结束并归档'):''}</div>
   ${stage==='trial'?currentNode().steps.map((s,i)=>`<div class="step ${s.state}"><b>${s.state==='done'?icon('check'):i+1}</b><div>${esc(s.label)}<small>${esc(t.trial[i])}</small></div></div>`).join(''):''}
   ${stage==='archive'?pair('结论',t.history.at(-1).detail):''}
   ${last?`<div class="last-round"><strong>第 ${esc(last.number)} 轮 · ${esc(last.version)} · 原判定</strong>
@@ -808,9 +885,13 @@ async function watch(){
     if(disconnected||revision!==fresh.revision||casesChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
       db=fresh;t=db.task;c=db.config;disconnected=false;render();
       if(!caseDesk.active)notify('已同步本机工作记录');
+    }else if(JSON.stringify(db.queue)!==JSON.stringify(fresh.queue)){
+      db.queue=fresh.queue;
+      if(caseDesk.active)updateQueue()
     }
   }catch{
     disconnected=true;const status=$('.local');if(status)status.textContent='本机服务已断开';
+    if(caseDesk.active)updateQueue()
   }
 }
 if(canDraft)window.addEventListener('message',e=>{

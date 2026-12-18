@@ -97,6 +97,30 @@ def _intent_detail(task):
             f"若已提交，按原快照 {intent['snapshot'][:8]} 绑定作业编号。确认未提交才可取消意图。{warning}")
 
 
+def queue_position(task):
+    """流程图和交接摘要共用的托管作业提示，不读队列或执行操作。"""
+    job = task.get("intent") or task.get("submission")
+    if not job or not job.get("queueManaged"):
+        return None
+    if task.get("intent"):
+        return ("核对 JobQueue 回执",
+                f"{job['version']} 的计划已由 JobQueue 托管。禁止手工绑定、撤回或重复派发。"
+                "queueStatus 只读，via_queue.py sync 仅对账。工程师授权后 via_queue.py run 调度一次，via_queue.py run --watch 持续调度。")
+    budget = "基线不占试调预算。" if task["phase"] == 3 else "试调已计一轮，不重复扣减。"
+    detail = f"JobQueue 作业 {job['jobId']}。{budget}"
+    terminal = job.get("queueTerminal")
+    if terminal not in ("SUCCEEDED", "FAILED", "CANCELLED"):
+        return ("等待 JobQueue 结果核验",
+                detail + "queueStatus 只读，via_queue.py sync 仅对账。等待终态和结果核验，禁止重派、取数或中断。")
+    if terminal != "SUCCEEDED" or job.get("queueMode") != "real":
+        reason = {"FAILED": "作业失败", "CANCELLED": "作业已取消"}.get(terminal)
+        reason = reason or ("已取回模拟结果" if job.get("queueMode") == "mock" else "引擎未核实")
+        return "等待工程师记录中断", detail + reason + "，不能登记指标。仅由工程师在工作台人工记录中断（abort）。"
+    action = "复核并登记基线" if task["phase"] == 3 else (
+        "对比保留版并登记判定" if len(task["trial"]) == 4 else "复核并登记取数")
+    return action, detail + f"真实结果已取回，请按原快照 {task['frozen'][:8]} {action}。"
+
+
 def _nodes(labels, substeps, task, focus, step, imported):
     nodes = []
     archived = focus == 5
@@ -211,6 +235,9 @@ def project(task, config, phases, modeling, trial):
             item.update(id="trial.prepare", label="登记派发意图" if status != "blocked" else "待补回读证据")
     if focus == 0 and step == 0 and task.get("boardId"):
         status, item["label"], detail = _cut_position(task)
+    managed = queue_position(task)
+    if managed:
+        item["label"], detail = managed
     headline = f"{phases[focus]} · {item['label']}"
     if focus == 4:
         headline = "试调预算已用尽" if status == "blocked" and step == 0 else f"第 {number} 轮 · {item['label']}"

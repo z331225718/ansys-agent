@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 
+from dag import queue_position
 from scoring import current_rounds
 
 
@@ -123,7 +124,10 @@ def summary(state):
     if t.get("signed"):
         info["signoff"] = next((entry for entry in reversed(active_history)
                                if entry["title"].startswith(("签收 ", "导入已审模型"))), None)
-    if t.get("intent"):
+    managed = queue_position(t)
+    if managed:
+        info["configHint"] = managed[1]
+    elif t.get("intent"):
         info["configHint"] = "待核实外部派发。先查实际作业，禁止重复提交。按原快照绑定作业编号或确认未派发后中断。"
     elif t.get("submission") and phase == 3:
         info["configHint"] = "基线已提交，不占试调预算。核实外部作业后按原快照登记，勿重复提交。"
@@ -137,6 +141,9 @@ def summary(state):
             info["next"] = next(s["label"] for s in node["steps"] if s["id"] == dag["currentStep"])
         if dag["currentStep"] == "model.cut" and t.get("boardId") and t["mode"] == "active":
             info["next"] = dag["detail"]
+    elif managed:
+        if t["mode"] == "active":
+            info["next"] = managed[0]
     elif phase == 0:
         info["next"] = state["modeling"][len(t["steps"])]
     elif phase == 4:
@@ -168,6 +175,8 @@ def main():
             if (not task or body.get("id") != task["id"] or body.get("revision") != current["revision"]
                     or task["mode"] != "active" or task["phase"] == 5):
                 p.error("任务已变化、暂停、接手或归档，请重新读取后再登记")
+            if body["action"] == "abort" and (task.get("submission") or {}).get("queueManaged"):
+                p.error("请由工程师在工作台人工记录托管作业中断")
         state=call(a.port,body)
         print(json.dumps(state if a.full else summary(state),ensure_ascii=False,indent=2))
     except (ValueError, OSError, http.client.HTTPException) as e:

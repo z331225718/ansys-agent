@@ -50,15 +50,16 @@ function launchBuild(python,cwd,port,{id,revision,modelInputHash,claimKey}) {
     "--id",id,"--hash",modelInputHash,"--revision",String(revision)];
   return new Promise((resolve,reject)=>{
     const env={...process.env};
+    delete env.VIA_JOBQUEUE_TOKEN;
     delete env.VIA_CASE_CLAIM_KEY;
     if(claimKey)env.VIA_CASE_CLAIM_KEY=claimKey;
     const child=spawn(python,args,{cwd,env,windowsHide:true,shell:false,stdio:["ignore","pipe","ignore"]});
     let tail="",expired=false;
     const timer=setTimeout(()=>{
       expired=true;
-      child.kill(); // Only our Python child, never AEDT or other process trees.
-      child.stdout.destroy();
-    },15*60*1000);
+      // Do not kill the venv launcher during native writes. Keep draining its stdout.
+      reject(new Error("快速建模等待超过 20 分钟。请在任务总控核对占位和原生进程，勿重复启动"));
+    },20*60*1000);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data",chunk=>{tail=(tail+chunk).slice(-65536)});
     child.stdout.once("error",()=>{tail=""});
@@ -68,7 +69,7 @@ function launchBuild(python,cwd,port,{id,revision,modelInputHash,claimKey}) {
     });
     child.once("close",code=>{
       clearTimeout(timer);
-      if(expired)return reject(new Error("快速建模超过 15 分钟，已停止本次 Python 进程。请核对工作台与 AEDT，勿重复启动"));
+      if(expired)return;
       const last=tail.trimEnd().split("\n").at(-1);
       try{
         if(!last.startsWith("VIA_RESULT ")||(claimKey&&last.includes(claimKey)))throw new Error();
@@ -258,6 +259,20 @@ export function registerTools(ctx,local) {
     return JSON.stringify(s);
   }
   register({
+    name:"via_workbench_queue",
+    description:"只读本机任务总控的建模和求解配额、等待原因、JobQueue 作业和最近对账状态。区分 mock 模拟与 real。无参数，不连接远端，不授权或启动任何求解，不能用作签收或取数依据。",
+    parameters:{type:"object",properties:{},additionalProperties:false},output,
+    isConcurrencySafe:()=>true,
+    async execute(args,{signal}){
+      if(Object.keys(args??{}).length)throw new Error("队列只读查询不接受参数");
+      const {limits,used,entries,jobs,configured,error}=await post({action:"queueStatus"},signal);
+      return JSON.stringify({limits,used,configured,error,
+        entries:entries.map(({id,kind,state,reason,demand})=>({id,kind,state,reason,demand})),
+        jobs:jobs.map(({id,version,mode,state,jobId,detail,fetched,updated,closed})=>
+          ({id,version,mode,state,jobId,detail,fetched,updated,closed}))});
+    }
+  });
+  register({
     name:"via_workbench_cases",
     description:"总控用 list 查看任务简表。每个子 Agent 只认领分配给自己的一个 ID。claim 传 id、该行 revision 和负责人 owner，成功后用 via_workbench_status({id}) 重读才能写入。退出前核对作业和回执，用 release 传 id 和最新任务 revision 交还。冲突时重新列出并报告，禁止代其他会话登记。",
     parameters:{type:"object",properties:{action:{type:"string",enum:["list","claim","release"]},
@@ -368,6 +383,8 @@ export function registerTools(ctx,local) {
         throw new Error("请先在同一会话读取当前任务，仅可登记 note、step、prepare、submit、abort 或 record");
       const auth=authorization(exec.agent,prior);
       const s=await read(exec.agent,prior.caseId,exec.signal);
+      if(event.action==="abort"&&s.submission?.queueManaged)
+        throw new Error("JobQueue 托管任务须由工程师在工作台核对后中断");
       if(building.has(prior.id))throw new Error("快速建模正在进行，暂不可登记其他结果");
       if(seen.get(exec.agent)!==prior)throw new Error("会话记录已更新，请重新核对");
       seen.delete(exec.agent);

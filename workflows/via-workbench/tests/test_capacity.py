@@ -1,0 +1,172 @@
+"""临时工作台上的跨进程限额、原生启动前检查和失联恢复。"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+HERE = Path(__file__).resolve().parents[1]
+with patch.dict(sys.modules), patch.object(sys, "path", [str(HERE), *sys.path]):
+    import capacity
+    import fast_model as fast
+
+
+COMPETE = """
+import os, sys, capacity
+from pathlib import Path
+root, ident, key = sys.argv[1:]
+print("ready", flush=True)
+if sys.stdin.readline():
+    active = capacity.acquire(Path(root), key, ident, "build")
+    print(int(active), flush=True)
+    os._exit(17)
+"""
+
+
+class CapacityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def configure(self, **policy):
+        (self.root / "capacity.local.json").write_text(json.dumps(policy), encoding="utf-8")
+
+    def test_windows_or_posix_competing_processes_and_recovery(self):
+        self.configure(limits={"build": 1})
+        children = {}
+        for ident in ("a", "b"):
+            key = "build-" + ident * 12
+            proc = subprocess.Popen([sys.executable, "-B", "-X", "utf8", "-c", COMPETE, str(self.root), ident, key],
+                                    cwd=HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            children[ident] = proc
+            self.addCleanup(proc.communicate, timeout=10)
+        for proc in children.values():
+            self.assertEqual(proc.stdout.readline().strip(), b"ready")
+        for proc in children.values():
+            proc.stdin.write(b"go\n")
+            proc.stdin.flush()
+        results = [p.communicate(timeout=10)[0].strip() for p in children.values()]
+        self.assertCountEqual(results, [b"0", b"1"])
+        self.assertTrue(all(p.returncode == 17 for p in children.values()))
+        info = capacity.snapshot(self.root)
+        self.assertEqual(info["used"]["build"], 1)
+        live, waiting = sorted(info["entries"], key=lambda row: row["state"])
+        self.assertEqual((live["state"], waiting["state"]), ("active", "waiting"))
+        self.assertIn("人工恢复", live["reason"])
+        self.assertIn("人工恢复", waiting["reason"])
+        self.assertFalse(capacity.acquire(self.root, waiting["key"], waiting["id"], "build"))
+        with self.assertRaises(ValueError):
+            capacity.recover_build(self.root, live["key"], live["id"])
+        with self.assertRaises(ValueError):
+            capacity.recover_build(self.root, live["key"], waiting["id"], confirmed_stopped=True)
+        capacity.recover_build(self.root, live["key"], live["id"], confirmed_stopped=True)
+        self.assertTrue(capacity.acquire(self.root, waiting["key"], waiting["id"], "build"))
+        with self.assertRaisesRegex(ValueError, "进程"):
+            capacity.recover_build(self.root, waiting["key"], waiting["id"], confirmed_stopped=True)
+
+    def test_shared_costs_and_each_limit(self):
+        for field, value, label in (("cores", 5, "CPU"), ("memoryGB", 15, "内存"), ("licenses", 1, "许可"),
+                                    ("solve", 1, "求解并发"), ("build", 1, "建模并发")):
+            with self.subTest(field=field):
+                self.configure(limits={field: value})
+                first = "build" if field == "build" else "solve"
+                self.assertTrue(capacity.acquire(self.root, "first", "one", first))
+                kind = "solve" if field == "solve" else "build"
+                self.assertFalse(capacity.acquire(self.root, "second", "two", kind))
+                info = capacity.snapshot(self.root)
+                self.assertIn(label, info["entries"][-1]["reason"])
+                expected = dict(solve=0, build=0, **capacity.demand(self.root, first))
+                expected[first] = 1
+                self.assertEqual(info["used"], expected)
+                capacity.release(self.root, "first")
+                self.assertTrue(capacity.acquire(self.root, "second", "two", kind))
+                capacity.release(self.root, "second")
+
+    def test_config_pinned_and_same_key_never_counted_twice(self):
+        other = self.root / "other"
+        other.mkdir()
+        self.assertEqual(capacity.snapshot(other)["entries"], [])
+        self.assertFalse(list(other.iterdir()))
+        self.configure(limits={"licenses": 2}, solve={"licenses": 2})
+        for _ in range(2):
+            self.assertTrue(capacity.acquire(self.root, "solve-a", "a", "solve"))
+        with self.assertRaises(ValueError):
+            capacity.acquire(self.root, "solve-a", "b", "solve")
+        with self.assertRaises(ValueError):
+            capacity.acquire(self.root, "solve-a", "a", "build")
+        self.configure(limits={"licenses": 4})
+        self.assertEqual(capacity.demand(self.root, "solve")["licenses"], 2)
+        self.assertFalse(capacity.acquire(self.root, "build-b", "b", "build"))
+        self.assertTrue(capacity.acquire(other, "build-b", "b", "build"))
+        for key in ("solve-a", "build-b", "build-b"):
+            capacity.release(self.root, key)
+        self.assertEqual(capacity.snapshot(self.root)["limits"]["licenses"], 4)
+        self.assertEqual(capacity.demand(self.root, "solve")["licenses"], 1)
+
+    def test_invalid_policy_is_not_silently_accepted(self):
+        for config in ({"license": 3}, {"limits": {"memoryGb": 10}}, {"build": {"cores": True}},
+                       {"solve": {"licenses": 0}}, {"limits": {"cores": 1}}):
+            self.configure(**config)
+            with self.assertRaises(ValueError):
+                capacity.acquire(self.root, "one", "a", "build")
+
+    def simulate(self, native, *, pause=False):
+        folder = self.root / "external-project" / "tasks" / "target"
+        folder.mkdir(parents=True, exist_ok=True)
+        state = dict(resourceRoot=str(self.root), revision=7, task=dict(id="target", directory=str(folder),
+                                                                       modelInputHash="input", mode="active"))
+
+        def resume(_):
+            rows = capacity.snapshot(self.root)["entries"]
+            self.assertEqual(rows[-1]["state"], "waiting")
+            self.assertIn("等待", fast.progress(folder))
+            capacity.release(self.root, "occupant")
+            if pause:
+                state["revision"] += 1
+
+        with patch.object(fast.sync, "call", return_value=state), \
+                patch.object(fast, "plan", return_value=dict(available=True, reason="")), \
+                patch.object(fast.time, "sleep", side_effect=resume), patch.object(fast, "build", native):
+            fast.run(1, "target", 7, "input")
+
+    def test_build_rechecks_revision_before_start_and_cancels_wait(self):
+        self.configure(limits={"licenses": 1})
+        for pause in (True, False):
+            self.assertTrue(capacity.acquire(self.root, "occupant", "other", "solve"))
+
+            def native(t, out, mark):
+                self.assertFalse(pause)
+                self.assertEqual(capacity.snapshot(self.root)["used"]["build"], 1)
+                self.assertFalse((out.parents[3] / "capacity.sqlite3").exists())
+                raise ValueError("替代建模失败")
+
+            with self.assertRaisesRegex(RuntimeError, "版本已改变" if pause else "替代建模失败"):
+                self.simulate(native, pause=pause)
+            self.assertEqual(capacity.snapshot(self.root)["entries"], [])
+        capacity.acquire(self.root, "occupant", "other", "solve")
+        with patch.object(fast, "WAIT_SECONDS", 0), self.assertRaisesRegex(RuntimeError, "未启动"):
+            self.simulate(lambda *args: self.fail("不应启动"))
+        self.assertEqual([row["key"] for row in capacity.snapshot(self.root)["entries"]], ["occupant"])
+
+    def test_unknown_desktop_preserves_lock_and_slot(self):
+        def native(task, out, mark):
+            self.lock = out.parent / "build.lock"
+            capacity.note_desktop(self.root, "build-" + out.name, os.getpid())
+            raise fast.DesktopUnconfirmed("失联")
+
+        with self.assertRaisesRegex(fast.DesktopUnconfirmed, "失联"):
+            self.simulate(native)
+        self.assertTrue(self.lock.is_file())
+        row, = capacity.snapshot(self.root)["entries"]
+        self.assertEqual(row["key"], "build-" + self.lock.read_text())
+        self.assertEqual(row["desktopPid"], os.getpid())
+        with self.assertRaises(ValueError):
+            capacity.acquire(self.root, "another", "target", "build")
