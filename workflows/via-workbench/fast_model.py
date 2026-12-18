@@ -15,16 +15,14 @@ import traceback
 import uuid
 
 import capacity
+from build_watch import BuildFailure, DesktopUnconfirmed, supervise
 import sync
 from model_inputs import setup_defaults
 
 VERSION = "2026.1"
 FIELDS = ("stackup", "drill", "copper", "component", "trace", "setup")
 WAIT_SECONDS = 300
-
-
-class DesktopUnconfirmed(RuntimeError):
-    """原生进程可能仍在使用工程，保留建模批次和资源占位。"""
+INTERRUPTED = "建模中断，进程或工程锁待核对，请勿重复启动"
 
 
 def require(ok, message):
@@ -157,16 +155,24 @@ def _admitted_build(root, t, out, mark, current):
 
 
 def build(t, out, mark):
+    # 不将工作台会话、任务历史或认领凭据交给 Ansys。
+    fields = ("id", "resourceRoot", "design", "p", "n", "refdes", "pPin", "nPin",
+              "route", "bbox", "modelInputs", "cut", "stackupFile")
+    return supervise({k: t[k] for k in fields if k in t}, out, mark)
+
+
+def native_build(t, out, watch):
     from board_jobs import prepare_native_runtime
+    watch.step("初始化 PyAEDT", "prepare")
     runtime = prepare_native_runtime(out.parents[3], desktop=True)
     import fast_edb
     import fast_ports
     import fast_setup
-    from ansys.aedt.core import Hfss3dLayout
-    if runtime:
-        from ansys.aedt.core import settings
-        settings.aedt_log_file = str(runtime / "desktop.log")
+    from ansys.aedt.core import Hfss3dLayout, settings
+    from ansys.aedt.core import desktop as desktop_api
+    settings.aedt_log_file = str((runtime or out) / "desktop.log")
 
+    watch.step("准备建模副本", "prepare")
     source, xml = sources(t, out.parent.parent)
     project = out / "Initial.aedt"
     db = project.with_suffix(".aedb")
@@ -175,17 +181,13 @@ def build(t, out, mark):
                           (xml, out / "stackup.xml", t["stackupFile"]["sha256"])]:
         shutil.copyfile(src, dst)
         require(digest(dst) == sha, "复制期间输入发生了变化")
-    mark("打开局部副本")
-    try:
-        app = Hfss3dLayout(project=str(db), version=VERSION, new_desktop=True,
-                           non_graphical=True, close_on_exit=True)
-        desktop = app.desktop_class
-        pid = int(desktop.aedt_process_id)
-    except (Exception, KeyboardInterrupt, SystemExit) as exc:
-        raise DesktopUnconfirmed(f"AEDT 启动状态不明，请核对原生进程，{exc}") from exc
+    watch.step("启动 AEDT " + VERSION, "startup")
+    desktop = watch.launch(desktop_api, VERSION)
+    pid = int(desktop.aedt_process_id)
 
     def check(current):
-        require(current and Path(current.project_file).resolve() == project and current.design_name == t["design"],
+        require(current and current.desktop_class.aedt_process_id == pid
+                and Path(current.project_file).resolve() == project and current.design_name == t["design"],
                 "AEDT 工程或 Design 与裁剪记录不符")
 
     def save_close(current):
@@ -202,23 +204,28 @@ def build(t, out, mark):
         return current
 
     try:
-        capacity.note_desktop(Path(t["resourceRoot"]), "build-" + out.name, pid)
+        watch.step("打开局部副本", "active")
+        app = Hfss3dLayout(project=str(db), version=VERSION, new_desktop=False,
+                           non_graphical=True, aedt_process_id=pid)
         check(app)
-        mark("导入叠层")
+        watch.step("导入叠层", "active")
         editor = app.modeler.oeditor
         require(editor.ImportStackupXML(str(out / "stackup.xml")) is not False, "叠层导入失败")
         solder = app.oproject.GetDefinitionManager().GetManager("Material").GetData("solder")
         require(solder and "conductivity" in str(list(solder)).lower(), "未找到 solder 的电导率")
+        watch.step("保存并关闭叠层工程", "active")
         save_close(app)
-        mark("写入并复核深孔、背钻和焊球")
+        watch.step("写入并复核深孔、背钻和焊球", "edb")
         initial = fast_edb.apply(db, t, VERSION)
-        mark("设置器件端、双 Edge 走线端和差分对")
+        watch.step("重开工程设置端口", "active")
         app = reopen()
+        watch.step("设置器件端、双 Edge 走线端和差分对", "active")
         fast_ports.apply(app, t)
-        mark("应用求解设置")
+        watch.step("应用求解设置", "active")
         fast_setup.apply(app, t)
+        watch.step("保存端口与求解设置", "active")
         save_close(app)
-        mark("重开复核端口、求解设置并执行 Validate")
+        watch.step("重开复核端口、求解设置并执行 Validate", "active")
         app = reopen()
         # 让 AEDT 自身刷新首次保存的延迟端口类型，避免重写 HFSS Type 破坏自动参考面。
         if b"HFSSPortType='Invalid'" in project.read_bytes():
@@ -233,6 +240,8 @@ def build(t, out, mark):
         require(status == 1 and not errors, f"Validate 未通过，返回 {status}，{(errors or messages)[-4:]}")
     finally:
         try:
+            require(capacity.running(pid), f"AEDT 进程 {pid} 已意外退出")
+            watch.step("关闭 AEDT", "closing")
             require(desktop.release_desktop(close_projects=True, close_on_exit=True), "关闭 AEDT 失败")
             deadline = time.monotonic() + 10
             while capacity.running(pid) and time.monotonic() < deadline:
@@ -241,7 +250,7 @@ def build(t, out, mark):
                     "AEDT 或工程锁尚未释放")
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             raise DesktopUnconfirmed(f"请核对 AEDT 进程 {pid}，{exc}") from exc
-    mark("独立回读最终 AEDB")
+    watch.step("独立回读最终 AEDB", "closed")
     saved = fast_edb.verify(db, t, VERSION)
     require(saved["design"] == t["design"] and saved["ball"] == initial["ball"]
             and saved["holes"] == initial["holes"], "重开后 Design、深孔或焊球发生变化")
@@ -333,7 +342,13 @@ def run(port, ident, revision, input_hash, *, claim_key=None):
             except OSError as diagnostic:
                 failure = f"未写入，{diagnostic}"
             if isinstance(exc, DesktopUnconfirmed):
+                try:
+                    mark(INTERRUPTED)
+                except OSError:
+                    pass
                 raise DesktopUnconfirmed(f"{exc}。已保留 build-{out.name} 占位和建模锁。诊断文件 {failure}") from exc
+            if isinstance(exc, BuildFailure):
+                raise RuntimeError(f"{exc}。本批次已停止，未登记建模结果。诊断文件 {failure}") from exc
             raise RuntimeError(f"{timeline[-1]['step'] if timeline else '预检'}失败，{exc}。诊断文件 {failure}") from exc
 
 

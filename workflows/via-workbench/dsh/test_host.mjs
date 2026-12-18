@@ -165,7 +165,7 @@ test("build requires an up-to-date read and does not duplicate a native run", as
   assert.equal(calls,1);
 });
 
-test("native subprocess uses the service port and only accepts the final matching receipt",async t=>{
+async function stubBuilder(t,script){
   const root=await mkdtemp(join(tmpdir(),"via test "));
   const dir=join(root,"workflows","via-workbench");
   const local=service({root,python:process.env.VIA_PYTHON||"python",dataDir:root,port:0});
@@ -177,7 +177,12 @@ test("native subprocess uses the service port and only accepts the final matchin
   await mkdir(dir,{recursive:true});
   // These stubs never open an AEDT session, a real workbench or a socket.
   await writeFile(join(dir,"serve.py"),'import sys\nprint(\'{"service":"via-workbench","port":49617}\',flush=True)\nsys.stdin.read()\n');
-  await writeFile(join(dir,"fast_model.py"),[
+  await writeFile(join(dir,"fast_model.py"),script);
+  return {local,dir};
+}
+
+test("native subprocess uses the service port and only accepts the final matching receipt",async t=>{
+  const {local}=await stubBuilder(t,[
     "import json, os, sys",
     "args=dict(zip(sys.argv[1::2], sys.argv[2::2]))",
     "assert args['--port']=='49617' and args['--hash']=='9'*64",
@@ -187,9 +192,11 @@ test("native subprocess uses the service port and only accepts the final matchin
     "result=dict(ok=True, model='case.aedt', validated=True, revision=rev+1, id=args['--id'])",
     "if rev==2: result.update(ok=False, error='原生校验失败')",
     "if rev==3: result['id']='other'",
-    "if rev==7: result.update(ok=False,error=key)",
+    "if rev in (7,8): result.update(ok=False,error=key)",
     "print('log')",
-    "print('VIA_RESULT '+json.dumps(result,ensure_ascii=False))",
+    "payload=json.dumps(result,ensure_ascii=False)",
+    "if rev==8: payload=payload.replace(key,r'\\u0063'*64)",
+    "print('VIA_RESULT '+payload)",
     "if rev==4: print('trailing output')",
     "if rev in (2,5): sys.exit(1)"
   ].join("\n"));
@@ -198,7 +205,44 @@ test("native subprocess uses the service port and only accepts the final matchin
   assert.equal((await run(1)).validated,true);
   assert.equal((await run(2)).error,"原生校验失败");
   assert.equal((await run(6)).validated,true);
-  for(const rev of [3,4,5,7])await assert.rejects(run(rev),/建模回执/);
+  for(const rev of [3,4,5,7,8])await assert.rejects(run(rev),/建模回执/);
+});
+
+test("建模进程退出后即使后代持有 stdout 也能返回异常或校验完整回执",async t=>{
+  const {local,dir}=await stubBuilder(t,`
+import json, os, subprocess, sys
+args=dict(zip(sys.argv[1::2],sys.argv[2::2]))
+rev=int(args["--revision"])
+subprocess.Popen([sys.executable,"-B","-c", """
+import sys, time
+from pathlib import Path
+flag=Path(sys.argv[1])
+deadline=time.monotonic()+6
+while not flag.exists() and time.monotonic()<deadline:
+    time.sleep(0.03)
+flag.with_suffix(".done").write_text("released" if flag.exists() else "expired")
+""",str(rev)],stdin=subprocess.DEVNULL,stdout=sys.stdout,stderr=subprocess.DEVNULL)
+if rev==1:
+    print("not a receipt")
+    os._exit(23)
+print("VIA_RESULT "+json.dumps(dict(ok=True,id=args["--id"],revision=rev+1,validated=True,model="ok.aedt")))
+`);
+  for(const revision of [1,2]){
+    const flag=join(dir,String(revision));
+    try{
+      const run=local.build({id:"123456789abcde",revision,modelInputHash:"9".repeat(64)});
+      if(revision===1)await assert.rejects(run,/退出码 23.*via_workbench_status/);
+      else assert.equal((await run).revision,revision+1);
+    }finally{
+      await writeFile(flag,"stop");
+      let state;
+      for(let i=0;i<100&&!state;i++){
+        await sleep(30);
+        state=await readFile(flag+".done","utf8").catch(()=>"");
+      }
+      assert.equal(state,"released","工具调用应先于后代关闭 stdout 返回");
+    }
+  }
 });
 
 function agents(local) {

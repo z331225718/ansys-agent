@@ -151,7 +151,9 @@ def summary(state):
         info["next"] = state["trialSteps"][len(t["trial"])]
     if t.get("storageError"):
         info["next"] = "请恢复项目目录后刷新，暂停模型操作。"
-    if info.get("nativePlan", {}).get("running"):
+    if info.get("nativePlan", {}).get("interrupted"):
+        info["configHint"] = "快速建模中断。请先用 build_diagnostics.py 核对现场，禁止自动清锁、重复启动或逐步登记。"
+    elif info.get("nativePlan", {}).get("running"):
         info["configHint"] = "快速建模进行中，请等待回执，禁止重复启动或逐步登记。"
     elif info.get("nativePlan", {}).get("available"):
         info["configHint"] = "使用 via_workbench_build 一次完成建模、回读及 Validate，随后等待人工审模。禁止求解。"

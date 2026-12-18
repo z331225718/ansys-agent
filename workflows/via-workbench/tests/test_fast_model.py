@@ -130,6 +130,22 @@ class FastModelTests(unittest.TestCase):
                 self.assertEqual((len(t["steps"]), t["model"]), (1, self.task["model"]))
                 self.assertFalse((self.folder / "modeling/build.lock").exists())
 
+    def test_interrupted_build_shows_diagnostics_and_no_dispatch(self):
+        with patch.object(fast.sync, "call", self.api), \
+                patch.object(fast, "build", side_effect=fast.DesktopUnconfirmed("连接 AEDT 超时")):
+            with self.assertRaisesRegex(fast.DesktopUnconfirmed, "已保留"):
+                fast.run(*self.args)
+        state = self.wb.state()
+        self.assertTrue(state["nativePlan"]["interrupted"])
+        self.assertFalse(state["nativePlan"]["available"])
+        self.assertFalse(state["nativePlan"]["running"])
+        self.assertIn("build_diagnostics.py", fast.sync.summary(state)["configHint"])
+        row = next(x for x in state["cases"] if x["id"] == self.task["id"])
+        self.assertFalse(row["readyToBuild"])
+        self.assertIn("建模中断", row["error"])
+        self.assertEqual(state["task"]["steps"], self.task["steps"])
+        self.assertEqual(self.cut.read_bytes(), b"source")
+
     def test_lock_and_paths(self):
         with fast.workspace(self.folder) as out:
             self.assertTrue(out.is_dir())

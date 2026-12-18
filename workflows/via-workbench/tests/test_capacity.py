@@ -166,7 +166,9 @@ class CapacityTests(unittest.TestCase):
             self.simulate(native)
         self.assertTrue(self.lock.is_file())
         row, = capacity.snapshot(self.root)["entries"]
-        self.assertEqual(row["key"], "build-" + self.lock.read_text())
+        batch, status = self.lock.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(row["key"], "build-" + batch)
+        self.assertEqual(status, fast.INTERRUPTED)
         self.assertEqual(row["desktopPid"], os.getpid())
         with self.assertRaises(ValueError):
             capacity.acquire(self.root, "another", "target", "build")

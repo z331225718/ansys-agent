@@ -170,7 +170,8 @@ def run(args):
         updated = initial if first == pkg else encode(pkg)
         after, metadata = {}, None
     else:
-        for name in ("serve.py", "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
+        for name in ("serve.py", "fast_model.py", "build_watch.py", "build_diagnostics.py",
+                     "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
                      "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py",
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
             require((HERE.parent / name).is_file(), f"工作台不完整，缺少 {name}")

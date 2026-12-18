@@ -164,6 +164,15 @@ def release(root: Path, key: str):
         db.execute("DELETE FROM jobs WHERE key=?", (key,))
 
 
+def adopt_build(root: Path, key: str, ident: str, supervisor: int):
+    """在加载 Ansys 前把占位交给真实的原生进程，避免记录到 Windows venv 启动器。"""
+    with _transaction(root, write=True) as db:
+        if not db.execute("""UPDATE jobs SET worker=? WHERE key=? AND id=? AND kind='build'
+                             AND worker=? AND active=1 AND desktop IS NULL""",
+                          (os.getpid(), key, ident, supervisor)).rowcount:
+            raise ValueError("建模占位与本批次不符，未启动 AEDT")
+
+
 def note_desktop(root: Path, key: str, pid: int):
     with _transaction(root, write=True) as db:
         if not db.execute("""UPDATE jobs SET desktop=? WHERE key=? AND kind='build'

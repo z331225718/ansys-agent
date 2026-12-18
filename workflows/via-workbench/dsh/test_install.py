@@ -35,7 +35,8 @@ class InstallationTests(unittest.TestCase):
         self.source.joinpath("index.js").write_bytes(b"host")
         self.source.joinpath("client.js").write_bytes(b"client")
         self.source.parent.joinpath("web").mkdir()
-        for name in ("serve.py", "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
+        for name in ("serve.py", "fast_model.py", "build_watch.py", "build_diagnostics.py",
+                     "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
                      "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py",
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
             self.source.parent.joinpath(name).touch()

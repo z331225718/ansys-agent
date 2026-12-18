@@ -484,7 +484,10 @@ class Workbench:
             ready = False
             try:
                 folder, _ = self.locations(t)
-                running |= bool(fast_model.progress(folder))
+                progress = fast_model.progress(folder)
+                running |= bool(progress)
+                if progress == fast_model.INTERRUPTED:
+                    error = progress
                 if t["phase"] == 0 and t.get("modelInputHash") and not running:
                     ready = fast_model.plan(t, model_inputs.plan(t, folder))["available"]
             except (ValueError, OSError, RuntimeError):
@@ -531,8 +534,12 @@ class Workbench:
             dag["detail"] = prefix + ("建模参数已齐全。" if plan["ready"] else "当前步骤的参数已齐全。") + "请交给助手执行并回读，或继续填写其他步骤。"
         native = fast_model.plan(task, plan)
         if plan and (step := fast_model.progress(folder)):
-            native = dict(available=False, running=True, reason=step)
-            dag.update(headline="快速建模 · " + step, detail="正在处理独立副本，重开核验通过后统一登记。请勿重复启动。")
+            if step == fast_model.INTERRUPTED:
+                native = dict(available=False, running=False, interrupted=True, reason=step)
+                dag.update(headline="快速建模 · 需要核对", detail=step + "。请查看最近批次的 failure.txt 和进程状态。")
+            else:
+                native = dict(available=False, running=True, reason=step)
+                dag.update(headline="快速建模 · " + step, detail="正在处理独立副本，重开核验通过后统一登记。请勿重复启动。")
         elif native["available"] and owner and not owns:
             native = dict(available=False, reason="任务已被认领，请由负责人执行")
             dag["detail"] = native["reason"]

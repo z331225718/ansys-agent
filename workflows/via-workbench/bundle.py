@@ -15,6 +15,7 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     tests/test_optimizer.py tests/test_opt_curves.py tests/optimization_lab.py tests/test_optimization_lab.py
     tests/test_capacity.py tests/test_via_queue.py tests/test_jq_client.py tests/test_queue_workflow.py tests/jobqueue_cluster.py
     fast_model.py fast_edb.py fast_ports.py fast_setup.py serdes_112g.json
+    build_watch.py build_diagnostics.py tests/test_build_watch.py tests/test_build_diagnostics.py
     tests/test_fast_model.py tests/test_fast_edb.py tests/test_fast_ports.py tests/test_fast_setup.py
     model_inputs.py model-inputs.example.xml web/model-inputs.js web/model-inputs.css
     tests/test_model_inputs.py tests/test_model_flow.py
@@ -35,6 +36,8 @@ SKILLS = {
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**1.7.2** 快速建模独立监视 AEDT 启动、进程退出和回执，异常时报告阶段并保留诊断。旧版本卡住时可在本包运行[只读诊断](workflows/via-workbench/README.md#建模中断诊断)，无需先安装或重新建模。
 
 **1.7.1** [第 5 步器件端口](workflows/via-workbench/README.md#器件端口)按实际结构选 BGA 焊球或 Bump 凸点。连接器可保留原器件类型。叠层回读查找材料名时忽略大小写。
 

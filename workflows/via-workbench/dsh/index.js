@@ -57,35 +57,54 @@ function launchBuild(python,cwd,port,{id,revision,modelInputHash,claimKey}) {
     delete env.VIA_CASE_CLAIM_KEY;
     if(claimKey)env.VIA_CASE_CLAIM_KEY=claimKey;
     const child=spawn(python,args,{cwd,env,windowsHide:true,shell:false,stdio:["ignore","pipe","ignore"]});
-    let tail="",expired=false;
+    let tail="",settled=false,drainTimer;
+    const collect=chunk=>{tail=(tail+chunk).slice(-65536)};
+    function finish(error,result){
+      if(settled)return;
+      settled=true;
+      clearTimeout(timer);
+      clearTimeout(drainTimer);
+      // Keep draining inherited stdout. Never interrupt native project writes.
+      child.stdout.off("data",collect);
+      if(!child.stdout.destroyed){
+        child.stdout.resume();
+        child.stdout.unref?.();
+      }
+      if(error)reject(error);
+      else resolve(result);
+    }
     const timer=setTimeout(()=>{
-      expired=true;
-      // Do not kill the venv launcher during native writes. Keep draining its stdout.
-      reject(new Error("快速建模等待超过 20 分钟。请在任务总控核对占位和原生进程，勿重复启动"));
+      finish(new Error("快速建模等待超过 20 分钟。请在任务总控核对占位和原生进程，勿重复启动"));
     },20*60*1000);
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data",chunk=>{tail=(tail+chunk).slice(-65536)});
+    child.stdout.on("data",collect);
     child.stdout.once("error",()=>{tail=""});
     child.once("error",()=>{
-      clearTimeout(timer);
-      reject(new Error("快速建模进程启动或停止异常，请先核对本机任务，勿重复启动"));
+      finish(new Error("快速建模进程启动或停止异常，请先核对本机任务，勿重复启动"));
     });
-    child.once("close",code=>{
-      clearTimeout(timer);
-      if(expired)return;
+    function receipt(code,signal){
+      if(settled)return;
       const last=tail.trimEnd().split("\n").at(-1);
       try{
         if(!last.startsWith("VIA_RESULT ")||(claimKey&&last.includes(claimKey)))throw new Error();
         const result=JSON.parse(last.slice("VIA_RESULT ".length));
-        if(result?.ok===false && typeof result.error==="string")return resolve(result);
+        if(claimKey&&JSON.stringify(result).includes(claimKey))throw new Error();
+        if(result?.ok===false && typeof result.error==="string")return finish(null,result);
         if(code!==0||result?.ok!==true||result.validated!==true||result.id!==id||
           !Number.isSafeInteger(result.revision)||result.revision<=revision||
           typeof result.model!=="string"||!result.model.toLowerCase().endsWith(".aedt"))throw new Error();
-        resolve(result);
+        finish(null,result);
       }catch{
-        reject(new Error("未收到与目标匹配的快速建模回执，请先用 via_workbench_status 核对记录和工程，勿重复启动"));
+        const hex=(code>>>0)>255?` (0x${(code>>>0).toString(16).toUpperCase()})`:"";
+        const reason=signal?`终止信号 ${signal}`:`退出码 ${code}${hex}`;
+        finish(new Error(`建模进程已退出（${reason}），未收到与目标匹配的快速建模回执。请用 via_workbench_status 核对记录，检查任务目录 modeling 下的批次日志和原生进程，勿重复启动`));
       }
+    }
+    // A descendant can hold the pipe open long after Python exits. Allow queued bytes to arrive.
+    child.once("exit",(code,signal)=>{
+      if(!settled)drainTimer=setTimeout(()=>receipt(code,signal),500);
     });
+    child.once("close",receipt);
   });
 }
 

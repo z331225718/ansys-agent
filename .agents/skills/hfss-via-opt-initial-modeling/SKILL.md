@@ -79,6 +79,8 @@ description: 在 HFSS 3D Layout 中为高速差分过孔优化建立初始模型
 
 ## 接口与工作台交接
 
+**建模中断。** 若 `nativePlan.interrupted` 为真、AEDT 意外退出或工具无回执，在工作台目录运行 `python -B -X utf8 build_diagnostics.py --id <任务编号>`。核对失败阶段、同批次工作进程、AEDT PID、工程锁和回执。故障模块和异常码要与该 PID 和时间对应。先报告现场，不自动释放名额、清锁、重试或登记步骤。
+
 **手动分派**　总控用 `via_workbench_cases({action:"list"})` 按用户选定的 ID 和版本分工。每个子 Agent 只处理自己的目标。用 list 核对版本和状态，调用 `via_workbench_cases({action:"claim",id,revision,owner})` 认领，随即调用 `via_workbench_status({id})`。仅当 `ownsClaim` 为真时使用这次返回的本案版本和参数摘要操作。此后每次读取都传同一 id，不能依赖页面选择。多任务手工 step 附执行时的 `stepId=dag.currentStep`，送审文件保存在本任务目录。确认工程重开、Validate 和回执后，按最新本案版本调用 `via_workbench_cases({action:"release",id,revision})`。遇到暂停、接手、版本变化或外部作业状态不清先停止并回报，不重派、不代审、不求解。
 
 动手前按需查看[建模接口](references/建模接口.md)，区分历史回读和只核对过 SDK 的调用示例。使用 DSH 工作台时，先调用 `via_workbench_status` 核对当前任务、版本、DAG 节点、暂停状态和授权。工程师接手或暂停时停止推进。

@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**1.7.1 · 器件端口独立选择**　[下载离线包](downloads/HFSS-Via-Workbench-1.7.1.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**1.7.2 · 建模中断诊断**　[下载离线包](downloads/HFSS-Via-Workbench-1.7.2.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+快速建模跟踪本次启动的 AEDT 进程，异常退出时报告失败阶段。旧版工具调用卡住时，可在出问题的电脑上直接用新包[只读诊断](workflows/via-workbench/README.md#建模中断诊断)，无需先升级或重新启动建模。
+
+**1.7.1 · 器件端口独立选择**
 
 [第 5 步](workflows/via-workbench/README.md#器件端口)按接触结构选 BGA 焊球或 Bump 凸点。例子中的 J13 可保留「连接器」并按图纸选 BGA。叠层 XML 材料名查找也已支持忽略大小写。
 

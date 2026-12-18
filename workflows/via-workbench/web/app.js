@@ -367,7 +367,7 @@ const caseDesk=(()=>{
     const action=(op,label,cls='plain')=>btn('cases-'+op,label,'',cls);
     const badges=[
       archived?tag('已归档'):paused?tag(x.mode==='manual'?'人工接手':'已暂停','amber'):'',
-      x.running?tag(x.cutting?'裁剪中':'建模中','live'):'',x.pending?tag('作业在途','live'):'',
+      x.running&&x.error?tag('需核对','amber'):x.running?tag(x.cutting?'裁剪中':'建模中','live'):'',x.pending?tag('作业在途','live'):'',
       ready?tag('可分派','green'):'',
       !paused&&x.phase===0&&!x.readyToBuild&&!x.owner&&!x.pending&&!x.running&&!x.error?tag('待准备 · 打开补齐'):'',
       x.phase===1&&!paused?tag('待审模','amber'):''
@@ -875,6 +875,7 @@ function click(op,button){
     if(db.owner)return notify('当前任务已由 '+db.owner+' 认领。请先核对进度，避免重复分派。');
     const skill=t.phase<2?'hfss-via-opt-initial-modeling':'hfss-via-optimization';
     const initial=t.phase===0&&t.mode==='active'&&db.dag.current==='model';
+    if(db.nativePlan?.interrupted)return notify(db.nativePlan.reason);
     if(db.nativePlan?.running)return notify('快速建模进行中 · '+db.nativePlan.reason+'，请勿重复启动');
     const fast=initial&&db.nativePlan?.available===true&&t.modelInputHash;
     const read=inDSH?'这是页面当前任务的单案交接。先调用 via_workbench_status({})，复查也传空对象，不带 id，不认领任务。核对返回的顶层 id 和 revision，勿使用任务列表的版本或 workspaceRevision。'+(fast?'':'仅在授权后用 via_workbench_update 同步真实证据。'):`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
