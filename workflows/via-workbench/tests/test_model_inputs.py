@@ -133,7 +133,7 @@ class ModelInputs(unittest.TestCase):
         self.assertTrue(self.plan()["issues"]["component"])
         self.save("component", kind="bump", d1Um="250", heightUm="240", reference="GND")
         self.assertFalse(self.plan()["issues"]["component"])
-        self.save("component", kind="connector", reference="GND", model="A&B")
+        self.save("component", kind="bga", d1Um="250", dmaxUm="330", heightUm="240", reference="A&B")
         self.save("trace", mode="synthesize", impedanceOhm="100", reference="GND", trim="auto")
         self.assertEqual(len(self.plan()["issues"]["trace"]), 2)
         self.save("trace", mode="synthesize", impedanceOhm="100", reference="GND", trim="auto", pitchMil="1", frequencyGHz="5")
@@ -143,6 +143,91 @@ class ModelInputs(unittest.TestCase):
         self.save("setup", **dict(setup, startGHz="0"))
         self.assertTrue(self.plan()["ready"])
         self.assertIn("A&amp;B", self.plan()["xml"])
+
+    def test_port_geometry_is_independent_of_device_and_target_interface(self):
+        self.task.update(refdes="J13", interface="连接器")
+        template = self.plan()["template"]
+        self.assertNotIn("model", ET.fromstring(template).find("component").attrib)
+        self.assertNotIn("connector", template)
+        for kind in ("bga", "bump"):
+            values = dict(kind=kind, d1Um="250", heightUm="240", reference="GND")
+            if kind == "bga":
+                values["dmaxUm"] = "330"
+            self.save("component", **values)
+            self.assertIn("component", self.plan()["readyKeys"])
+            self.assertEqual(ET.parse(self.config).find("component").attrib["kind"], kind)
+            self.assertEqual((self.task["refdes"], self.task["interface"]), ("J13", "连接器"))
+        for values in (dict(kind="connector", model="A&B"), dict(kind="connector"),
+                       dict(kind="bga", model="A&B"), dict(model="A&B")):
+            with self.assertRaisesRegex(ValueError, "第 5 步.*BGA.*Bump"):
+                self.save("component", **values)
+        self.reject(upload('<viaModel version="1"><component kind="connector" model="A"/></viaModel>'))
+
+    def test_legacy_empty_model_keeps_unchanged_xml_and_digest(self):
+        self.apply(upload('<viaModel version="1"><component kind="bga" d1Um="250" dmaxUm="330" '
+                          'heightUm="240" model="" reference="GND"/></viaModel>'))
+        self.assertNotIn("model", self.task["modelInputs"]["component"])
+        self.assertNotIn("model", ET.parse(self.config).find("component").attrib)
+        old = self.config.read_bytes().replace(b'heightUm="240"', b'heightUm="240" model=""')
+        self.config.write_bytes(old)
+        self.task["modelInputsSha256"] = sha256(old).hexdigest()
+        before = deepcopy(self.task)
+        self.assertEqual(self.plan()["xml"].encode(), old)
+        self.assertIn("component", self.plan()["readyKeys"])
+        self.apply(upload(old))
+        self.assertEqual(self.task, before)
+        self.assertEqual(self.config.read_bytes(), old)
+        self.save("copper", mode="keep")
+        self.assertNotIn("model", ET.parse(self.config).find("component").attrib)
+
+    def test_legacy_connector_needs_explicit_port_choice(self):
+        self.task.update(refdes="J13", interface="连接器", steps=["完成"] * 4,
+                         modelInputs=dict(component=dict(kind="connector", model="A&B", reference="GND")))
+        before = deepcopy(self.task)
+        plan = self.plan()
+        self.assertEqual(plan["nextKey"], "component")
+        self.assertRegex(plan["issues"]["component"][0], "第 5 步.*BGA.*Bump")
+        self.assertEqual(self.task, before)
+        self.assertFalse(self.config.exists())
+        self.save("trace", mode="existing")
+        self.assertEqual(ET.parse(self.config).find("component").get("model"), "A&B")
+        self.apply(upload('<viaModel version="1"><component kind="bga" d1Um="250" dmaxUm="330" '
+                          'heightUm="240"/></viaModel>'))
+        self.assertIn("component", self.plan()["readyKeys"])
+        self.assertNotIn("model", self.task["modelInputs"]["component"])
+        self.assertNotIn("model", ET.parse(self.config).find("component").attrib)
+        self.assertEqual(self.task["modelInputs"]["component"]["reference"], "GND")
+        self.assertEqual(self.task["interface"], "连接器")
+
+    def test_legacy_port_form_requires_a_choice_before_replacing_the_group(self):
+        for old in (dict(kind="connector"), dict(model="A&B"), dict(kind="connector", model="A&B")):
+            with self.subTest(old=old):
+                self.task["modelInputs"] = dict(component=dict(old, reference="GND"))
+                self.save("trace", mode="existing")
+                for values in ({}, dict(reference="GND2"), dict(kind="", reference="GND2")):
+                    self.reject(dict(action="modelInputs", key="component", values=values))
+                self.save("component", kind="bump", reference="GND2")
+                self.assertEqual(self.task["modelInputs"]["component"], dict(kind="bump", reference="GND2"))
+                self.assertNotIn("model", ET.parse(self.config).find("component").attrib)
+
+    def test_xml_port_change_requires_new_geometry_but_keeps_reference(self):
+        for old, new in (("bga", "bump"), ("bump", "bga"), ("connector", "bga"), ("connector", "bump")):
+            with self.subTest(old=old, new=new):
+                previous = dict(kind=old, d1Um="250", dmaxUm="330", heightUm="240", reference="GND")
+                if old == "connector":
+                    previous["model"] = "A&B"
+                self.task["modelInputs"] = dict(component=previous)
+                self.apply(upload(f'<viaModel version="1"><component kind="{new}" d1Um="80"/></viaModel>'))
+                self.assertEqual(self.task["modelInputs"]["component"], dict(kind=new, d1Um="80", reference="GND"))
+                self.assertNotIn("component", self.plan()["readyKeys"])
+
+    def test_xml_port_partial_updates_allow_same_kind_or_first_choice(self):
+        self.apply(upload('<viaModel version="1"><component d1Um="250" reference="GND"/></viaModel>'))
+        self.apply(upload('<viaModel version="1"><component kind="bga" dmaxUm="330"/></viaModel>'))
+        self.apply(upload('<viaModel version="1"><component kind="bga" heightUm="240" reference="GND2"/></viaModel>'))
+        self.assertEqual(self.task["modelInputs"]["component"],
+                         dict(kind="bga", d1Um="250", dmaxUm="330", heightUm="240", reference="GND2"))
+        self.assertIn("component", self.plan()["readyKeys"])
 
     def test_invalid_attributes_and_xml_safety(self):
         self.save("copper", mode="inspect")

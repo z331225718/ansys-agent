@@ -141,8 +141,19 @@ class FastModelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fast.sources(self.task, self.folder)
 
+    def test_j13_can_use_either_port_form_and_legacy_needs_explicit_choice(self):
+        self.task.update(refdes="J13", interface="连接器")
+        values = self.task["modelInputs"]["component"]
+        for kind in ("bga", "bump"):
+            values["kind"] = kind
+            self.assertTrue(fast.plan(self.task, self.state["modelPlan"])["available"])
+        values["kind"] = "connector"
+        plan = fast.plan(self.task, {"ready": False})
+        self.assertFalse(plan["available"])
+        self.assertIn("第 5 步", plan["reason"])
+
     def test_manual_routes(self):
-        for group, key, value in [("component", "kind", "connector"), ("trace", "mode", "synthesize"),
+        for group, key, value in [("trace", "mode", "synthesize"),
                                   ("copper", "mode", "ground"), ("setup", "mode", "existing")]:
             with patch.dict(self.task["modelInputs"][group], {key: value}):
                 self.assertFalse(fast.plan(self.task, self.state["modelPlan"])["available"])

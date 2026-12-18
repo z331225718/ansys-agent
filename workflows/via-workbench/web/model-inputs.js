@@ -7,7 +7,7 @@ const modelInputs=(()=>{
     stackup:'从板厂或设计资料中选择实际叠层 XML。助手将核对材料、层序、参考层及出线层映射。',
     drill:'按钻孔表填写主钻直径，再选择信号孔的背钻面。没有对应过孔时填 na。',
     copper:'指定局部电源铜皮的处理方式。先核对原始网络、悬空铜和回流路径。',
-    component:'按器件图纸设置本端结构和参考地。核对焊盘、接触面与端口是否重叠。',
+    component:'按实际接触结构选择端口形式。连接器也可使用 BGA 焊球或 Bump 凸点。',
     trace:'选择切边出线方式。走线端使用双 Edge 端口，需核对 P/N 极性、参考和去嵌。',
     setup:'建模时应用所选设置，回读并执行 Validate，不启动求解。'
   };
@@ -37,12 +37,11 @@ const modelInputs=(()=>{
       ['reference','参考地网络','完整网名','mode:ground']
     ],
     component:[
-      ['kind','器件结构',{bga:'BGA 焊球',bump:'Bump 凸点',connector:'连接器'}],
+      ['kind','端口形式',{bga:'BGA 焊球',bump:'Bump 凸点'}],
       ['reference','参考地网络','完整网名'],
       ['d1Um','接触直径 D1 (μm)','','kind:bga,bump'],
       ['dmaxUm','最大直径 Dmax (μm)','','kind:bga'],
-      ['heightUm','高度 (μm)','','kind:bga,bump'],
-      ['model','连接器模型','模型名称或路径','kind:connector']
+      ['heightUm','高度 (μm)','','kind:bga,bump']
     ],
     trace:[
       ['mode','出线方式',{existing:'使用现有走线',synthesize:'合成出线'}],
@@ -130,6 +129,7 @@ const modelInputs=(()=>{
       ${key==='cut'?boards.details():key==='stackup'?stackup(false):''}
       ${pager(active)}</div>`;
     return `${header}<div class="inner">
+      ${key==='component'?pair('目标器件',t.refdes+' · '+t.interface):''}
       <p>${esc(instructions[key])}</p>
       ${key==='stackup'?stackup(active):''}
       ${(key==='stackup'||key==='drill')&&t.route?`<p>目标出线层 · ${esc(t.route)}</p>`:''}
@@ -187,8 +187,11 @@ const modelInputs=(()=>{
       if(!keys.includes(key))throw Error('未知参数组 '+key);
       if(seen.has(key)||group.children.length||group.textContent.trim())throw Error('参数组不可重复、嵌套或包含正文。');
       seen.add(key);
+      if(key==='component'&&(group.getAttribute('kind')?.trim().toLowerCase()==='connector'||group.getAttribute('model')?.trim()))
+        throw Error('旧配置中的连接器模型无法确定端口形式。请删除 component 的 model 属性，并按第 5 步实际结构将 kind 改为 bga 或 bump。');
       const fields=[];
       for(const attr of group.attributes){
+        if(key==='component'&&attr.name==='model')continue; // 旧版模板的空 model 属性
         const row=controls[key].find(item=>item[0]===attr.name);
         if(!row)throw Error('未知字段 '+key+'.'+attr.name);
         const value=attr.value.trim();
@@ -196,6 +199,10 @@ const modelInputs=(()=>{
         const options=row[2];
         const display=typeof options==='object'&&Object.hasOwn(options,value)?options[value]:value;
         fields.push(pair(row[1],display))
+      }
+      if(key==='component'&&!done(key)){
+        const old=t.modelInputs?.component?.kind,kind=group.getAttribute('kind')?.trim();
+        if(old&&kind&&old!==kind)fields.push('<p>更换端口形式后，原尺寸不会沿用。请核对新尺寸。</p>')
       }
       if(key==='setup'&&fields.length&&!done(key)){
         const preset=group.getAttribute('mode')?.trim()==='serdes112g';
@@ -280,6 +287,18 @@ const modelInputs=(()=>{
       row.hidden=selected==='setup'&&!value?row.classList.contains('mi-preset'):!options.split(',').includes(value)
     }
   }
+  function bindPortSizes(fields){
+    const kind=fields.elements.namedItem('kind');
+    const inputs=['d1Um','dmaxUm','heightUm'].map(name=>fields.elements.namedItem(name));
+    // 切换端口时分开暂存两套尺寸，返回可继续编辑，只保存当前形式。
+    const drafts=new Map();
+    let last=t.modelInputs?.component?.kind;
+    kind.oninput=()=>{
+      if(last)drafts.set(last,inputs.map(el=>el.value));
+      if(last||drafts.size)inputs.forEach((el,i)=>{el.value=drafts.get(kind.value)?.[i]||''});
+      last=kind.value
+    }
+  }
   function bind(){
     const fields=$('#mi-fields'),selector=$('#mi-select');
     if(!selector)return;
@@ -289,6 +308,7 @@ const modelInputs=(()=>{
       if(!busy)click('mi-show',{dataset:{key}})
     };
     if(!fields)return;
+    if(selected==='component')bindPortSizes(fields);
     updateFields(fields);
     fields.oninput=()=>{
       updateFields(fields);

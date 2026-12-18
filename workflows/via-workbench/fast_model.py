@@ -46,11 +46,12 @@ def plan(task, inputs):
     if not (len(task["steps"]) == 1 and cut.get("status") == "ready" and cut.get("autoVerified")
             and cut.get("verified") and cut.get("aedbSha256") and task["model"] == cut.get("aedb")):
         return no("请先完成局部裁剪并等待回读")
-    if not inputs or not inputs["ready"] or not task.get("modelInputHash") or not task.get("stackupFile"):
+    values = task.get("modelInputs") or {}
+    kind = values.get("component", {}).get("kind")
+    if kind and kind not in ("bga", "bump"):
+        return no("请在第 5 步选择 BGA 焊球或 Bump 凸点")
+    if not kind or not inputs or not inputs["ready"] or not task.get("modelInputHash") or not task.get("stackupFile"):
         return no("请补齐建模参数并上传叠层 XML")
-    values = task["modelInputs"]
-    if values["component"]["kind"] not in ("bga", "bump"):
-        return no("连接器需单独建模")
     if values["copper"]["mode"] != "keep":
         return no("需检查或修改铜皮，请按步骤核对连接")
     if values["trace"]["mode"] != "existing" or not (task.get("route") or values["drill"].get("toLayer")):

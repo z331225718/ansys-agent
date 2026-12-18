@@ -20,7 +20,7 @@ FIELDS = {
     "stackup": "file",
     "drill": "signalMm groundMm backdrill toolMm stubMil toLayer",
     "copper": "mode nets reference",
-    "component": "kind d1Um dmaxUm heightUm model reference",
+    "component": "kind d1Um dmaxUm heightUm reference",
     "trace": "mode impedanceOhm reference pitchMil frequencyGHz trim",
     "setup": "mode setupName sweepName startGHz stopGHz stepMHz adaptiveGHz",
 }
@@ -30,14 +30,14 @@ HINTS = {
     "stackup": "file 仅填叠层 XML 文件名。另在工作台选择同名文件上传。",
     "drill": "信号孔、地孔主钻直径单位 mm，不适用填 na。backdrill 选 bottom/top/none。背钻时填刀径 mm、残桩 mil 和截止层。",
     "copper": "mode 选 keep/inspect/ground。等效接地需填区域网络和参考地。",
-    "component": "kind 选 bga/bump/connector，均填参考地。bga 填三项尺寸，bump 填直径和高度，单位 μm。连接器填写模型。",
+    "component": "kind 按端口形式选 bga/bump，与器件类别无关，均填参考地。bga 填 D1、Dmax 和高度，bump 填直径和高度，单位 μm。",
     "trace": "双 Edge。mode 选 existing/synthesize，均填阻抗 Ω 和参考层或网络。合成时填间距 mil、频率 GHz。trim 选 auto/keep。",
     "setup": "选填。留空保留已有设置，新任务默认 serdes112g。existing/custom 需指定设置和扫频名。custom 另填起止 GHz、步长 MHz、自适应 GHz（逗号分隔）。仅 Validate。",
 }
 CHOICES = {
     ("drill", "backdrill"): "bottom top none",
     ("copper", "mode"): "keep inspect ground",
-    ("component", "kind"): "bga bump connector",
+    ("component", "kind"): "bga bump",
     ("trace", "mode"): "existing synthesize",
     ("trace", "trim"): "auto keep",
     ("setup", "mode"): "serdes112g existing custom",
@@ -59,9 +59,23 @@ def _xml(groups, board, template=False):
             root.append(ET.Comment(" " + HINTS[key] + " "))
         attrs = groups.get(key, {})
         names = ["mode"] if key == "setup" and attrs.get("mode") == "serdes112g" else fields.split()
+        if key == "component" and "model" in attrs:
+            names.insert(names.index("reference"), "model")  # 旧任务重选端口前保留原信息及字段顺序。
         ET.SubElement(root, key, {name: attrs.get(name, "") for name in names})
     ET.indent(root)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True).decode() + "\n"
+
+
+def _task_xml(task, groups):
+    board = bool(task.get("boardId"))
+    xml = _xml(groups, board)
+    digest = task.get("modelInputsSha256")
+    # 旧版模板自动写入空 model。仅当补回该空属性恰好还原已有摘要时保留它。
+    if digest and sha256(xml.encode()).hexdigest() != digest and "model" not in groups.get("component", {}):
+        legacy = _xml(dict(groups, component=dict(groups.get("component", {}), model="")), board)
+        if sha256(legacy.encode()).hexdigest() == digest:
+            return legacy
+    return xml
 
 
 def _filename(value):
@@ -140,7 +154,10 @@ def _number(field, value):
 
 def _values(key, attrs):
     require(isinstance(key, str) and key in FIELDS and isinstance(attrs, dict), "请输入有效的建模参数组")
-    require(attrs.keys() <= set(FIELDS[key].split()), f"建模组 {key} 含未知属性")
+    allowed = set(FIELDS[key].split())
+    if key == "component":
+        allowed.add("model")  # 兼容旧模板的空属性。
+    require(attrs.keys() <= allowed, f"建模组 {key} 含未知属性")
     values = {}
     for field, value in attrs.items():
         require(isinstance(value, str) and len(value) <= 2000
@@ -149,6 +166,8 @@ def _values(key, attrs):
         value = value.strip()
         if not value:
             continue
+        if key == "component" and (field == "model" or (field == "kind" and value.lower() == "connector")):
+            raise ValueError("请在第 5 步按实际端口选择 BGA 或 Bump。导入旧版 XML 时请将 component 的 kind 改为 bga 或 bump，并移除 model 属性。")
         if field == "file":
             _filename(value)
         elif field in NUMBERS:
@@ -183,6 +202,11 @@ def _merge(task, groups, root):
             # 切换模式时不把预设参数混入手填设置，尤其不能替缺少数据的 custom 补齐频点。
             groups[key] = values
         else:
+            if key == "component" and "kind" in values:
+                # 不同端口形式只沿用参考地。首次选择或分次补齐同一形式时保留已填尺寸。
+                if previous.get("kind") and previous["kind"] != values["kind"]:
+                    previous = {k: v for k, v in previous.items() if k == "reference"}
+                previous.pop("model", None)
             groups[key] = {**previous, **values}
 
 
@@ -202,13 +226,11 @@ def _required(key, values):
         return fields
     if key == "component":
         kind = values.get("kind")
-        fields = dict(kind="器件端类型", reference="参考地网络")
+        fields = dict(kind="器件端口形式（BGA 或 Bump）", reference="参考地网络")
         if kind in ("bump", "bga"):
             fields.update(d1Um="直径", heightUm="高度")
         if kind == "bga":
             fields.update(dmaxUm="最大直径")
-        if kind == "connector":
-            fields.update(model="连接器模型")
         return fields
     if key == "trace":
         fields = dict(mode="走线端模式", impedanceOhm="阻抗", reference="参考层或网络", trim="切边方式")
@@ -309,7 +331,7 @@ def plan(task, folder):
     ready = [key for key in KEYS if not issues[key]]
     return dict(issues=issues, readyKeys=ready, ready=len(ready) == len(KEYS),
                 nextKey=next((k for k in KEYS if issues[k]), ""),
-                xml=_xml(groups, board), template=_xml({}, board, template=True), xmlPath=str(path or ""))
+                xml=_task_xml(task, groups), template=_xml({}, board, template=True), xmlPath=str(path or ""))
 
 
 def apply(task, folder, body):
@@ -323,6 +345,10 @@ def apply(task, folder, body):
         key = body.get("key")
         values = _values(key, body.get("values"))
         require(not _locked(task, key), "该步骤已完成或由源板控制，不可修改")
+        if key == "component" and "kind" not in values:
+            previous = groups.get(key, {})
+            require(str(previous.get("kind", "")).strip().lower() != "connector" and not previous.get("model"),
+                    "请在第 5 步选择 BGA 或 Bump，再保存并替换旧版连接器参数。")
         groups[key] = setup_defaults(values) if key == "setup" else values
         label = ("局部工程", "叠层与材料", "孔径与背钻", "局部电源铜皮", "器件端口", "走线端口", "求解设置")
         message = f"已保存{label[KEYS.index(key)]}的建模输入"
@@ -345,7 +371,7 @@ def apply(task, folder, body):
     else:
         raise ValueError("未知建模输入操作")
     path = folder / FILENAME
-    xml = _xml(groups, bool(task.get("boardId"))).encode()
+    xml = _task_xml(task, groups).encode()
     try:
         # 附件以内容摘要命名。只在配置发布成功后切换任务引用，不替换旧版叠层。
         created = False

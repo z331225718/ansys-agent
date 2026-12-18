@@ -62,6 +62,62 @@ class FastEdbTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "唯一"):
             edb._plan(self.db, self.task)
 
+    def test_j13_solder_geometry_does_not_require_or_change_ic_properties(self):
+        self.task.update(refdes="J13", interface="连接器")
+        self.db.components.instances = {"J13": self.chip}
+        self.db.core = Obj(Definition=Obj(SolderballShape=Obj(Spheroid="Spheroid", Cylinder="Cylinder")))
+        self.db.edb_value = lambda length: float(length.removesuffix("um")) * 1e-6
+        for kind, shape, mid in (("bga", "Spheroid", 450), ("bump", "Cylinder", 410)):
+            with self.subTest(kind=kind):
+                self.inputs["component"]["kind"] = kind
+                self.chip.type = "IO"
+                ball = Mock()
+                ball.GetMaterialName.return_value = "existing"
+                # IO 只有焊球和端口属性，没有 GetDieProperty / SetDieProperty。
+                prop = Obj(GetSolderBallProperty=lambda: Obj(Clone=lambda: ball), SetSolderBallProperty=Mock())
+                self.chip.edbcomponent = Obj(SetComponentProperty=Mock())
+                self.chip._get_component_property_clone = lambda: prop
+                plan = edb._plan(self.db, self.task)
+                edb._set_ball(self.db, plan)
+                self.chip.edbcomponent.SetComponentProperty.assert_called_once_with(prop)
+                prop.SetSolderBallProperty.assert_called_once_with(ball)
+                ball.SetShape.assert_called_once_with(shape)
+                ball.SetMaterialName.assert_not_called()
+                self.chip.solder_ball_shape = ball.SetShape.call_args.args[0]
+                self.chip.solder_ball_diameter = ball.SetDiameter.call_args.args
+                self.chip.solder_ball_height = ball.SetHeight.call_args.args[0]
+                self.assertEqual(edb._read_ball(plan), dict(componentType="IO", shape=shape,
+                                 material="existing", dims_um=[410, mid, 360]))
+                self.chip.solder_ball_height *= 2
+                with self.assertRaisesRegex(ValueError, "焊球回读不符"):
+                    edb._read_ball(plan)
+
+    def test_ic_still_checks_die_but_no_solder_property_stops_before_write(self):
+        plan = edb._plan(self.db, self.task)
+        die = Obj(GetOrientation=lambda: "ChipDown", GetType=lambda: "FlipChip")
+        prop = Obj(GetDieProperty=lambda: die, Clone=Obj)
+        self.chip.edbcomponent = Obj(GetComponentProperty=lambda: prop, SetComponentProperty=Mock())
+        self.chip.solder_ball_shape = "spheroid"
+        self.chip.solder_ball_diameter = (410e-6, 450e-6)
+        self.chip.solder_ball_height = 360e-6
+        self.assertEqual(edb._read_ball(plan)["orientation"], "ChipDown")
+        die.GetOrientation = lambda: "ChipUp"
+        with self.assertRaisesRegex(ValueError, "朝向"):
+            edb._read_ball(plan)
+        self.chip.type = "Other"
+        self.db.core = Obj(Definition=Obj())
+        with self.assertRaisesRegex(ValueError, "不支持写入焊球"):
+            edb._set_ball(self.db, plan)
+        self.chip.edbcomponent.SetComponentProperty.assert_not_called()
+
+    def test_reopen_rejects_changed_component_type(self):
+        self.chip.type = "IO"
+        self.db.save.side_effect = lambda: setattr(self.chip, "type", "IC") or True
+        with patch.object(edb, "_open", side_effect=lambda *args: nullcontext(self.db)), \
+                patch.object(edb, "_set_ball"), patch.object(edb, "_set_holes"), patch.object(edb, "_preserved"), \
+                self.assertRaisesRegex(ValueError, "器件分类回读发生变化"):
+            edb.apply(Path("test.aedb"), self.task, "version")
+
     def test_preserves_existing_overrides_and_mixed_inputs(self):
         self.vias[5].get_hole_overrides.return_value = (True, None)
         self.inputs["component"].update(kind="bump", d1Um="61", heightUm="54")

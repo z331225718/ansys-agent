@@ -27,21 +27,21 @@ def rectangle(x, y, dx, dy, rotation=0):
 
 class FastPorts(unittest.TestCase):
     def setUp(self):
-        self.task = dict(p="TX+", n="TX-", refdes="U3", pPin="J2", nPin="K2", bbox=[0, 0, 4, 4],
-                         route="", modelInputs=dict(drill=dict(toLayer="L5"), component=dict(reference="GND"),
+        self.task = dict(p="TX+", n="TX-", refdes="J13", interface="连接器", pPin="J2", nPin="K2", bbox=[0, 0, 4, 4],
+                         route="", modelInputs=dict(drill=dict(toLayer="L5"), component=dict(kind="bga", reference="GND"),
                          trace=dict(mode="existing", reference="L4,L6", impedanceOhm="100", trim="auto")))
         self.app = Mock()
         self.ed = self.app.odesign.SetActiveEditor.return_value
         self.ex = self.app.odesign.GetModule.return_value
         self.ed.GetActiveUnits.return_value = "mil"
         self.ed.GetStackupLayerNames.return_value = ["L4", "L5", "L6"]
-        self.ed.GetComponentInfo.return_value = ["ComponentName=U3"]
+        self.ed.GetComponentInfo.return_value = ["ComponentName=J13", "ComponentType=IO"]
         self.polys = {"a": rectangle(1, 0, .2, 2, 1), "b": rectangle(2, 0, .2, 2)}
         self.nets = {"a": "TX+", "b": "TX-", "ground": "GND"}
         self.ed.FindObjects.side_effect = lambda field, value: (
             [*self.nets, "other-layer"] if value == "poly" else list(self.nets) if value == "L5" else [])
         self.ed.GetPolygon.side_effect = self.polys.__getitem__
-        self.coax = ["U3.K2.TX-", "U3.J2.TX+"]
+        self.coax = ["J13.K2.TX-", "J13.J2.TX+"]
         self.wave = ["Port7:TX-", "Port7:TX+"]
         self.names = []
         self.ex.GetAllPortsList.side_effect = lambda: list(self.names)
@@ -80,6 +80,8 @@ class FastPorts(unittest.TestCase):
     def test_create_reopen_and_compare_endpoint_centres(self):
         self.task["route"] = "L05"
         live = ports.apply(self.app, self.task)
+        self.ed.CreatePortsOnComponentsByNet.assert_called_once_with(
+            ["NAME:Components", "J13"], ["NAME:Nets", "TX+", "TX-"], "Port", "0", "0", "0")
         self.assertEqual([e["index"] for e in live["edges"]], [3, 0])
         args = self.ed.CreateEdgePort.call_args.args[0]
         self.assertEqual(args[2][3:], ["a", "edge:=", 3])

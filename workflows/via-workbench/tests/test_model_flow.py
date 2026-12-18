@@ -156,9 +156,9 @@ class ModelFlowTests(unittest.TestCase):
         self.assertEqual(restored["task"]["modelInputs"]["setup"]["sweepName"], "Sweep2")
         self.assertEqual(restored["task"]["steps"], [])
 
-    def board_target(self):
+    def board_target(self, refdes="U1", interface="BGA"):
         db = self.wb.read()
-        pins = {net: [dict(refdes="U1", pin=number, x=x, y=1, layer="L1")]
+        pins = {net: [dict(refdes=refdes, pin=number, x=x, y=1, layer="L1")]
                 for net, number, x in (("TX_P", "A1", 1), ("TX_N", "A2", 2),
                                        ("RX_P", "B1", 1.5), ("RX_N", "B2", 2.5))}
         raw = json.dumps(dict(nets=pins, layers=["L1"], design="fixture", bounds=[0, 0, 5, 5])).encode()
@@ -171,8 +171,31 @@ class ModelFlowTests(unittest.TestCase):
                                   jobId=job.name, indexSha256=hashlib.sha256(raw).hexdigest())
         self.wb.write(db)
         self.act("boardOpen", boardId="b1")
-        return self.act("boardTarget", boardId="b1", name="板端", refdes="U1", interface="BGA",
+        return self.act("boardTarget", boardId="b1", name="板端", refdes=refdes, interface=interface,
                         p="TX_P", n="TX_N", pPin="A1", nPin="A2", bbox=[0, 0, 4, 4])
+
+    def test_connector_target_keeps_identity_across_port_selection_and_handoff(self):
+        initial = self.board_target(refdes="J13", interface="连接器")
+        self.assertNotIn("component", initial["modelPlan"]["readyKeys"])
+        bga = dict(kind="bga", d1Um="250", dmaxUm="330", heightUm="260", reference="GND")
+        bump = dict(kind="bump", d1Um="85", heightUm="70", reference="GND")
+        hashes = []
+        for port in (bga, bump):
+            if port == bga:
+                state = self.act("modelImport", **inputs(component=dict(bga, model="")))
+            else:
+                state = self.act("modelInputs", key="component", values=bump)
+            info = sync.summary(workflow.Workbench(self.wb.root).state())
+            self.assertEqual((info["id"], info["refdes"], info["interface"]),
+                             (initial["task"]["id"], "J13", "连接器"))
+            self.assertEqual(info["modelInputs"]["component"], port)
+            self.assertIn("component", info["modelPlan"]["readyKeys"])
+            self.assertIn("component.kind", info["configHint"])
+            xml = ET.parse(state["modelPlan"]["xmlPath"]).find("component")
+            self.assertEqual({k: v for k, v in xml.attrib.items() if v}, port)
+            self.assertFalse(state["task"]["steps"])
+            hashes.append(info["modelInputHash"])
+        self.assertNotEqual(*hashes)
 
     def test_board_target_accepts_inputs_without_bypassing_native_cut(self):
         state = self.board_target()

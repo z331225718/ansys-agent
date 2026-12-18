@@ -117,6 +117,7 @@ def summary(state):
                 configHint=_config_hint(t, state["config"]))
     if phase == 0 and state.get("modelPlan"):
         info["configHint"] = ("建模只看 modelInputs、stackupFile 和 modelPlan，按当前步骤补齐缺项。"
+                              "第 5 步按 component.kind 选择 BGA 焊球或 Bump 凸点，保留器件原类型，勿从位号或目标界面推断。"
                               "建模 step 需附真实回读和当前 modelInputHash（如有）。Validate 后等待审模，禁止求解。")
         if t.get("modelInputs", {}).get("setup", {}).get("mode") == "serdes112g":
             info["configHint"] += ("端口配对后调用 fast_setup.apply 应用内置 112G SerDes 预设，无需索要设置。"

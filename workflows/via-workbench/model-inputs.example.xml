@@ -7,7 +7,8 @@
   <drill signalMm="0.20" groundMm="0.25" backdrill="bottom"
          toolMm="0.40" stubMil="8" toLayer="L5"/>
   <copper mode="keep"/>
-  <!-- BGA 尺寸用 µm。reference 填实际参考地网名。 -->
+  <!-- kind 按端口形式填 bga 或 bump，与器件类型无关。连接器也可选 bga。
+       尺寸用 µm，bump 省略 dmaxUm。reference 填实际参考地网名。 -->
   <component kind="bga" d1Um="450" dmaxUm="550" heightUm="400" reference="GND"/>
   <!-- 仅当原线宽已核实且切边规整时沿用。需要合成时改为 synthesize，
        补充 pitchMil（中心距）和 frequencyGHz，交给助手逐步处理。 -->

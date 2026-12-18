@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**1.7.0 · JobQueue 配置面板**　[下载离线包](downloads/HFSS-Via-Workbench-1.7.0.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装) · [连接服务器和启停调度](workflows/via-workbench/JOBQUEUE.md#使用配置面板)
+**1.7.1 · 器件端口独立选择**　[下载离线包](downloads/HFSS-Via-Workbench-1.7.1.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+[第 5 步](workflows/via-workbench/README.md#器件端口)按接触结构选 BGA 焊球或 Bump 凸点。例子中的 J13 可保留「连接器」并按图纸选 BGA。叠层 XML 材料名查找也已支持忽略大小写。
+
+**1.7.0 · [JobQueue 配置面板](workflows/via-workbench/JOBQUEUE.md#使用配置面板)**
 
 打开「任务总控 → JobQueue 配置」，输入 Master 地址与 API Token，即可测试连接、查看在线 Worker 和设置并发预算。令牌可由 Windows 当前用户加密保存。保存不会上传工程或启动求解。在面板另行确认「启动调度」后，工作台才会推进已授权且由 DSH 分派的优化计划。
 

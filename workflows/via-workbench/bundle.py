@@ -36,6 +36,8 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
+**1.7.1** [第 5 步器件端口](workflows/via-workbench/README.md#器件端口)按实际结构选 BGA 焊球或 Bump 凸点。连接器可保留原器件类型。叠层回读查找材料名时忽略大小写。
+
 **1.7.0** 在「任务总控 → JobQueue 配置」设置服务器和并发预算，测试连接后可查看在线 Worker。Windows 支持加密保存 API 令牌。保存不上传工程，只有在另行确认启动优化调度后，面板调度器才会推进已授权且由 DSH 分派的优化计划。参见[连接服务器与启停调度](workflows/via-workbench/JOBQUEUE.md#使用配置面板)。
 
 **1.6.2** 在[裁剪预览](workflows/via-workbench/README.md#裁剪预览中的地孔)中查看框内和框外 0.5 mm 内的 GND 孔。旧板地孔索引不全时，工作台会尝试用 PyEDB 只读补查整板。原有[删除板子和项目](workflows/via-workbench/README.md#删除板子和项目)功能保留。

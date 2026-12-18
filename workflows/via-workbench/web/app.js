@@ -895,6 +895,10 @@ function click(op,button){
         '先核对裁剪状态和 modelPlan。仅提示实际缺少的建模参数，等我确认后再执行。请勿修改模型或求解。':
         `请按我已保存的建模参数继续完成当前和后续就绪步骤。核对本任务 modelInputHash 为 ${t.modelInputHash}，与最新状态不符时停止。读取 modelInputs 和 stackupFile，核实叠层附件的路径和摘要。只在该目标 modeling 目录内的工作副本建模。逐步复查 modelPlan、当前节点和版本，只在真实回读后用 step 携带当前 modelInputHash 和 detail 同步结果。遇到缺项或参数冲突时暂停并告知我。最终保存 .aedt，完成端口核对与 Validate 后提交 version、model、validated 和证据，等我审模。禁止启动求解。`;
     }
+    if(initial&&!fast&&t.steps.length<5&&db.modelPlan.readyKeys.includes('component')){
+      const port={bga:'BGA 焊球',bump:'Bump 凸点'}[t.modelInputs?.component?.kind];
+      if(port)instruction+='\n第 5 步按已选的 '+port+'建模，保留器件原类型。';
+    }
     if(initial&&!fast&&db.modelPlan.readyKeys.includes('setup')&&modelInputs.usingPreset())
       instruction+='\n第七步使用内置 112G SerDes 预设（serdes112g），无需索取脚本或手填扫频参数。若已有求解设置冲突，请保留原设置并告知我。';
     const prompt=lead+'\n'+instruction;

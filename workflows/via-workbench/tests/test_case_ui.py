@@ -41,6 +41,51 @@ setImmediate(()=>{
 });
 """)
 
+    def test_j13_connector_selects_port_and_hands_off_without_reclassification(self):
+        self.check_client(r"""
+context.location.search='?agent=dsh&draft=1';
+context.window.parent={};
+context.window.addEventListener=()=>{};
+context.boards.handoff=()=>'J13 · 连接器';
+for(const file of ['web/model-inputs.js','web/app.js'])
+  vm.runInNewContext(fs.readFileSync(file,'utf8'),context);
+setImmediate(()=>{
+  const form=element('#mi-fields'),kind={value:'bga'};
+  element('#mi-root [data-action="mi-next"]').setAttribute=()=>{};
+  const inputs={kind,reference:{value:'GND'},d1Um:{value:'410'},dmaxUm:{value:'450'},heightUm:{value:'360'}};
+  form.elements={namedItem:name=>inputs[name]};
+  const max={dataset:{when:'kind:bga'}};
+  form.querySelectorAll=()=>[max];
+  const html=vm.runInNewContext(`
+    t={id:'case-J',phase:0,steps:[1,2,3,4],checks:[],mode:'active',refdes:'J13',interface:'连接器',
+       modelInputHash:'hash',modelInputs:{component:{kind:'bga',reference:'GND',d1Um:'410',dmaxUm:'450',heightUm:'360'}}};
+    db={revision:5,dag:{current:'model',currentStep:'model.component'},modeling:[1,2,3,4,'器件端口',6,7],
+        modelPlan:{readyKeys:['component'],issues:{}}};
+    const content=modelInputs.render(true);
+    modelInputs.bind();
+    content
+  `,context);
+  assert.match(html,/目标器件[^]*J13 · 连接器/);
+  assert.match(html,/端口形式[^]*value="bga" selected>BGA 焊球[^]*value="bump" .*?>Bump 凸点/);
+  assert.doesNotMatch(html,/value="connector"|name="model"/);
+  context.click('handoff');
+  assert.match(element('#modal').innerHTML,/第 5 步按已选的 BGA 焊球建模，保留器件原类型/);
+  element('#modal').close();
+  const switchTo=value=>{kind.value=value;kind.oninput();form.oninput()};
+  switchTo('bump');
+  assert.equal(max.hidden,true);
+  assert.equal(inputs.d1Um.value+inputs.heightUm.value,'');
+  inputs.d1Um.value='61';
+  switchTo('bga');
+  assert.equal(max.hidden,false);
+  assert.equal(inputs.d1Um.value,'410');
+  assert.equal(inputs.reference.value,'GND');
+  switchTo('bump');
+  assert.equal(inputs.d1Um.value,'61');
+  console.log('ok')
+});
+""")
+
     def test_optimization_copy(self):
         self.check_client("const embedded=false;\n" + OPT_CHECK)
 

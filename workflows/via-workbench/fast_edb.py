@@ -134,11 +134,11 @@ def _plan(db, task):
     inputs = task["modelInputs"]
     drill, comp = inputs["drill"], inputs["component"]
     _check(inputs["copper"]["mode"] == "keep", "铜皮需检查或等效接地，请先核对目标铜区及连接")
-    _check(comp["kind"] in ("bga", "bump"), "连接器模型需单独核对")
+    _check(comp.get("kind") in ("bga", "bump"), "请在第 5 步选择 BGA 焊球或 Bump 凸点")
     refdes, ref = task["refdes"], comp["reference"]
     signals = (task["p"], task["n"])
     c = db.components.instances.get(refdes)
-    _check(c is not None and c.type == "IC", f"未找到唯一 IC 器件 {refdes}")
+    _check(c is not None, f"未找到目标器件 {refdes}")
     layers = list(db.stackup.signal_layers)
     _check(c.placement_layer in (layers[0], layers[-1]), "请复核器件放置面")
     pins = c.pins
@@ -209,13 +209,20 @@ def _set_holes(plan):
 def _set_ball(db, plan):
     # 克隆器件属性以保留原有端口参考尺寸和材料。未定义材料时引用 AEDT solder，
     # 不由 set_solder_ball(material_name=...) 创建具有任意默认电导率的新材料。
-    c = plan["component"].edbcomponent
-    prop = c.GetComponentProperty().Clone()
-    die = prop.GetDieProperty().Clone()
+    component = plan["component"]
+    c = component.edbcomponent
+    # 优先用 PyEDB 的托管克隆，规避 EDB 2026.1 临时属性析构问题。
+    clone = getattr(component, "_get_component_property_clone", None)
+    prop = clone() if clone else c.GetComponentProperty().Clone()
     api = db.core.Definition
-    die.SetType(api.DieType.FlipChip)
-    die.SetOrientation(api.DieOrientation.ChipDown if plan["chip_down"] else api.DieOrientation.ChipUp)
-    prop.SetDieProperty(die)
+    _check(hasattr(prop, "GetSolderBallProperty") and hasattr(prop, "SetSolderBallProperty"),
+           f"{plan['refdes']} 的原生器件属性不支持写入焊球，请复核源板")
+    # 与 PyEDB set_solder_ball 一致，只有 IC 有芯片朝向。端口几何由第 5 步独立指定。
+    if component.type == "IC":
+        die = prop.GetDieProperty().Clone()
+        die.SetType(api.DieType.FlipChip)
+        die.SetOrientation(api.DieOrientation.ChipDown if plan["chip_down"] else api.DieOrientation.ChipUp)
+        prop.SetDieProperty(die)
     ball = prop.GetSolderBallProperty().Clone()
     d1, mid, height = [db.edb_value(f"{n}um") for n in plan["dims"]]
     ball.SetDiameter(d1, mid)
@@ -223,8 +230,26 @@ def _set_ball(db, plan):
     ball.SetShape(getattr(api.SolderballShape, plan["shape"]))
     if not ball.GetMaterialName():
         ball.SetMaterialName("solder")
-    prop.SetSolderBallProperty(ball)
+    _check(prop.SetSolderBallProperty(ball) is not False, "器件未接受焊球属性")
     _check(c.SetComponentProperty(prop) is not False, "写入焊球失败")
+
+
+def _read_ball(plan):
+    c = plan["component"]
+    diameter, height = c.solder_ball_diameter, c.solder_ball_height
+    _check(diameter and height is not None, f"{plan['refdes']} 焊球尺寸回读失败")
+    ball = dict(componentType=c.type, shape=str(c.solder_ball_shape), material=c.solder_ball_material,
+                dims_um=[round(float(v) * 1e6, 6) for v in (*diameter, height)])
+    _check(ball["shape"].lower() == plan["shape"].lower() and ball["material"]
+           and len(ball["dims_um"]) == len(plan["dims"])
+           and all(isclose(a, b, abs_tol=1e-5) for a, b in zip(ball["dims_um"], plan["dims"])),
+           f"器件焊球回读不符 {ball}")
+    if c.type == "IC":
+        die = c.edbcomponent.GetComponentProperty().GetDieProperty()
+        ball.update(orientation=str(die.GetOrientation()), die=str(die.GetType()))
+        _check(ball["die"] == "FlipChip" and ball["orientation"] == ("ChipDown" if plan["chip_down"] else "ChipUp"),
+               f"芯片类型或朝向回读不符 {ball}")
+    return ball
 
 
 def _position(v):
@@ -299,16 +324,7 @@ def _read(db, plan):
                        and isclose(hole["stub_mil"], float(d["stubMil"]), abs_tol=1e-8), "背钻回读不符")
         holes.append(hole)
 
-    c = plan["component"]
-    die = c.edbcomponent.GetComponentProperty().GetDieProperty()
-    ball = dict(shape=str(c.solder_ball_shape), material=str(c.solder_ball_material),
-                orientation=str(die.GetOrientation()), die=str(die.GetType()),
-                dims_um=[round(float(v) * 1e6, 6) for v in (*c.solder_ball_diameter, c.solder_ball_height)])
-    _check(ball["shape"].lower() == plan["shape"].lower() and ball["material"] and ball["die"] == "FlipChip"
-           and len(ball["dims_um"]) == len(plan["dims"])
-           and ball["orientation"] == ("ChipDown" if plan["chip_down"] else "ChipUp")
-           and all(isclose(a, b, abs_tol=1e-5) for a, b in zip(ball["dims_um"], plan["dims"])),
-           f"器件焊球回读不符 {ball}")
+    ball = _read_ball(plan)
     h = holes[0]
     drill = f"P/N 各 1 孔，主钻 {h['diameter_mm']:g} mm"
     if len(holes) > 2:
@@ -319,7 +335,9 @@ def _read(db, plan):
     else:
         drill += "，信号孔无背钻"
     dims = "/".join(f"{n:g}" for n in ball["dims_um"])
-    component = f"{plan['refdes']} {ball['shape']} 端径/中径/高 {dims} µm，{ball['material']}，{ball['orientation']}"
+    component = f"{plan['refdes']} ({ball['componentType']}) {ball['shape']} 端径/中径/高 {dims} µm，{ball['material']}"
+    if "orientation" in ball:
+        component += f"，{ball['orientation']}"
     primitives = _copper(db)
     copper = f"保留 {len(primitives)} 个版图图元，{sum(v[3] for v in primitives)} 个 void，需复核浮铜和回流路径"
     return dict(design=db.active_cell.GetName(), drill=drill, component=component, copper=copper,
@@ -333,12 +351,14 @@ def apply(aedb: Path, task: dict, version: str) -> dict:
             _stackup(db, task["stackupFile"])
         plan = _plan(db, task)
         before = _preserved(db, plan)
+        component_type = plan["component"].type
         material = plan["component"].solder_ball_material or "solder"
-        _set_holes(plan)
         _set_ball(db, plan)
+        _set_holes(plan)
         _check(db.save(), "PyEDB 保存失败")
     with _open(aedb, version, True) as db:
         plan = _plan(db, task)
+        _check(plan["component"].type == component_type, f"{plan['refdes']} 器件分类回读发生变化")
         _check(before == _preserved(db, plan), "非目标孔、网络、材料或铜皮回读发生变化，请复核副本")
         result = _read(db, plan)
         _check(result["ball"]["material"] == material, "焊球材料回读不符")
