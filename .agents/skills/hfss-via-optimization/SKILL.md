@@ -7,6 +7,16 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 一次处理已确认的一对 P/N、一个器件端和一个局部模型。**TDR 指导下一步，分段回损决定保留版，插损用于查异常。** 用中文报告。先读[工作流](WORKFLOW.md)，从有证据的最近一步继续。
 
+## 2.1.0 · 单案连续自动优化
+
+收到工程师从工作台发送的第 4 至 6 步自动优化授权后，保持同一会话循环至归档，沿用签收版和冻结配置，不逐轮询问。仅查看状态、初始建模和多案例总控不适用此授权。
+
+1. DSH 用 `via_workbench_status({})` 读当前单案，勿带 id 或认领。事件通过 `via_workbench_update({event:JSON字符串})` 提交，带最新顶层 id、revision。独立模式用草稿指定的 sync.py。执行前和回执后均回读，核对签收版本、冻结配置、周期、模式和权限。先在独立副本核实实际 design、setup、sweep，按授权草稿补齐并发送一次 `autoStart`。已有自动流程只续办原 runId。收到重复请求、超时或意外断开时先查状态，禁止重发旧事件。
+2. 只按 `autoNext` 操作。dispatch / check 时核实参数指向本机安装的 local_solve.py 或 via_queue.py 和本案，按 argv 参数数组执行，不拼接 shell 命令。首次先查，只有 PREPARED 或 WAITING 且本轮仍授权时追加 `--dispatch`。提交由脚本绑定，不另做 submit。对运行中作业每隔 15–60 秒查询原单，直至明确终态。不得全局调度、复制令牌或切换求解端。失败、状态不明、暂停、接手或授权变化即停下，保留作业与证据。
+3. SUCCEEDED 后先核实指定解与收敛，队列还须 fetched。按[原生取数](references/measurement.md)在同一解核实端口顺序、扫频、TDR 工况和时间窗，检查插损凹陷与回流。仅读求解副本，避免重新保存或改动结果文件。队列缺少的曲线或本机曲线导出到 autoNext.measurements 下的 channel.s4p 和 Diff1_TDR.csv。用 `autoRecord` 提交 autoNext 指定的实际依据。回损和 TDR 值由工作台从曲线计算。缺证据先从原解补取，禁止重新派发或用模拟曲线填补。
+4. autoTrial 时对照最佳版、出发版和最近轮次，按下文几何规则逐轮选择方向。仅复制 baseEntry 的 .aedt 和同名 .aedb 到 candidates/新版号 下，版号用英文字母、数字、下划线或短横线。用官方原生接口修改一项、量实铜和间距、保存重开并 Validate，关闭后按 autoNext 字段登记 `autoTrial`，确认新意图后回到第 2 项。达标或用尽预算后自动归档。仅在确认无可行调整时才可用 `autoFinish` 提交实测限制和停止原因，缺数据或工具报错不能作为提前归档理由。
+5. done 时汇报最佳版、指标、与目标的差距和证据位置。stop 时停止派发。此流程不用下文的逐项手动授权、prepare、submit 或手填 record。
+
 ## 1.9.1 · 每轮双图
 
 按[逐轮曲线](../../../workflows/via-workbench/OPTIMIZATION.md#逐轮曲线)核实入射端和单端端口映射。基线、试调都要保留 SDD11 和 SDD21 双轴图、原生 Diff1 TDR。手工 `record` 时，将队列未提供的文件放在本任务 `directory/measurements/<本轮子目录>/` 下，使用 `channel.s4p` 和 `Diff1_TDR.csv`，随事件传 `plotInputs`，含 `ports` 数组和 `folder` 子目录名。不得用 TDR 标量推造曲线。缺图时从同一已有解补导出，不重投。
@@ -27,7 +37,7 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 - **指定优化子会话**　仅调用一次 `via_workbench_opt_worker({})`，回报本案结果后停止。两种模式均不追加下方的单案工具调用或手工登记。
 - **核对交付**　逐案按 ID 报告模式、回执、试调轮数、保留版、交付证据及异常。模拟结果不可作真实交付。未确认时停止推进。如另行要求查状态，原根会话沿用原 `mode` 和 `cases`，仅将 `action` 改为 `"status"`。
 
-## 1.5.0 · JobQueue 托管
+## 1.5.0 · 手动流程的 JobQueue 托管
 
 在「任务总控 → 资源与队列」或用 DSH 的 `via_workbench_queue({})` 只读核对本机配额、等待原因、任务 ID、版号、作业号及模式。快速建模与托管求解共用 CPU、内存和许可预算。远端状态以最近一次对账为准。
 
@@ -57,7 +67,7 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 随附脚本只做离线预检和距离计算。联系 AEDT、读取结果、改几何时使用官方 PyAEDT-MCP、PyAEDT、PyEDB 或 AEDT 原生接口，按[接口与回读](references/native.md)核实当前版本和实际对象。
 
-## 接口与工作台交接
+## 手动流程的接口与工作台交接
 
 **手动分派**　每个子 Agent 在 `via_workbench_cases({action:"list"})` 中核对分配的任务 ID 和版本，使用 `via_workbench_cases({action:"claim",id,revision,owner})` 认领一项。之后每次调用 `via_workbench_status({id})` 都显式传 ID，核对 `ownsClaim`、本任务版本、授权和在途回执。手工登记 step 时附执行时的 `stepId=dag.currentStep`。只在本任务副本操作，各案分别核对预算和配置。确认已完成交接后按最新版本调用 `via_workbench_cases({action:"release",id,revision})`。分派不代表审模、配置或求解授权。对状态未明的外部作业停止推进并回报。
 

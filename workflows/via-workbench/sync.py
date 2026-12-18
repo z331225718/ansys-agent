@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from dag import queue_position
+from agent_run import ACTIONS
 from scoring import current_rounds
 
 
@@ -162,6 +163,12 @@ def summary(state):
         info["configHint"] = "快速建模进行中，请等待回执，禁止重复启动或逐步登记。"
     elif info.get("nativePlan", {}).get("available"):
         info["configHint"] = "使用 via_workbench_build 一次完成建模、回读及 Validate，随后等待人工审模。禁止求解。"
+    if phase in (3, 4, 5) and not state.get("caseId"):
+        info["roundStart"] = t.get("roundStart", 0)
+        info["setup"] = t.get("modelInputs", {}).get("setup")
+        if state.get("autoNext") and t.get("automation", {}).get("state") != "interrupted":
+            info.update(automation=t["automation"], autoNext=state["autoNext"], plotSources=state["plotSources"],
+                        next=state["autoNext"]["detail"], configHint="单案自动流程仅按本次授权和原冻结配置继续。")
     return info
 
 
@@ -172,12 +179,12 @@ def main():
     p.add_argument("--event",type=Path,help="记录本次事件，必须携带上次读取的 revision 与 id")
     a=p.parse_args()
     try:
-        require_action=("step","note","prepare","submit","record","abort")
+        require_action=("step","note","prepare","submit","record","abort", *ACTIONS)
         body=None
         if a.event:
             body=json.loads(a.event.read_bytes())
             if not isinstance(body,dict) or body.get("action") not in require_action:
-                p.error("此入口仅可登记 step、note、prepare、submit、record 和 abort，工程师在工作台确认审模与配置")
+                p.error("仅支持工作记录和已授权单案自动优化，审模与配置确认由工程师完成")
             current = call(a.port)
             task = current["task"]
             if (not task or body.get("id") != task["id"] or body.get("revision") != current["revision"]

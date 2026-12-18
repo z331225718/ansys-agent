@@ -1,0 +1,305 @@
+"""单案 Agent 的第 4–6 步。工具只推进有真实回执的轮次，派发与状态分开。"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import uuid
+
+import configs
+from evidence import evidence, require
+import layer_names
+import opt_curves
+import queue_config
+import result_storage
+import round_plots
+import scoring
+
+ACTIONS = ("autoStart", "autoTrial", "autoRecord", "autoFinish")
+BINDING = ("cycleId", "roundStart", "signed", "frozen", "frozenHash")
+
+
+def digest(entry):
+    import workflow
+    db = entry.with_suffix(".aedb") / "edb.def"
+    require(entry.is_absolute() and entry.suffix.lower() == ".aedt"
+            and all(p.resolve() == p and p.is_file() and p.stat().st_nlink == 1 and p.stat().st_size
+                    for p in (entry, db)), "请使用独立、完整且无链接的 .aedt 与配对 .aedb/edb.def")
+    require(not Path(str(entry) + ".lock").exists() and not (db.parent / "edb.lock").exists(),
+            "工程仍有锁，请核实原进程，勿强行清锁或重复求解")
+    return {p.relative_to(entry.parent).as_posix(): workflow.sha(p) for p in (entry, db)}
+
+
+def active(t):
+    return (t.get("automation") or {}).get("state") in ("running", "paused")
+
+
+def _queue_hash(queue):
+    return hashlib.sha256(json.dumps(queue, sort_keys=True).encode()).hexdigest()
+
+
+def _real_queue(root):
+    try:
+        q = queue_config.settings(root)
+    except (ValueError, OSError):
+        return None
+    return q if q["allowReal"] else None
+
+
+def queue_label(root):
+    q = _real_queue(root)
+    return q["server"] + " / " + q["queue"] if q else ""
+
+
+def _binding(t):
+    return {k: t[k] for k in BINDING}
+
+
+def _source(t):
+    version = t.get("resumeVersion") or t["signed"]
+    r = next((x for x in reversed(scoring.current_rounds(t)) if x["version"] == version), {})
+    return version, t["model"] if version == t["signed"] else r.get("entry"), r
+
+
+def _ready(t):
+    require(t["mode"] == "active" and t["phase"] in (3, 4) and t.get("signed")
+            and t.get("frozen") and t.get("frozenHash") and t.get("frozenValues"),
+            "请先签收工程并确认优化配置")
+    require(not (t["intent"] or t["submission"] or t["trial"]), "请先核对原作业或收尾当前试调，禁止重复启动")
+    require(t["phase"] == 3 or t["best"] and t.get("resumeVersion"), "缺少本周期的保留版或出发版")
+
+
+def _prompt(t, revision, queue=None):
+    run = t.get("automation") or {}
+    if active(t):
+        start = f"仅续办原自动流程 {run['runId']}，从 autoNext 核对原作业，严禁重新 autoStart 或重投。"
+        queue = run.get("queue")
+    else:
+        event = dict(action="autoStart", id=t["id"], revision=revision, **_binding(t),
+                     execution="jobqueue" if queue else "local")
+        if queue:
+            event.update(queueHash=_queue_hash(queue))
+        start = ("核实签收工程实际设计、设置与扫频后，补齐 design、setup、sweep 三个字符串并登记 "
+                 + json.dumps(event, ensure_ascii=False) + "。若首读版本与草稿不一致，停止并核对。")
+    where = "仅用已配置的 JobQueue " + queue["server"] + " 队列 " + queue["queue"] if queue else "仅用本机 PyAEDT"
+    return (f"我授权第 4 至 6 步连续自动优化，{where}。签收版 {t['signed']}，配置 {t['frozen']}，"
+            f"已用 {t['used']} / {t['frozenValues']['最大试调轮数']} 轮。只在本案独立副本操作，不改签收版。"
+            + start + "\n"
+            "在当前会话持续按 autoNext 执行至归档，不要求逐轮确认。没有基线就先跑第 0 轮，不占预算。"
+            "已登记的基线不要重跑。每次写入、改模及派发前复查状态。用 autoNext.argv 参数数组运行本轮脚本，"
+            "按状态决定是否追加 --dispatch。等待时定时查原单，不要盲重试。按真实证据核实收敛、端口、"
+            "扫频和 Diff1 原生 TDR，按 plotSources 从同一解只读补取缺少的曲线，不保存求解副本。按回损和 TDR 逐轮选方向、回读实铜并 Validate。"
+            "每次登记后重新读取 autoNext，达到目标或用尽预算由工作台自动归档。结束汇报最佳版、双图与残余风险。"
+            "暂停、接手、任务/授权/配置变化、异常或无可信结果时保留现场，说明原因，禁止代签、清锁、重复提交或虚构数据。")
+
+
+def plan(wb, db, t, owner):
+    running = active(t)
+    try:
+        previous = db.get("optimizations", {}).get(t["id"], {})
+        require(not owner and previous.get("state") in (None, "completed", "failed")
+                and previous.get("settled", True), "本案已有负责人或总控计划")
+        require(t["mode"] == "active" and not t.get("storageError") and not t.get("stale"),
+                "已暂停、接手或配置发生变化，先核对状态和原作业")
+        if running:
+            kind = "collect" if t["submission"] else "reconcile" if t["intent"] else "continue"
+            return dict(available=True, automatic=True, kind=kind, prompt=_prompt(t, db["revision"]),
+                        reason="自动优化已启动。原会话中断时才需要续办。")
+        _ready(t)
+    except ValueError as e:
+        return dict(available=False, automatic=running, kind="blocked", reason=str(e), prompt="")
+    p = dict(available=True, automatic=False, kind="start", prompt=_prompt(t, db["revision"]), reason="")
+    queue = _real_queue(wb.root)
+    if queue:
+        p.update(queuePrompt=_prompt(t, db["revision"], queue), queueLabel=queue["server"] + " / " + queue["queue"])
+    return p
+
+
+def next_action(wb, t):
+    run = t["automation"]
+    if run["state"] == "archived":
+        return dict(action="done", detail="优化已归档，汇报最佳版、指标和未达标项。")
+    if t["mode"] != "active" or run["state"] != "running" or t.get("storageError") or t.get("stale"):
+        return dict(action="stop", detail="停止自动操作，保留在途作业，核对状态。")
+    p = t["intent"] or t["submission"]
+    if not p:
+        version, entry, _ = _source(t)
+        return dict(action="autoTrial", autoRunId=run["runId"], baseVersion=version, baseEntry=entry,
+                    candidates=str(Path(t["directory"]) / "candidates"),
+                    remaining=t["frozenValues"]["最大试调轮数"] - t["used"],
+                    detail="从 baseEntry 复制独立候选到 candidates/<新版号>/，仅在新副本按配置改一项并回读 Validate。"
+                           "登记 autoTrial 带 autoRunId,baseVersion,version,entry(绝对路径),direction,preview,detail,"
+                           "kind(antiPad/nfp),layer,bridge,beforeMil,afterMil,limitMil,gapMil,netChanged=true,"
+                           "validated=true,readback。无可行几何时用 autoFinish 带 autoRunId,reason=limit,evidence,detail。")
+    remote = run["mode"] == "jobqueue"
+    script = "via_queue.py" if remote else "local_solve.py"
+    argv = [sys.executable, str(Path(__file__).with_name(script).resolve()), "--root", str(wb.root)]
+    if wb.project_root:
+        argv.extend(["--project-root", str(wb.project_root)])
+    if remote:
+        argv.append("baseline")
+    argv.extend(["--id", t["id"], "--intent", p["intentId"]])
+    return dict(action="check" if t["submission"] else "dispatch", argv=argv, autoRunId=run["runId"],
+                intentId=p["intentId"], jobId=p.get("jobId"),
+                measurements=str(Path(t["directory"]) / "measurements" / p["intentId"]),
+                detail="先原样运行 argv 对账。仅 PREPARED 或 WAITING 且仍在授权范围内才追加 --dispatch。"
+                       "派发后只查同一单，运行中等待。回读最新状态，仅 SUCCEEDED（队列须 fetched）后从同一解核对收敛和曲线。"
+                       "在 measurements 补齐 channel.s4p、Diff1_TDR.csv，登记 autoRecord 带 autoRunId,intentId,jobId,"
+                       "verified=true,converged=true,dip(插损凹陷布尔),evidence,result,direction,"
+                       "plotInputs={folder:本次intentId,ports:[输入P,输入N,输出P,输出N的编号]},tdrWindowPs=[起,止]。"
+                       "工作台自动计算指标并存双图。失败、状态不明、缺数据均禁止重投。")
+
+
+def _prepare(t, version, entry, detail):
+    import workflow
+    run = t["automation"]
+    entry_hash = digest(entry)
+    workflow.prepare(t, dict(version=version, detail=detail))
+    p = t["intent"]
+    p.update(autoRunId=run["runId"], autoBaseline=True, entry=str(entry), entryHash=entry_hash,
+             baselineDesign=run["design"], baselineSetup=run["setup"], baselineSweep=run["sweep"])
+    if run["mode"] == "jobqueue":
+        p["baselineQueue"] = run["queue"]
+    t["attempts"][-1].update(p)
+
+
+def _archive(t, reason):
+    import workflow
+    best = t["best"]
+    require(best and not (t["trial"] or t["submission"] or t["intent"]), "需有可恢复保留版且没有在途作业")
+    failed = [label for label, key in (("主频段", "mainOK"), ("高频段", "highOK")) if not best[key]]
+    risk = "、".join(failed) + "未达标" if failed else "两段回损达标"
+    report = dict(version=best["version"], entry=best.get("entry") or (t["model"] if not best["number"] else ""),
+                  used=t["used"], reason=reason, result=risk, evidence=best["evidence"], time=workflow.now())
+    workflow.log(t, "结束并归档", f"{reason} · 最佳版 {best['version']} · {risk} · 试调 {t['used']} 轮")
+    t["automation"].update(state="archived", archive=report)
+    t.update(phase=5, resumeVersion=best["version"], observation=None)
+
+
+def _decide(t):
+    best = t["best"]
+    if best["mainOK"] and best["highOK"]:
+        _archive(t, "达到两段回损目标")
+    elif t["used"] >= t["frozenValues"]["最大试调轮数"]:
+        _archive(t, "试调预算已用尽")
+
+
+def _start(wb, t, b):
+    import workflow
+    _ready(t)
+    require(not active(t) and all(b.get(k) == v for k, v in _binding(t).items()), "授权已变化或自动流程已启动")
+    mode = b.get("execution")
+    require(mode in ("local", "jobqueue"), "请指定本机或 JobQueue")
+    queue = None
+    if mode == "jobqueue":
+        queue = queue_config.settings(wb.root)
+        require(queue["allowReal"] and b.get("queueHash") == _queue_hash(queue), "真实队列未授权或设置已变化")
+    run = dict(**_binding(t), runId=uuid.uuid4().hex, state="running", mode=mode, queue=queue,
+               started=workflow.now(), design=evidence(b, "design", "设计"), setup=evidence(b, "setup", "设置"),
+               sweep=evidence(b, "sweep", "扫频"), signedHash=digest(Path(t["model"])))
+    require(not t.get("design") or run["design"] == t["design"], "请核实签收设计名称")
+    t["automation"] = run
+    workflow.log(t, "启动单案自动优化", f"{mode} · {t['signed']} · {t['frozen']} · {run['runId']}")
+    if t["phase"] == 3:
+        _prepare(t, t["signed"], Path(t["model"]), "授权从签收版本自动求解第 0 轮并优化至归档")
+    else:
+        _decide(t)
+        if t["phase"] == 4:
+            require(_source(t)[1], "出发版缺少可恢复的工程路径，请先核实该版")
+
+
+def _trial(t, b, folder):
+    import workflow
+    _ready(t)
+    version = evidence(b, "version", "候选版号")
+    base, source, row = _source(t)
+    require(t["phase"] == 4 and b.get("baseVersion") == base and source, "请从当前出发版建立候选")
+    require(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", version)
+            and not any(a["version"].casefold() == version.casefold() for a in t["attempts"]),
+            "请使用独立的新候选版号，仅限字母、数字、下划线和短横线")
+    entry = Path(evidence(b, "entry", "候选工程"))
+    require(entry.parent == folder / "candidates" / version and entry.resolve() == entry,
+            "候选必须在任务的 candidates/新版号 子目录中")
+    before = digest(Path(source))
+    require(before == (row.get("entryHash") or t["automation"]["signedHash"]), "出发工程已变化")
+    require(digest(entry)[entry.stem + ".aedb/edb.def"] != before[Path(source).stem + ".aedb/edb.def"],
+            "候选 EDB 与出发版相同，请先核实实铜变化")
+    t["adjustment"] = workflow.adjustment(b, t["frozenValues"])
+    if t.get("verification") != "reviewed":
+        names = [x["name"] for x in t.get("layers", []) if isinstance(x, dict) and x.get("name")]
+        t["adjustment"]["layer"] = layer_names.resolve(t["adjustment"]["layer"], names, label="物理层", required=False)
+    t["trial"] = [evidence(b, key, title) for key, title in zip(("direction", "preview", "detail"), workflow.TRIAL)]
+    for title, detail in zip(workflow.TRIAL, t["trial"]):
+        workflow.log(t, title, detail)
+    _prepare(t, version, entry, "自动优化已核实实铜与 Validate，授权本轮单次求解")
+
+
+def _record(wb, db, t, b):
+    import workflow
+    p = t["submission"]
+    run = t["automation"]
+    require(p and p["autoRunId"] == run["runId"] and all(b.get(k) == p[k] for k in ("intentId", "jobId"))
+            and p["snapshot"] == t["frozen"] and p["cycleId"] == t["cycleId"], "请核对本次提交回执和作业编号")
+    require(b.get("converged") is True and b.get("verified") is True and type(b.get("dip")) is bool,
+            "请核实收敛、插损凹陷、端口与观测工况")
+    require(digest(Path(p["entry"])) == p["entryHash"], "派发的原始工程已变化")
+    job = db.get("queueJobs", {}).get(p["intentId"])
+    extra = {}
+    if run["mode"] == "jobqueue":
+        require(job and job.get("fetched") and p.get("queueMode") == "real" and p.get("queueTerminal") == "SUCCEEDED"
+                and job["autoRunId"] == run["runId"] and str(job["jobId"]) == p["jobId"], "真实队列作业尚未成功取回")
+    else:
+        import local_solve
+        require(not job, "本机作业与队列记录冲突")
+        extra["solveEntry"] = str(local_solve.completed(wb, t))
+    m, plots = round_plots.automatic(wb, db, t, b.get("plotInputs"), b.get("tdrWindowPs"))
+    if t["phase"] == 4:
+        base = _source(t)[2]
+        require(p["baseVersion"] == t["resumeVersion"] and len(t["trial"]) == 3 and base, "出发版或试调进度已变化")
+        for old in scoring.current_rounds(t):
+            if old.get("matrixHash"):
+                # 重新评级后只允许门限不同，频点、端口和参考阻抗仍须与原版一致。
+                limits = ("主频段门限", "主频段比较符", "高频段门限", "高频段比较符")
+                criteria = {**old["criteria"], **{k: m["criteria"][k] for k in limits}}
+                opt_curves.compare(dict(old, criteria=criteria), m)
+                require(old["tdrWindow"] == m["tdrWindow"], "请使用相同的 TDR 观察窗")
+        m["flatter"] = (type(base.get("tdrRipple")) in (float, int) and m["tdrRipple"] < base["tdrRipple"])
+        t["trial"].append(evidence(b, "evidence", "收敛与取数依据"))
+        workflow.log(t, workflow.TRIAL[3], t["trial"][-1])
+    data = {k: b.get(k) for k in ("verified", "dip", "evidence", "result", "direction")}
+    scoring.record(t, dict(data, version=p["version"], **m), dict(values=t["frozenValues"]))
+    r = t["rounds"][-1]
+    r.update(m, autoRunId=run["runId"], execution=run["mode"], entry=p["entry"], entryHash=p["entryHash"],
+             tdrWindowPs=b["tdrWindowPs"], **extra)
+    workflow.close_attempt(t, "recorded", r["decision"])
+    round_plots.save(wb.root, t, r, plots, job)
+    result_storage.schedule(db, t)
+    _decide(t)
+
+
+def advance(wb, db, t, b):
+    import workflow
+    require(t["mode"] == "active" and t["phase"] in (3, 4), "流程已暂停、接手或结束")
+    require(db.get("optimizations", {}).get(t["id"], {}).get("settled", True), "本案总控计划尚未收尾")
+    folder, trusted = wb.locations(t)
+    c = configs.inspect_config(folder, trusted)
+    require(c["ready"] and c["snapshot"] == t["frozen"] and c["hash"] == t["frozenHash"]
+            and c["values"] == t["frozenValues"], "配置已变化，先核实原作业和配置，勿重投")
+    workflow.check_source(t, Path(t["model"]))
+    op = b["action"]
+    if op == "autoStart":
+        return _start(wb, t, b)
+    run = t.get("automation") or {}
+    require(run.get("state") == "running" and run["runId"] == b.get("autoRunId")
+            and all(run[k] == v for k, v in _binding(t).items()), "自动优化授权已变化，请核对本案状态")
+    require(digest(Path(t["model"])) == run["signedHash"], "签收工程已变化")
+    if op == "autoRecord":
+        return _record(wb, db, t, b)
+    if op == "autoTrial":
+        if run["mode"] == "jobqueue":
+            require(queue_config.settings(wb.root) == run["queue"], "队列设置已变化，请先核对")
+        return _trial(t, b, folder)
+    require(op == "autoFinish" and t["phase"] == 4 and b.get("reason") == "limit", "只有无可行候选时可提前停止")
+    _archive(t, "已达可行调整边界 · " + evidence(b, "detail", "停止原因") + " · " + evidence(b, "evidence", "实测限制依据"))

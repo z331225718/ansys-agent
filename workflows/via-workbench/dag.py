@@ -217,7 +217,7 @@ def project(task, config, phases, modeling, trial):
             detail = (f"第 0 轮已登记 {task['submission']['jobId']}，按原快照 {task['frozen'][:8]} 取数或中断，"
                       "不占试调预算，请勿重复派发。")
         else:
-            detail = "已有可信基线可直接登记。需新求解时先核实授权，登记派发意图。第 0 轮不占试调预算。"
+            detail = "交给 Agent 自动跑第 0 轮、登记基线并优化至归档。第 0 轮不占试调预算。已有可信结果也可手动补录。"
     elif focus == 4:
         number, step, status, detail = _trial_position(task, trial)
     else:
@@ -241,6 +241,16 @@ def project(task, config, phases, modeling, trial):
     managed = queue_position(task)
     if managed:
         item["label"], detail = managed
+    if focus in (3, 4) and (task.get("automation") or {}).get("state") == "running":
+        if task.get("submission"):
+            item["label"] = "自动核对作业与取数"
+            detail = "Agent 跟踪原作业 " + task["submission"]["jobId"] + "，核实同一解后自动计分。请勿重复提交。"
+        elif task.get("intent"):
+            item["label"] = "自动核对与派发"
+            detail = "Agent 将核对并推进本轮唯一作业。可暂停后续步骤或接手。"
+        else:
+            item["label"] = "自动试调"
+            detail = "Agent 从 " + task["resumeVersion"] + " 的独立副本继续，达到目标或用尽预算后自动归档。"
     headline = f"{phases[focus]} · {item['label']}"
     if focus == 4:
         headline = "试调预算已用尽" if status == "blocked" and step == 0 else f"第 {number} 轮 · {item['label']}"

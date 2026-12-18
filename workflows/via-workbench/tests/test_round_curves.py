@@ -12,7 +12,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 with patch.dict(sys.modules), patch.object(sys, "path", [str(HERE), str(HERE.parent), *sys.path]):
     from test_opt_curves import block, sample
-    from round_curves import frequency, tdr
+    from round_curves import frequency, measure_tdr, tdr
 
 
 PORTS = [1, 2, 3, 4]
@@ -115,6 +115,43 @@ class RoundCurvesTests(unittest.TestCase):
             with self.subTest(tail=tail), self.assertRaises(ValueError):
                 self.csv.write_text(f"Time [s],Diff1_TDR [ohm]\n0,90\n{tail}")
                 tdr(self.csv)
+
+    def test_tdr_measurement_uses_original_samples_before_plot_compaction(self):
+        n = 8000
+        self.csv.write_text("Time [ps],Diff1_TDR [ohm]\n" +
+                            "".join(f"{i},{94 if i % 4 == 0 else 86}\n" for i in range(n)))
+        scores, points = measure_tdr(self.csv, [-0.0, n-1], 90)
+        self.assertLessEqual(len(points), 1000)
+        self.assertEqual(points, tdr(self.csv))
+        self.assertEqual(scores["tdrWindow"], "0–7999 ps")
+        self.assertAlmostEqual(scores["tdrOffset"], -2)
+        self.assertAlmostEqual(scores["tdrRipple"], math.sqrt(12))
+
+    def test_tdr_irregular_time_weighted_window_and_target(self):
+        self.csv.write_text("Time [ns],Diff1_TDR [ohm]\n-1,10\n-.0015,88\n0,92\n.0045,96\n1,20\n")
+        # 窗内三点按相邻时间分配权重 1:4:3，均值 93 Ω，偏移以目标 85 Ω 为准。
+        result, points = measure_tdr(self.csv, [-1.5, 4.5], 85)
+        self.assertEqual(len(points), 5)
+        self.assertEqual(result["tdrWindow"], "-1.5–4.5 ps")
+        self.assertAlmostEqual(result["tdrOffset"], 8)
+        self.assertAlmostEqual(result["tdrRipple"], math.sqrt(7))
+        self.csv.write_text("Time [s],Diff1_TDR [ohm]\n31e-12,88\n61e-12,92\n")
+        scores, _ = measure_tdr(self.csv, [31, 61], 90)
+        self.assertEqual(scores, dict(tdrWindow="31–61 ps", tdrOffset=0, tdrRipple=2))
+
+    def test_measurement_requires_covered_window_and_at_least_two_raw_samples(self):
+        source = "Time [ps],Diff1_TDR [ohm]\n0,90\n5,91\n10,89\n"
+        self.csv.write_text(source)
+        for window in (None, "0–10 ps", [0], [0, 10, 20], [0, True], [0, math.nan], [0, math.inf],
+                       [10, 0], [0, 0], [-1, 10], [0, 11], [2, 4], [4, 6]):
+            with self.subTest(window=window), self.assertRaisesRegex(ValueError, "时间窗"):
+                measure_tdr(self.csv, window, 90)
+        for target in (None, 0, False, -1, math.inf, math.nan):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "阻抗"):
+                measure_tdr(self.csv, [0, 5], target)
+        self.csv.write_text(source + "11,invalid\n")
+        with self.assertRaises(ValueError):
+            measure_tdr(self.csv, [0, 5], 90)
 
     def test_tdr_at_limit_and_peak_preservation(self):
         for n in (1000, 18001):

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import uuid
 
+import agent_run
 import board_ground
 import board_impedance
 import board_jobs
@@ -613,6 +614,12 @@ class Workbench:
         if not scoped:
             import via_queue
             context["queue"] = via_queue.dashboard(self.root, db)
+            if task and task["phase"] == 2 and c.get("ready") and not owner:
+                context["autoQueueLabel"] = agent_run.queue_label(self.root)
+            if task and task["phase"] in (3, 4):
+                context["baselinePlan"] = agent_run.plan(self, db, task, owner)
+            if task and task.get("automation"):
+                context["autoNext"] = agent_run.next_action(self, task)
         return dict(**context, resourceRoot=str(self.root.resolve()), owner=owner, task=task, config=c, modelPlan=plan,
                     nativePlan=native, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
                     canPickProjectPath=sys.platform == "win32",
@@ -659,6 +666,7 @@ class Workbench:
         import optimizer
         optimizer.guard(db, ident, op)
         if op == "caseClaim":
+            require(not agent_run.active(task), "本案正在自动优化，请先由工程师接手")
             folder, _ = self.locations(task)
             require(not fast_model.progress(folder), "正在建模，请核对原作业后再认领")
             log(task, "认领任务", cases.holder(db, ident))
@@ -808,7 +816,15 @@ class Workbench:
             if task.get("boardId"):
                 require(task["boardId"] == db["boardId"] == body.get("boardId", db["boardId"]),
                         "任务和源板不一致，请重新选择任务")
+            if op in agent_run.ACTIONS:
+                agent_run.advance(self, db, task, body)
+                db["revision"] += 1
+                self.write(db)
+                if op == "autoRecord":
+                    result_storage.sweep(self, db)
+                return self.state()
             if op == "deleteTask":
+                require(not agent_run.active(task), "本案正在自动优化，请先接手")
                 import capacity
                 require(not any(entry["id"] == task["id"] for entry in capacity.snapshot(self.root)["entries"]),
                         "任务正在排队或占用资源，请先核对作业再删除")
@@ -865,6 +881,7 @@ class Workbench:
         for key in sorted(task_ids):
             task = db["tasks"][key]
             try:
+                require(not agent_run.active(task), "本案正在自动优化，请先接手")
                 require(key not in db.get("claims", {}), "请先核对进度并交还已认领的任务")
                 optimizer.guard(db, key, body["action"])
                 plan = db.get("optimizations", {}).get(key)
@@ -920,10 +937,13 @@ class Workbench:
         if op in ("pause","manual","resume"):
             require((op=="resume") == (t["mode"]!="active"), "当前状态不支持此操作")
             detail = text(b, "detail", "交接或复核说明", t["mode"]!="manual")
+            if agent_run.active(t):
+                t["automation"]["state"] = {"pause":"paused", "manual":"interrupted", "resume":"running"}[op]
             t["mode"] = {"pause":"paused","manual":"manual","resume":"active"}[op]
             log(t, {"pause":"暂停后续","manual":"工程师接手","resume":"恢复工作"}[op],detail or PHASES[phase])
             return
         require(t["mode"]=="active","暂停或接手期间请先恢复工作")
+        require(not agent_run.active(t), "自动优化中，请先接手再手动处理，切勿重复派发")
         folder, model = self.locations(t)
         pending = t["intent"] or t["submission"]
         if pending:

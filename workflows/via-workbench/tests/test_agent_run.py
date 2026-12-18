@@ -1,0 +1,248 @@
+"""单案自动优化合成联测。不连接服务器、启动 AEDT 或使用真实板卡。"""
+import base64
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parents[1]
+with patch.object(sys, "path", [str(HERE), str(HERE / "tests"), *sys.path]):
+    from test_via_queue import act, fixture, Fake, Manager, config_xml, plot_fixture
+    import workflow
+    import sync
+    import agent_run
+    import local_solve
+
+
+class AutoTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "records"
+        self.wb = workflow.Workbench(self.root)
+        self.entry = self.root / "signed" / "test.aedt"
+        fixture(self.entry)
+        project = self.root.parent / "projects"
+        project.mkdir()
+        s = act(self.wb, "new", name="合成", project="测试", projectPath=str(project),
+                refdes="J1", interface="BGA", p="TEST_P", n="TEST_N", route="L7", pins="A1,A2",
+                design="Test", model=str(self.entry), version="R1", reviewed=True, evidence="合成测试签收")
+        self.ident = s["task"]["id"]
+        self.client = Fake()
+        self.config = self.root / "jobqueue.local.json"
+        self.config.write_text(json.dumps(dict(server=self.client.server, allowReal=True)))
+        self.manager = Manager(self.root, client=self.client)
+        self.freeze()
+
+    def freeze(self, limit=-20, budget=4):
+        data = base64.b64encode(config_xml(limit_db=limit, max_trials=budget)).decode()
+        upload = act(self.wb, "upload", filename="config.xml", data=data)
+        act(self.wb, "freeze", hash=upload["config"]["hash"])
+
+    def info(self):
+        return sync.summary(self.wb.state())
+
+    def event(self, queue=True):
+        plan = self.wb.state()["baselinePlan"]
+        self.assertTrue(plan["available"])
+        draft = plan["queuePrompt" if queue else "prompt"]
+        event = json.JSONDecoder().raw_decode(draft[draft.index('{"action"'):])[0]
+        return dict(event, design="Test", setup="Setup1", sweep="Sweep")
+
+    def start(self, queue=True):
+        return self.wb.act(self.event(queue))
+
+    def dispatch(self):
+        info = self.info()
+        ticket = info["intent"]["intentId"]
+        self.assertEqual(info["autoNext"]["argv"][-1], ticket)
+        run = self.manager.baseline
+        self.assertEqual(run(self.ident, ticket)["state"], "PREPARED")
+        self.assertEqual(run(self.ident, ticket, dispatch=True)["state"], "QUEUED")
+        count = len(self.client.jobs)
+        self.assertEqual(run(self.ident, ticket, dispatch=True)["state"], "QUEUED")
+        self.assertEqual(len(self.client.jobs), count)
+        self.client.jobs[count]["status"] = "SUCCEEDED"
+        self.assertTrue(run(self.ident, ticket)["fetched"])
+        self.assertEqual(self.info()["autoNext"]["action"], "check")
+
+    def measurements(self, scale=1):
+        info = self.info()
+        pending = info["submission"]
+        folder = Path(info["autoNext"]["measurements"])
+        folder.mkdir(parents=True, exist_ok=True)
+        plots = plot_fixture.inputs()
+        s4p = base64.b64decode(plots["s4p"]).decode()
+        if scale != 1:
+            lines = s4p.splitlines()
+            for i in range(1, len(lines)):
+                row = lines[i].split()
+                col = [1, 2, 4, 6][(i-1) % 4]
+                row[col] = str(float(row[col]) * scale)
+                lines[i] = " ".join(row)
+            s4p = "\n".join(lines) + "\n"
+        (folder / "channel.s4p").write_text(s4p, encoding="ascii")
+        (folder / "Diff1_TDR.csv").write_bytes(base64.b64decode(plots["tdr"]))
+        return dict(autoRunId=info["automation"]["runId"], intentId=pending["intentId"], jobId=pending["jobId"],
+                    verified=True, converged=True, dip=False, evidence="合成收敛回执", result="合成观察窗已核实",
+                    direction="核对回流", tdrWindowPs=[10, 80], plotInputs=dict(folder=folder.name, ports=plots["ports"]))
+
+    def trial(self, version="R2", **override):
+        next_step = self.info()["autoNext"]
+        entry = Path(next_step["candidates"]) / version / "variant.aedt"
+        fixture(entry)
+        (entry.with_suffix(".aedb") / "edb.def").write_bytes(version.encode())
+        args = dict(autoRunId=next_step["autoRunId"], baseVersion=next_step["baseVersion"], version=version,
+                    entry=str(entry), direction="调整开窗", preview="合成净距", detail="合成回读",
+                    kind="antiPad", layer="L2", beforeMil=8, afterMil=9, limitMil=10, gapMil=4,
+                    netChanged=True, validated=True, readback="合成回读与校验")
+        return act(self.wb, "autoTrial", **dict(args, **override))
+
+    def test_baseline_trial_archive_without_manual_events(self):
+        s = self.start()
+        self.assertEqual(s["task"]["intent"]["number"], 0)
+        self.assertEqual(s["task"]["used"], 0)
+        self.dispatch()
+        s = act(self.wb, "autoRecord", **self.measurements(), main=-99, high=-99)
+        self.assertEqual(s["task"]["phase"], 4)
+        self.assertGreater(s["task"]["best"]["main"], -20)
+        self.assertEqual(s["autoNext"]["baseEntry"], str(self.entry))
+        self.assertEqual(s["task"]["used"], 0)
+        self.trial()
+        self.dispatch()
+        s = act(self.wb, "autoRecord", **self.measurements(.5))
+        self.assertEqual(s["dag"]["status"], "archived")
+        self.assertEqual(s["autoNext"]["action"], "done")
+        t = s["task"]
+        self.assertEqual((t["phase"], t["used"], t["automation"]["archive"]["version"]), (5, 1, "R2"))
+        self.assertEqual(len(self.client.jobs), 2)
+        self.assertEqual([r["number"] for r in t["rounds"]], [0, 1])
+        for r in t["rounds"]:
+            self.assertTrue((self.root / "round-plots" / (r["plotHash"]+".json")).is_file())
+
+    def test_local_auto_baseline_then_candidate_keeps_only_best_copy_results_and_both_plots(self):
+        def solve(entry, row, mark, recheck):
+            recheck()
+            mark(desktopPid=123456789, step="合成求解")
+            entry.write_bytes(b"saved solved copy")
+            result = entry.with_suffix(".aedtresults")
+            (result / "nested").mkdir(parents=True)
+            (result / "data").write_bytes(b"synthetic")
+
+        def dispatch():
+            ticket = self.info()["intent"]["intentId"]
+            args = self.wb, self.ident, ticket
+            self.assertEqual(local_solve.run(*args, dispatch=True)["state"], "RUNNING")
+            self.assertEqual(local_solve._worker(*args), 0)
+            return ticket
+
+        with patch.object(local_solve, "_spawn", return_value=os.getpid()) as spawn, \
+             patch.object(local_solve, "_native", side_effect=solve), \
+             patch.object(local_solve.capacity, "running", side_effect=lambda pid: pid == os.getpid()):
+            self.start(queue=False)
+            baseline = dispatch()
+            state = act(self.wb, "autoRecord", **self.measurements())
+            self.assertEqual(state["resultStorage"][baseline]["state"], "kept")
+            self.assertEqual(state["task"]["used"], 0)
+            self.trial()
+            trial = dispatch()
+            state = act(self.wb, "autoRecord", **self.measurements(.5))
+            self.assertEqual(spawn.call_count, 2)
+        self.assertFalse(self.client.jobs)
+        self.assertEqual(state["dag"]["status"], "archived")
+        self.assertEqual(state["task"]["automation"]["archive"]["version"], "R2")
+        self.assertEqual(state["resultStorage"][baseline]["state"], "removed")
+        self.assertEqual(state["resultStorage"][trial]["state"], "kept")
+        self.assertEqual(set(state["roundPlots"]), {baseline, trial})
+        for row in state["task"]["rounds"]:
+            entry = Path(row["solveEntry"])
+            self.assertTrue(entry.is_file() and Path(row["entry"]).is_file())
+            self.assertEqual(entry.with_suffix(".aedtresults").exists(), row["version"] == "R2")
+
+    def test_successful_baseline_needs_zero_trials(self):
+        self.start()
+        self.dispatch()
+        t = act(self.wb, "autoRecord", **self.measurements(.5))["task"]
+        self.assertEqual((t["phase"], t["used"], t["best"]["version"]), (5, 0, "R1"))
+
+    def test_pause_and_manual_revoke(self):
+        s = self.start(False)
+        t = s["task"]
+        self.assertIn("local_solve.py", str(self.info()["autoNext"]["argv"]))
+        with self.assertRaises(ValueError):
+            act(self.wb, "submit", intentId=t["intent"]["intentId"], version="R1", jobId="fake", detail="合成")
+        act(self.wb, "pause")
+        self.assertEqual(self.info()["autoNext"]["action"], "stop")
+        act(self.wb, "resume")
+        self.assertEqual(self.info()["intent"], t["intent"])
+        act(self.wb, "manual")
+        act(self.wb, "resume", detail="人工复核")
+        self.assertNotIn("autoNext", self.info())
+        with self.assertRaises(ValueError):
+            act(self.wb, "autoRecord", autoRunId=t["automation"]["runId"])
+        act(self.wb, "abort", notSubmitted=True, detail="未提交")
+        self.assertEqual(self.wb.state()["baselinePlan"]["kind"], "start")
+
+    def test_source_config_and_wrong_run_block(self):
+        event = self.event()
+        with self.assertRaises(ValueError):
+            self.wb.act(dict(event, signed="other"))
+        self.config.write_text(json.dumps(dict(server=self.client.server, queue="high", allowReal=True)))
+        with self.assertRaises(ValueError):
+            self.wb.act(event)
+        self.start()
+        with self.assertRaises(ValueError):
+            act(self.wb, "autoRecord", autoRunId="old")
+        self.dispatch()
+        data = self.measurements()
+        self.entry.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "签收工程"):
+            act(self.wb, "autoRecord", **data)
+        self.assertFalse(self.info()["rounds"])
+
+    def test_missing_or_reused_data_does_not_score_or_retry(self):
+        self.start()
+        self.dispatch()
+        data = self.measurements()
+        for change in (dict(jobId="wrong"), dict(converged=False), dict(dip=True), dict(verified=False)):
+            with self.assertRaises(ValueError):
+                act(self.wb, "autoRecord", **dict(data, **change))
+        act(self.wb, "autoRecord", **data)
+        with self.assertRaises(ValueError):
+            act(self.wb, "autoRecord", **data)
+        with self.assertRaises(ValueError):
+            self.trial("Rbad", validated=False)
+        self.trial()
+        self.dispatch()
+        with self.assertRaisesRegex(ValueError, "相同"):
+            act(self.wb, "autoRecord", **self.measurements())
+        with self.assertRaisesRegex(ValueError, "观察窗"):
+            act(self.wb, "autoRecord", **dict(self.measurements(.7), tdrWindowPs=[20, 80]))
+        self.assertEqual(self.info()["used"], 1)
+        self.assertEqual(len(self.client.jobs), 2)
+        self.assertEqual(self.info()["best"], "R1")
+
+    def test_budget_archives_best_without_claiming_target(self):
+        self.freeze(budget=3)
+        self.start()
+        for i in range(4):
+            if i:
+                self.trial("V"+str(i))
+            self.dispatch()
+            t = act(self.wb, "autoRecord", **self.measurements([1, .9, 1.2, 1.3][i]))["task"]
+        self.assertEqual((t["phase"], t["best"]["version"], t["used"]), (5, "V1", 3))
+        self.assertIn("未达标", t["automation"]["archive"]["result"])
+
+    def test_existing_baseline_is_never_resubmitted(self):
+        act(self.wb, "record", version="R1", verified=True, main=-15, mainFreq=20, high=-9, highFreq=33,
+            result="合成基线", direction="复核回流", evidence="合成结果", plotInputs=plot_fixture.inputs())
+        s = self.start()
+        self.assertEqual(s["autoNext"]["action"], "autoTrial")
+        self.assertEqual(s["task"]["attempts"], [])
+        s = act(self.wb, "autoFinish", autoRunId=s["task"]["automation"]["runId"], reason="limit",
+                evidence="合成间距已达上限", detail="无可用候选")
+        self.assertEqual(s["task"]["phase"], 5)
+        self.assertEqual(len(self.client.jobs), 0)

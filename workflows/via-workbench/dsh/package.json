@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-via-workbench",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "HFSS 3D Layout 过孔优化工作台和任务 DAG",
   "private": true,
   "type": "module",

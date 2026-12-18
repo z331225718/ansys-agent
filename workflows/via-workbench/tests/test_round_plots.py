@@ -1,5 +1,6 @@
 """仅合成证据。验证补交原生曲线、归属、留存与人工登记边界。"""
 import base64
+from hashlib import sha256
 from pathlib import Path
 import sys
 import unittest
@@ -12,7 +13,7 @@ with patch.object(sys, "path", [str(HERE), str(HERE.parent), *sys.path]):
     import optimizer
     import round_plots
     import workflow
-    from test_via_queue import act
+    from test_via_queue import act, prepared
 
 
 class PlotTests(unittest.TestCase):
@@ -21,6 +22,75 @@ class PlotTests(unittest.TestCase):
         self.h.setUp()
         self.addCleanup(self.h.doCleanups)
         self.wb, self.root = self.h.wb, self.h.root
+
+    def _submitted(self, candidate=False):
+        root = self.root.parent / ("trial" if candidate else "baseline")
+        _, _, ticket, version, _ = prepared(root, "A", candidate=candidate)
+        wb = workflow.Workbench(root)
+        task = act(wb, "submit", intentId=ticket, version=version, jobId="17", detail="合成回执")["task"]
+        folder = Path(task["directory"]) / "measurements" / ticket
+        folder.mkdir(parents=True)
+        inputs = plot_fixture.inputs()
+        (folder / "channel.s4p").write_bytes(base64.b64decode(inputs["s4p"]))
+        (folder / "Diff1_TDR.csv").write_bytes(base64.b64decode(inputs["tdr"]))
+        return wb, task, folder, dict(folder=ticket, ports=inputs["ports"])
+
+    def test_automatic_measurement_of_submitted_baseline_and_candidate_never_writes(self):
+        for candidate in (False, True):
+            wb, task, folder, inputs = self._submitted(candidate)
+            before = wb.read()
+            values = task["frozenValues"]
+            scores, plots = round_plots.automatic(wb, wb.read(), task, inputs, [10, 80])
+            expected = harness.opt_curves.evaluate(folder / "channel.s4p", values, ports=inputs["ports"])
+            self.assertEqual({key: scores[key] for key in expected}, expected)
+            self.assertEqual(scores["tdrWindow"], "10–80 ps")
+            self.assertAlmostEqual(scores["tdrOffset"], 6235/70 - values["目标差分阻抗"])
+            self.assertEqual(plots["curveHash"], expected["curveHash"])
+            self.assertEqual(plots["tdrHash"], sha256((folder / "Diff1_TDR.csv").read_bytes()).hexdigest())
+            self.assertEqual(plots["tdrOrigin"], "manual")
+            self.assertEqual(wb.read(), before)
+
+    def test_automatic_disallows_mismatched_folder_overrides_and_mock(self):
+        wb, task, folder, inputs = self._submitted()
+        for data in (None, {}, dict(inputs, folder="../bad"), dict(inputs, folder="old"),
+                     dict(inputs, ports=[1, 1, 3, 4]), dict(inputs, s4p="manual"), dict(inputs, main=-20)):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                round_plots.automatic(wb, wb.read(), task, data, [10, 80])
+        for receipt in (None, dict(task["submission"], queueManaged=True, queueMode="real"),
+                        dict(task["submission"], queueMode="mock")):
+            with self.assertRaises(ValueError):
+                round_plots.automatic(wb, wb.read(), dict(task, submission=receipt), inputs, [10, 80])
+
+    def test_automatic_uses_fetched_files_first_and_checks_both_digests(self):
+        wb, task, folder, inputs = self._submitted()
+        receipt = task["submission"]
+        receipt.update(queueManaged=True, queueMode="real", queueTerminal="SUCCEEDED", queueReportHash="a" * 64)
+        ticket = receipt["intentId"]
+        result = wb.root / "jobqueue" / ticket / "result"
+        result.mkdir(parents=True)
+        s4p, tdr = result / "curve.s4p", result / "Diff1_TDR.csv"
+        s4p.write_bytes((folder / "channel.s4p").read_bytes())
+        (folder / "channel.s4p").write_bytes(b"invalid supplement")
+        hashes = {"_jobqueue_run_summary.json": receipt["queueReportHash"], s4p.name: sha256(s4p.read_bytes()).hexdigest()}
+        job = dict(intentId=ticket, id=task["id"], version=receipt["version"], jobId=17, mode="real",
+                   state="SUCCEEDED", fetched=True, closed=True, outputHashes=hashes)
+
+        def measure(**changes):
+            db = dict(queueJobs={ticket: dict(job, **changes)})
+            return round_plots.automatic(wb, db, task, inputs, [10, 80])
+
+        self.assertEqual(measure()[1]["tdrOrigin"], "manual")
+        tdr.write_bytes((folder / tdr.name).read_bytes())
+        hashes[tdr.name] = sha256(tdr.read_bytes()).hexdigest()
+        (folder / tdr.name).unlink()
+        self.assertEqual(measure()[1]["tdrOrigin"], "queue")
+        for change in (dict(mode="mock"), dict(fetched=False), dict(closed=False), dict(jobId=42),
+                       dict(state="FAILED"), dict(id="other"), dict(version="R8"), dict(intentId="other")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                measure(**change)
+        for filename in hashes:
+            with self.subTest(filename=filename), self.assertRaises(ValueError):
+                measure(outputHashes={**hashes, filename: "f" * 64})
 
     def test_dsh_uses_fixed_files_under_case_and_never_embeds_raw_attachments(self):
         t = self.wb.state()["task"]

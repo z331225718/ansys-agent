@@ -92,6 +92,12 @@ setImmediate(()=>{
     def test_optimization_draft(self):
         self.check_client("const embedded=true;\n" + OPT_CHECK)
 
+    def test_single_case_automation_copy(self):
+        self.check_client("const embedded=false;\n" + AUTO_CHECK)
+
+    def test_single_case_automation_draft(self):
+        self.check_client("const embedded=true;\n" + AUTO_CHECK)
+
 
 CLIENT_BASE = r"""
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
@@ -124,6 +130,115 @@ const context={
   }
 };
 context.window.parent=context.window;
+"""
+
+AUTO_CHECK = r"""
+const messages=[];
+context.location.port='8770';
+context.location.origin='http://127.0.0.1:8770';
+context.boards.handoff=()=>'';context.boards.origin=()=>'';context.boards.taskLabel=t=>t.name;
+context.window.viaDag=()=>'';
+if(embedded){
+  context.location.search='?agent=dsh&draft=1';
+  context.window.parent={postMessage:(msg,origin)=>messages.push({msg,origin})};
+  context.window.addEventListener=()=>{};
+}
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(()=>{
+  const run=script=>vm.runInNewContext(script,context);
+  const page=()=>run('renderPage()'),modal=element('#modal'),click=context.click;
+  const open=op=>{modal.close();click(op);assert.ok(modal.open);return modal.innerHTML};
+  run(`
+    t={id:'case-A',phase:3,mode:'active',name:'case-A',signed:'rev1',frozen:'config-A',
+       frozenValues:{'最大试调轮数':5},rounds:[],steps:[],trial:[],checks:[],history:[],used:0};
+    c={};
+    db={task:t,tasks:[t],revision:50,dag:{current:'baseline',currentStep:'baseline.record',
+        nodes:[{id:'baseline',phase:3},{id:'trial',phase:4,steps:[]}]},
+        baselinePlan:{available:true,kind:'start',prompt:'本机授权正文',queuePrompt:'服务器授权正文',queueLabel:'<server>'}};
+  `);
+  run("t.phase=2");
+  assert.doesNotMatch(run('afterFreezeOptions()'),/JobQueue/);
+  run("db.autoQueueLabel='<queue>'");
+  assert.match(run('afterFreezeOptions()'),/本机自动优化.*JobQueue 自动优化.*&lt;queue&gt;.*只保存配置/);
+  run("t.phase=3");
+  assert.equal(run('afterFreezeOptions()'),'');
+  assert.match(page(),embedded?/交给 DSH 自动优化/:/交给 Agent 自动优化/);
+  assert.match(page(),/第 0 轮.*不占试调预算.*自动归档/);
+  assert.match(page(),/通过 JobQueue 自动优化[^]*&lt;server&gt;/);
+  assert.match(page(),/手动处理[^]*登记已有基线[^]*准备新基线/);
+  const readOnly=open('handoff');
+  assert.match(readOnly,/只核对并报告/);
+  assert.doesNotMatch(readOnly,/授权正文|via_workbench_update|--event/);
+  const local=open('auto-run');
+  assert.match(local,/rev1[^]*config-A[^]*发送后才授权[^]*hfss-via-optimization[^]*本机授权正文/);
+  assert.doesNotMatch(local,/服务器授权正文|via_workbench_cases/);
+  assert.equal(messages.length,0);
+  const remote=open('auto-queue');
+  assert.match(remote,/JobQueue 服务器 &lt;server&gt;[^]*服务器授权正文/);
+  assert.doesNotMatch(remote,/本机授权正文/);
+  if(embedded){
+    assert.match(local,/via_workbench_status\(\{\}\).*via_workbench_update/);
+    assert.match(remote,/追加到草稿/);
+    element('#handoff').value=remote.match(/<textarea[^>]*>([^]*)<\/textarea>/)[1];
+    const draftButton={disabled:false};
+    click('draft',draftButton);
+    click('draft',draftButton);
+    assert.equal(messages.length,1);
+    assert.equal(messages[0].origin,context.location.origin);
+    assert.equal(messages[0].msg.type,'hfss-via-draft');
+    assert.match(messages[0].msg.text,/服务器授权正文/);
+  }else{
+    assert.match(local,/python sync.py --port 8770.*--event/);
+    assert.match(remote,/复制给 Agent/);
+    assert.doesNotMatch(remote,/追加到草稿|via_workbench_update/);
+  }
+  run("db.baselinePlan.prompt='X'.repeat(8193)");
+  const large=open('auto-run');
+  assert.doesNotMatch(large,/data-action="draft"/);
+  assert.ok(large.includes('X'.repeat(8193)));
+  modal.close();
+  run("db.baselinePlan.prompt='本机授权正文'");
+  for(const block of ["db.owner='worker'", "db.optimizations=[{id:t.id,state:'paused'}]",
+                      "db.optimizations=[{id:t.id,state:'completed',settled:false}]",
+                      "t.mode='paused'", "t.mode='manual'", "db.baselinePlan.available=false",
+                      "t.intent={intentId:'one'}", "t.submission={jobId:'existing'}", "t.stale=true"]){
+    run(block);
+    assert.doesNotMatch(page(),/data-action="(auto-run|auto-queue|prepare)"/,block);
+    click('auto-run');click('auto-queue');assert.ok(!modal.open);
+    run("db.owner='';db.optimizations=[];t.mode='active';db.baselinePlan.available=true;t.intent=t.submission=null;t.stale=false");
+  }
+  run("t.intent={intentId:'one',queueManaged:true};Object.assign(db.baselinePlan,{kind:'reconcile',prompt:'仅核对原单'})");
+  assert.match(page(),/禁止重复提交或求解/);
+  assert.doesNotMatch(page(),/data-action="(auto-queue|prepare|submit)"/);
+  assert.match(open('auto-run'),/仅核对原单/);
+  run("t.intent=null;t.submission={jobId:'existing'};Object.assign(db.baselinePlan,{kind:'collect',prompt:'补取原单证据'})");
+  assert.match(open('auto-run'),/补取原单证据/);
+  assert.match(page(),/登记基线结果/);
+  run("db.baselinePlan.automatic=true");
+  assert.doesNotMatch(page(),/data-action="(record|abort|prepare|submit)"/);
+  assert.match(open('auto-run'),/补取原单证据/);
+  run("db.baselinePlan.automatic=false");
+  run("t.phase=4;t.submission=null;db.dag.current='trial';db.baselinePlan.kind='start'");
+  assert.match(page(),/沿用已登记的基线[^]*自动优化/);
+  run("t.trial=['direction','preview','readback'];db.baselinePlan.available=false");
+  assert.match(page(),/手动处理[^]*登记派发计划/);
+  assert.doesNotMatch(page(),/data-action="(auto-run|auto-queue)"/);
+  run("t.trial=[];db.baselinePlan.available=true");
+  run("Object.assign(db.baselinePlan,{automatic:true,kind:'continue',prompt:'恢复原计划'})");
+  assert.match(page(),/继续优化/);
+  assert.doesNotMatch(page(),/data-action="(auto-queue|finish|step)"/);
+  assert.doesNotMatch(open('menu'),/data-action="(direction|return|finish|deleteTask)"/);
+  run("c={ready:true,values:{},errors:{}}");
+  assert.doesNotMatch(open('config'),/data-action="(upload|freeze)"/);
+  assert.match(open('handoff'),/仅查看进度/);
+  assert.match(open('auto-run'),/恢复原计划/);
+  run("Object.assign(db.baselinePlan,{kind:'running',available:false,reason:'第 2 轮 <处理中>'})");
+  const running=run('frame()');
+  assert.match(running,/暂停[^]*接手[^]*第 2 轮 &lt;处理中&gt;/);
+  assert.doesNotMatch(running,/data-action="(auto-run|auto-queue|prepare|step|record|finish|back)"/);
+  assert.equal(requests.length,0);
+  console.log('ok')
+});
 """
 
 CLIENT_CHECK = r"""

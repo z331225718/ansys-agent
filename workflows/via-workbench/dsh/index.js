@@ -20,7 +20,8 @@ const hostFingerprint = digest.digest("hex").slice(0,12);
 const assets = new Set(["/", "/index.html", "/style.css", "/app.js", "/dag.css", "/dag.js",
   "/queue-settings.js", "/queue-settings.css", "/report.js",
   "/model-inputs.js", "/model-inputs.css", "/geometry.js", "/geometry.css", "/boards.js", "/boards.css", "/api/template", "/api/state", "/api/version"]);
-const actions = new Set(["note", "step", "prepare", "submit", "record", "abort"]);
+const autoActions = new Set(["autoStart", "autoTrial", "autoRecord", "autoFinish"]);
+const actions = new Set(["note", "step", "prepare", "submit", "record", "abort", ...autoActions]);
 const limit = 6 * 1024 * 1024;
 
 function localRequest(port, path, data, signal,hostKey) {
@@ -479,7 +480,7 @@ export function registerTools(ctx,local) {
   });
   register({
     name:"via_workbench_update",
-    description:"在用户授权的过孔任务登记真实证据，不操作 AEDT。先用 via_workbench_status 核对。event 为 JSON 字符串，包含 id、revision、action。仅支持 note、step、prepare、submit、abort、record。建模 step 必须核对 modelPlan 当前步骤，带回当前 modelInputHash（如有）和真实回读 detail，提交设置后禁止自动求解。裁剪自动回读，模型副本保存在本任务 directory 下的 modeling 目录。第七步须提交 .aedt 文件位置及版本、Validate 证据。最后审模和配置确认由工程师完成。试调回读 step 除 detail 外要求 kind（antiPad 或 nfp）、layer、beforeMil、afterMil、limitMil、gapMil、netChanged、validated、readback。同半径跑道加桥用 bridge=true。授权后派发前先 prepare(version,detail)，核实外部状态，禁止重派。实际提交后用 submit(intentId,version,jobId,detail) 绑定回执。基线不扣预算。无派发回执时只有核实未发出才能 abort(notSubmitted=true,detail)。record 须提交 plotInputs，ports 按输入 P、输入 N、输出 P、输出 N 核实端口顺序。缺少队列回传的曲线请保存在本任务 directory/measurements/独立子目录下，文件名 channel.s4p、Diff1_TDR.csv（同一解原生阶跃 Time 与 TDRZ(Diff1) 两列带单位），plotInputs.folder 传该子目录名。缺图先补取，勿重投。",
+    description:"在用户授权的过孔任务登记真实证据，不操作 AEDT。先用 via_workbench_status 核对。event 为 JSON 字符串，包含 id、revision、action。常规登记支持 note、step、prepare、submit、abort、record。仅收到工程师发送的单案自动优化授权时，按草稿和 autoNext 使用 autoStart、autoTrial、autoRecord、autoFinish，先用空对象读状态，禁止另行提交。建模 step 必须核对 modelPlan 当前步骤，带回当前 modelInputHash（如有）和真实回读 detail，提交设置后禁止自动求解。裁剪自动回读，模型副本保存在本任务 directory 下的 modeling 目录。第七步须提交 .aedt 文件位置及版本、Validate 证据。最后审模和配置确认由工程师完成。试调回读 step 除 detail 外要求 kind（antiPad 或 nfp）、layer、beforeMil、afterMil、limitMil、gapMil、netChanged、validated、readback。同半径跑道加桥用 bridge=true。授权后派发前先 prepare(version,detail)，核实外部状态，禁止重派。实际提交后用 submit(intentId,version,jobId,detail) 绑定回执。基线不扣预算。无派发回执时只有核实未发出才能 abort(notSubmitted=true,detail)。record 须提交 plotInputs，ports 按输入 P、输入 N、输出 P、输出 N 核实端口顺序。缺少队列回传的曲线请保存在本任务 directory/measurements/独立子目录下，文件名 channel.s4p、Diff1_TDR.csv（同一解原生阶跃 Time 与 TDRZ(Diff1) 两列带单位），plotInputs.folder 传该子目录名。缺图先补取，勿重投。",
     parameters:{type:"object",properties:{event:{type:"string",description:"工作台事件 JSON 字符串，不能含命令。多任务手动 step 须附本次实际执行时的 stepId（dag.currentStep），送审工程须在本任务目录。"}},required:["event"],additionalProperties:false},
     output,isConcurrencySafe:()=>false,
     async execute(args,exec) {
@@ -487,7 +488,8 @@ export function registerTools(ctx,local) {
       const prior=seen.get(exec.agent);
       if (!prior?.id || !actions.has(event?.action) || event.id!==prior.id || event.revision!==prior.revision ||
           "caseId" in event || "claimKey" in event)
-        throw new Error("请先在同一会话读取当前任务，仅可登记 note、step、prepare、submit、abort 或 record");
+        throw new Error("请先在同一会话读取当前任务，仅可登记工作记录或已授权的单案自动优化事件");
+      if(autoActions.has(event.action)&&prior.caseId)throw new Error("自动优化只支持未认领的单案会话");
       const auth=authorization(exec.agent,prior);
       const s=await read(exec.agent,prior.caseId,exec.signal);
       if(event.action==="abort"&&s.submission?.queueManaged)

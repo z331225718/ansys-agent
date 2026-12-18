@@ -1,16 +1,20 @@
-"""只回收已评分的 JobQueue 工作副本。决策和清理意图先落盘，旧作业不追溯。"""
+"""只回收已评分的工作副本。决策和清理意图先落盘，旧作业不追溯。"""
+import re
 import stat
 import round_plots
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from evidence import require
 from scoring import current_rounds
 
 
 def view(db, ident=None):
-    return {key: dict(row["storage"], folder="jobqueue/" + key)
-            for key, row in db.get("queueJobs", {}).items()
-            if row.get("storage") and row["id"] in db["tasks"] and (ident is None or row["id"] == ident)}
+    result = {}
+    for table, folder in (("queueJobs", "jobqueue/{}"), ("localStorage", "measurements/{}/solve")):
+        for key, row in db.get(table, {}).items():
+            if row.get("storage") and row["id"] in db["tasks"] and (ident is None or row["id"] == ident):
+                result[key] = dict(row["storage"], folder=folder.format(key))
+    return result
 
 
 def _plain(path):
@@ -24,6 +28,25 @@ def stamp(path):
     info = _plain(path)
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "队列文件不是独立的普通文件")
     return [info.st_size, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def local_manifest(folder):
+    """只枚举专用求解副本的结果树，包含空目录，拒绝链接及非普通文件。"""
+    require(folder.is_absolute() and folder.suffix.lower() == ".aedtresults" and folder.resolve() == folder,
+            "本机求解结果目录无效")
+    files, dirs = {}, []
+
+    def visit(directory):
+        require(stat.S_ISDIR(_plain(directory).st_mode), "本机求解结果目录异常")
+        dirs.append(directory.relative_to(folder).as_posix())
+        for child in sorted(directory.iterdir()):
+            if stat.S_ISDIR(_plain(child).st_mode):
+                visit(child)
+            else:
+                files[child.relative_to(folder).as_posix()] = stamp(child)
+
+    visit(folder)
+    return files, dirs
 
 
 def _selection(db, task, plan):
@@ -54,6 +77,29 @@ def _selection(db, task, plan):
     return winner, scored
 
 
+def _local_selection(db, task):
+    """只认当前审模周期已评分、带本机回执摘要的自动轮次。"""
+    scored = {}
+    for row in current_rounds(task):
+        sub = row.get("submission") or {}
+        key = sub.get("intentId")
+        if (row.get("execution") == "local" and row.get("verified") is True and row.get("autoRunId")
+                and sub.get("autoBaseline") is True and not sub.get("queueManaged")
+                and re.fullmatch("[a-f0-9]{32}", key or "") and key not in db.get("queueJobs", {})
+                and re.fullmatch("[a-f0-9]{64}", sub.get("localReceiptHash") or "")
+                and row.get("plotKey") == key and row.get("plotHash") and row.get("solveEntry")
+                and sub.get("roundStart") == task["roundStart"] and sub.get("cycleId") == task["cycleId"]
+                and all(sub.get(k) == row.get(k) for k in ("version", "number", "autoRunId", "entry", "entryHash"))):
+            require(key not in scored, "本机作业编号重复")
+            scored[key] = row
+    best = task.get("best") or {}
+    winner = (best.get("submission") or {}).get("intentId")
+    if winner not in scored or any(best.get(k) != scored[winner].get(k) for k in
+                                   ("version", "solveEntry", "autoRunId", "plotHash")):
+        winner = None
+    return winner, scored
+
+
 def schedule(db, task, plan=None):
     """在评分的同一事务登记，绝不在事务成功前动文件。"""
     winner, scored = _selection(db, task, plan)
@@ -61,6 +107,15 @@ def schedule(db, task, plan=None):
         storage = job.setdefault("storage", dict(state="kept", bytes=0))
         if storage["state"] == "kept" and key != winner:
             storage.update(state="pending")
+    if not plan:
+        winner, local = _local_selection(db, task)
+        for key, row in local.items():
+            record = db.setdefault("localStorage", {}).setdefault(key, dict(
+                id=task["id"], receiptHash=row["submission"]["localReceiptHash"],
+                storage=dict(state="kept", bytes=0)))
+            storage = record["storage"]
+            if winner and key != winner and storage["state"] == "kept":
+                storage.update(state="pending")
 
 
 def _files(root, job, *, allow_missing):
@@ -128,16 +183,66 @@ def _release(wb, db, key, job):
         storage["staging"] = "pending"
 
 
+def _local_files(wb, task, key, row, record):
+    """从任务目录推导唯一的结果目录，删除路径一律来自现场枚举，不拼接回执文件名。"""
+    import agent_run
+    import local_solve
+
+    sub = row["submission"]
+    require(record["id"] == task["id"] and record["receiptHash"] == sub["localReceiptHash"],
+            "本机求解回执已变化")
+    round_plots.verify(wb.root, dict(id=task["id"], intentId=key, plotHash=row["plotHash"]))
+    entry = Path(row["solveEntry"])
+    directory = wb.locations(task)[0] / "measurements" / key / "solve"
+    require(entry.parent == directory and entry.suffix.lower() == ".aedt" and directory.resolve() == directory
+            and all(stat.S_ISDIR(_plain(p).st_mode) for p in (directory.parent.parent, directory.parent, directory)),
+            "本机求解副本位置异常")
+    stamp(directory.parent / "local-solve.json")
+    receipt = local_solve.receipt(wb, task, sub)
+    require(receipt["entry"] == str(entry) and receipt["receiptHash"] == record["receiptHash"]
+            and not Path(row["entry"]).is_relative_to(directory)
+            and agent_run.digest(Path(row["entry"])) == sub["entryHash"], "本机求解副本或原版已变化")
+    folder = entry.with_suffix(".aedtresults")
+    files, dirs = local_manifest(folder)
+    require(files and files == receipt["resultStamps"] and dirs == receipt["resultDirs"],
+            "本机求解结果与完成时的清单不同")
+    return folder, files, dirs
+
+
+def _release_local(wb, db, key, record):
+    task = db["tasks"][record["id"]]
+    winner, scored = _local_selection(db, task)
+    records = db["localStorage"]
+    require(key != winner and key in scored and winner in scored
+            and records[winner]["storage"]["state"] == "kept", "无法确认本机保留版")
+    _local_files(wb, task, winner, scored[winner], records[winner])
+    folder, files, dirs = _local_files(wb, task, key, scored[key], record)
+    storage = record["storage"]
+    for name, original in files.items():
+        path = folder / name
+        require(path.resolve() == path and stamp(path) == original, "待回收文件已变化")
+        path.unlink()
+        storage["bytes"] += original[0]
+    for name in reversed(dirs):
+        path = folder / name
+        require(path.resolve() == path and stat.S_ISDIR(_plain(path).st_mode), "待回收目录已变化")
+        path.rmdir()
+    storage.update(state="removed")
+    storage.pop("detail", None)
+
+
 def sweep(wb, db):
     """调用方持记录锁。只碰已经落盘的待回收项，锁定文件留给下一次轮询。"""
     changed = False
-    for key, job in db.get("queueJobs", {}).items():
+    pending = ((key, job, release) for table, release in (("queueJobs", _release), ("localStorage", _release_local))
+               for key, job in db.get(table, {}).items())
+    for key, job, release in pending:
         storage = job.get("storage", {})
         if storage.get("state") != "pending":
             continue
         before = storage.copy()
         try:
-            _release(wb, db, key, job)
+            release(wb, db, key, job)
         except OSError:
             storage["detail"] = "文件暂不可用，下一次轮询重试"
         except (ValueError, KeyError, TypeError, RuntimeError):

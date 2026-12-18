@@ -9,6 +9,9 @@ with patch.object(sys, "path", [str(HERE), str(HERE.parent), *sys.path]):
     import test_optimizer as harness
     from test_via_queue import act, prepared, fixture
     import plot_fixture
+    import agent_run
+    import local_solve
+    import round_plots
     import result_storage
     import via_queue
 
@@ -30,6 +33,123 @@ class RetentionTests(unittest.TestCase):
 
     def storage(self):
         return self.wb.read()["queueJobs"][self.ticket]["storage"]
+
+    def local_pair(self, *, winner=1):
+        """仅合成工程和终态回执，独立核验工作台回收边界。"""
+        db = self.wb.read()
+        task = db["tasks"][self.h.ident]
+        folder = self.wb.locations(task)[0]
+        self.local = []
+        running = patch.object(local_solve.capacity, "running", return_value=False)
+        running.start()
+        self.addCleanup(running.stop)
+        for i in range(2):
+            ticket, version = f"{i+1:032x}", f"R{i+1}"
+            source = folder / "candidates" / version / "source.aedt"
+            entry = folder / "measurements" / ticket / "solve" / source.name
+            fixture(source)
+            fixture(entry)
+            original = source.with_suffix(".aedtresults")
+            original.mkdir()
+            (original / "user").write_bytes(b"engineering")
+            results = entry.with_suffix(".aedtresults")
+            (results / "sub" / "empty").mkdir(parents=True)
+            (results / "sub" / "field").write_bytes(b"solve")
+            stamps, dirs = result_storage.local_manifest(results)
+            fields = dict(version=version, number=i, autoRunId=f"test-{i}", entry=str(source),
+                          entryHash=agent_run.digest(source), cycleId=task["cycleId"])
+            sub = dict(fields, intentId=ticket, jobId="local-" + ticket, autoBaseline=True,
+                       baselineDesign="Via", baselineSetup="Setup", baselineSweep="Sweep",
+                       roundStart=task["roundStart"])
+            receipt = dict(sub, id=task["id"], entry=str(entry), resultStamps=stamps, resultDirs=dirs,
+                           state="SUCCEEDED", desktopPid=33333, solvedHash=agent_run.digest(entry))
+            local_solve._write(entry.parent.parent / "local-solve.json", receipt)
+            task["submission"] = sub
+            self.assertEqual(local_solve.completed(self.wb, task), entry)
+            task["submission"] = None
+            row = dict(fields, submission=sub, verified=True, execution="local", solveEntry=str(entry))
+            task["rounds"].append(row)
+            round_plots.save(self.root, task, row, dict(frequency=[[0, 0, 0]], tdr=[[0, 90]]), None)
+            task["best"] = task["rounds"][min(i, winner)]
+            result_storage.schedule(db, task)
+            self.local.append((ticket, results, entry, source))
+        self.wb.write(db)
+        return self.wb.read()
+
+    def test_local_only_nonbest_copy_results_after_durable_score(self):
+        db = self.local_pair()
+        old, results, _, _ = self.local[0]
+        best, kept, _, _ = self.local[1]
+        self.assertEqual(result_storage.view(db)[old]["state"], "pending")
+        with patch.object(Path, "unlink", side_effect=PermissionError("busy")):
+            result_storage.sweep(self.wb, db)
+        db = self.wb.read()
+        self.assertEqual(result_storage.view(db)[old]["state"], "pending")
+        result_storage.sweep(self.wb, db)
+        db = self.wb.read()
+        states = result_storage.view(db, self.h.ident)
+        self.assertEqual(result_storage.view(db, "other"), {})
+        self.assertEqual(states[old]["state"], "removed")
+        self.assertEqual(states[old]["bytes"], 5)
+        self.assertEqual(states[best]["state"], "kept")
+        self.assertFalse(results.exists())
+        self.assertTrue((kept / "sub" / "field").is_file())
+        self.assertEqual(len(round_plots.view(self.root, db["tasks"][self.h.ident], None)), 2)
+        for _, _, entry, source in self.local:
+            self.assertTrue(entry.is_file() and source.is_file())
+            self.assertTrue((entry.with_suffix(".aedb") / "edb.def").is_file())
+            self.assertTrue((source.with_suffix(".aedtresults") / "user").is_file())
+
+    def test_local_changed_best_protects_previous_copy(self):
+        db = self.local_pair(winner=0)
+        _, kept, _, _ = self.local[0]
+        key, pending, _, _ = self.local[1]
+        (kept / "sub" / "field").write_bytes(b"modified")
+        result_storage.sweep(self.wb, db)
+        self.assertEqual(result_storage.view(db)[key]["state"], "protected")
+        self.assertTrue((pending / "sub" / "field").exists())
+
+    def test_local_damaged_plot_protects_loser(self):
+        db = self.local_pair()
+        key, pending, _, _ = self.local[0]
+        plot = db["tasks"][self.h.ident]["best"]["plotHash"]
+        (self.root / "round-plots" / (plot + ".json")).write_bytes(b"{}")
+        result_storage.sweep(self.wb, db)
+        self.assertEqual(result_storage.view(db)[key]["state"], "protected")
+        self.assertTrue((pending / "sub" / "field").is_file())
+
+    def test_local_hardlink_or_extra_empty_directory_protected(self):
+        db = self.local_pair()
+        key, pending, _, _ = self.local[0]
+        link = self.root / "external"
+        link.hardlink_to(pending / "sub" / "field")
+        with self.assertRaises(ValueError):
+            result_storage.local_manifest(pending)
+        link.unlink()
+        (pending / "user").mkdir()
+        result_storage.sweep(self.wb, db)
+        self.assertEqual(result_storage.view(db)[key]["state"], "protected")
+        self.assertTrue((pending / "sub" / "field").is_file())
+        self.assertTrue((pending / "user").is_dir())
+
+    def test_local_receipt_replacement_prevents_cleanup(self):
+        db = self.local_pair()
+        key, pending, entry, _ = self.local[0]
+        receipt = entry.parent.parent / "local-solve.json"
+        receipt.write_bytes(receipt.read_bytes() + b" ")
+        result_storage.sweep(self.wb, db)
+        self.assertEqual(result_storage.view(db)[key]["state"], "protected")
+        self.assertTrue((pending / "sub" / "field").is_file())
+
+    def test_local_wrong_entry_does_not_delete_anything(self):
+        db = self.local_pair()
+        key, pending, _, source = self.local[0]
+        row = db["tasks"][self.h.ident]["rounds"][0]
+        row["solveEntry"] = str(source)
+        result_storage.sweep(self.wb, db)
+        self.assertEqual(result_storage.view(db)[key]["state"], "protected")
+        self.assertTrue((pending / "sub" / "field").is_file())
+        self.assertTrue((source.with_suffix(".aedtresults") / "user").is_file())
 
     def test_pending_is_durable_before_unlink_and_retries_after_completion(self):
         self.first()

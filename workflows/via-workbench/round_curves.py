@@ -103,16 +103,71 @@ def _tdr_rows(stream):
         yield [ps, _number(row[1])]
 
 
-def tdr(path):
-    """读取原生 Diff1 阶跃阻抗 CSV，返回 [时间 ps, 阻抗 Ω]。保留负时间样点。"""
+def _samples(path):
     path = Path(path)
     require(path.suffix.lower() == ".csv" and path.is_file(), "请提供已有的 TDR CSV 文件")
     try:
         with path.open("rb") as raw:
             encoding = "utf-16" if raw.peek(2)[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
             with TextIOWrapper(raw, encoding=encoding, newline="") as stream:
-                points = _points(_tdr_rows(stream))
+                yield from _tdr_rows(stream)
     except (csv.Error, UnicodeError) as exc:
         raise ValueError("请核对 TDR CSV 编码及分隔符") from exc
+
+
+def tdr(path):
+    """读取原生 Diff1 阶跃阻抗 CSV，返回 [时间 ps, 阻抗 Ω]。保留负时间样点。"""
+    points = _points(_samples(path))
     require(len(points) >= 2, "TDR 至少需要两个样点")
     return points
+
+
+def _add(stats, value, weight):
+    """增量累积加权均值及离均差平方和，避免保存整条原始曲线。"""
+    total, mean, m2 = stats
+    total += weight
+    delta = value - mean
+    mean += delta * (weight / total)
+    return total, mean, m2 + weight * delta * (value - mean)
+
+
+def measure_tdr(path, window, target):
+    """原样点计算有符号平均偏移和窗内 RMS 起伏，同一次读取产生轻量绘图点。"""
+    require(isinstance(window, list) and len(window) == 2
+            and all(type(v) in (int, float) and -math.inf < v < math.inf for v in window)
+            and window[0] < window[1], "请提供递增的 TDR 时间窗 [起点 ps, 终点 ps]")
+    require(type(target) in (int, float) and 0 < target < math.inf, "请核对冻结配置中的目标差分阻抗")
+    start, end = window
+    ordinary = weighted = (0, 0., 0.)
+    uniform = True
+
+    def before(a, b):
+        # 秒转 ps 后 31e-12 可能得到 31.000000000000004，容纳换算时的舍入。
+        return a <= b or math.isclose(a, b, rel_tol=5e-16)
+
+    def observe():
+        nonlocal ordinary, weighted, uniform
+        previous = spacing = None
+        for row in _samples(path):
+            time, z = row
+            if before(start, time) and before(time, end):
+                ordinary = _add(ordinary, z, 1)
+                if previous is not None:
+                    step = time - previous[0]
+                    if spacing is None:
+                        spacing = step
+                    uniform &= math.isclose(step, spacing, rel_tol=1e-9)
+                    # 非等间距时，每段时长平分给两端。所有权重共同放大两倍不影响结果。
+                    weighted = _add(_add(weighted, previous[1], step), z, step)
+                previous = row
+            yield row
+
+    points = _points(observe())
+    require(points and before(points[0][0], start) and before(end, points[-1][0]), "Diff1 曲线未覆盖整个 TDR 时间窗")
+    require(ordinary[0] >= 2, "TDR 时间窗内至少需要两个原始样点")
+    total, mean, m2 = ordinary if uniform else weighted
+    require(math.isfinite(total) and math.isfinite(mean - target) and 0 <= m2 < math.inf,
+            "TDR 时间或阻抗统计超出范围")
+    labels = [str(float(v or 0)).removesuffix(".0") for v in window]
+    return dict(tdrWindow="–".join(labels) + " ps", tdrOffset=mean - target,
+                tdrRipple=math.sqrt(m2 / total)), points

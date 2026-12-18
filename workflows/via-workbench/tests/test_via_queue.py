@@ -16,6 +16,8 @@ HERE = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(HERE), str(HERE / "tests"), *sys.path]):
     from test_configs import config_xml
     from via_queue import Manager
+    import agent_run
+    import via_queue
     import plot_fixture
     import workflow
     import test_fast_model as models
@@ -160,6 +162,159 @@ class QueueTests(unittest.TestCase):
 
     def manager(self):
         return Manager(self.root, client=self.client)
+
+    def authorize(self, case):
+        self.config.write_text(json.dumps(dict(server=self.client.server, allowReal=True)))
+        ident, _, _, version, entry = case
+        with self.m.locked() as db:
+            task = db["tasks"][ident]
+            # 回到合成夹具中手动 prepare 之前，复用同一份试调与 Validate 依据。
+            task["intent"] = None
+            task["attempts"].pop()
+            queue = via_queue.settings(self.root)
+            auth = dict(**agent_run._binding(task), design="Test", setup="Setup1", sweep="Sweep")
+            if task["phase"] == 3:
+                agent_run._start(self.m.wb, task, dict(**auth, execution="jobqueue",
+                                                      queueHash=agent_run._queue_hash(queue)))
+            else:
+                task["automation"] = dict(**auth, runId="auto-1", state="running", mode="jobqueue",
+                                          queue=queue, signedHash=agent_run.digest(Path(task["model"])))
+                agent_run._prepare(task, version, entry, "合成候选自动派发")
+            ticket = task["intent"]["intentId"]
+            self.m.save(db, task_changed=True)
+        return ident, self.m.wb.read()["caseVersions"][ident], ticket, version, entry
+
+    def test_auto_cli_is_scoped_to_one_case_and_returns_verified_result(self):
+        a = self.authorize(self.a)
+        args = self.m.wb.state()["autoNext"]["argv"][1:]
+        b = prepared(self.root, "B")
+        self.m.enqueue(*b, mode="mock")
+
+        def cli(*extra):
+            with patch.object(via_queue, "Manager", return_value=self.manager()), \
+                    patch.object(sys, "argv", args + list(extra)), patch("builtins.print") as output:
+                self.assertEqual(via_queue.main(), 0)
+                output.assert_called_once()
+                text = output.call_args.args[0]
+                for secret in (b[0], b[2], self.client.server, "baselineQueue", "manifest"):
+                    self.assertNotIn(secret, text)
+                return json.loads(text)
+
+        self.assertEqual(cli()["state"], "PREPARED")
+        self.assertNotIn(a[2], self.m.wb.read()["queueJobs"])
+        self.assertEqual(cli("--dispatch")["state"], "QUEUED")
+        self.assertEqual(self.client.jobs[1]["extra_args"], "Test:Nominal:Setup1")
+        self.assertEqual(self.client.jobs[1]["solver_mode"], "real")
+        self.client.jobs[1]["status"] = "SUCCEEDED"
+        result = cli()
+        self.assertTrue(result["fetched"])
+        self.assertEqual(result["state"], "SUCCEEDED")
+        self.assertEqual(result["jobId"], "1")
+        result_dir = self.root / "jobqueue" / a[2] / "result"
+        self.assertEqual(Path(result["resultDir"]), result_dir)
+        self.assertEqual(cli("--dispatch"), result)
+        self.assertEqual(len(self.client.jobs), 1)
+        db = self.m.wb.read()
+        self.assertEqual(db["queueJobs"][b[2]]["state"], "WAITING")
+        self.assertEqual(db["tasks"][a[0]]["used"], 0)
+        (result_dir / "_jobqueue_run_summary.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "结果"):
+            cli()
+
+    def test_auto_rejects_wrong_scope_and_checks_settings_again_before_post(self):
+        ident, _, ticket, _, _ = self.a
+        with self.assertRaises(ValueError):
+            self.m.baseline(ident, ticket, dispatch=True)
+        a = self.authorize(self.a)
+        ticket = a[2]
+        for case, key in (("wrong", ticket), (ident, "f" * 32)):
+            with self.assertRaises(ValueError):
+                self.m.baseline(case, key, dispatch=True)
+        with self.assertRaises(ValueError):
+            self.m.enqueue(*a, mode="mock")
+        self.config.write_text(json.dumps(dict(server=self.client.server, allowReal=True, queue="high")))
+        with self.assertRaisesRegex(ValueError, "授权"):
+            self.m.baseline(ident, ticket, dispatch=True)
+        self.config.write_text(json.dumps(dict(server=self.client.server, allowReal=True)))
+        self.m.enqueue(*a, mode="real", authorize_solve=True, design="Test", setup="Setup1")
+        self.assertEqual(self.m.baseline(ident, ticket)["state"], "WAITING")
+        for field, value in (("queue", "batch"), ("timeoutSec", 601), ("solverVersion", "2025.1"),
+                             ("server", "http://127.0.0.1:17778"), ("allowReal", False)):
+            config = dict(server=self.client.server, allowReal=True)
+            config[field] = value
+            self.config.write_text(json.dumps(config))
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.m.baseline(ident, ticket, dispatch=True)
+        self.assertFalse(self.client.jobs)
+        self.config.write_text(json.dumps(dict(server=self.client.server, allowReal=True)))
+        self.assertEqual(self.manager().baseline(ident, ticket, dispatch=True)["state"], "QUEUED")
+        self.assertEqual(len(self.client.jobs), 1)
+
+    def test_general_run_cannot_bypass_local_execution_or_pause(self):
+        case = self.authorize(self.a)
+        ident, _, ticket, _, _ = case
+        self.m.enqueue(*case, mode="real", authorize_solve=True, design="Test", setup="Setup1")
+        with self.m.locked() as db:
+            db["tasks"][ident]["automation"]["state"] = "paused"
+            self.m.save(db, task_changed=True)
+        self.assertEqual(self.m.tick(dispatch=True), [ticket])
+        with self.m.locked() as db:
+            db["tasks"][ident]["automation"].update(mode="local", state="running")
+            self.m.save(db, task_changed=True)
+        self.assertEqual(self.m.tick(dispatch=True), [ticket])
+        self.assertFalse(self.client.jobs)
+        self.assertEqual(self.m.wb.read()["queueJobs"][ticket]["state"], "WAITING")
+
+    def test_auto_candidate_recovers_lost_receipt_without_resubmitting(self):
+        ident, _, ticket, _, entry = self.authorize(prepared(self.root, "B", candidate=True))
+        self.client.lost = True
+        with self.assertRaisesRegex(ValueError, "lost"):
+            self.m.baseline(ident, ticket, dispatch=True)
+        self.assertEqual(self.m.wb.read()["queueJobs"][ticket]["state"], "UNKNOWN")
+        self.assertEqual(self.client.jobs[1]["entry_file"], entry.name)
+        with self.m.locked() as db:
+            db["tasks"][ident]["automation"]["state"] = "paused"
+            self.m.save(db, task_changed=True)
+        self.assertEqual(self.manager().baseline(ident, ticket, dispatch=True)["state"], "QUEUED")
+        self.client.jobs[1]["status"] = "SUCCEEDED"
+        self.assertTrue(self.m.baseline(ident, ticket)["fetched"])
+        self.assertEqual(self.m.wb.read()["tasks"][ident]["used"], 1)
+        self.assertEqual(len(self.client.jobs), 1)
+
+    def test_auto_rechecks_entry_and_layout_for_first_pack_and_waiting_job(self):
+        case = self.authorize(prepared(self.root, "B", candidate=True))
+        ident, _, ticket, _, entry = case
+        original = entry.read_bytes()
+        entry.write_bytes(b"modified project")
+        with self.assertRaisesRegex(ValueError, "授权后工程已变化"):
+            self.m.baseline(ident, ticket, dispatch=True)
+        self.assertNotIn(ticket, self.m.wb.read().get("queueJobs", {}))
+        entry.write_bytes(original)
+        self.m.enqueue(*case, mode="real", authorize_solve=True, design="Test", setup="Setup1")
+        (entry.with_suffix(".aedb") / "edb.def").write_bytes(b"modified layout")
+        with self.assertRaisesRegex(ValueError, "授权后工程已变化"):
+            self.manager().advance(ticket, dispatch=True)
+        self.assertEqual(self.m.baseline(ident, ticket)["state"], "WAITING")
+        self.assertFalse(self.client.jobs)
+
+    def test_auto_candidate_rechecks_authorization_and_round_before_submit(self):
+        case = self.authorize(prepared(self.root, "B", candidate=True))
+        ident, _, ticket, _, entry = case
+        other = entry.with_name("other.aedt")
+        fixture(other)
+        with self.assertRaises(ValueError):
+            self.m.enqueue(*case[:-1], other, mode="real", authorize_solve=True, design="Test", setup="Setup1")
+        self.m.enqueue(*case, mode="real", authorize_solve=True, design="Test", setup="Setup1")
+        original = self.m.wb.read()
+        for change in (dict(resumeVersion="other"), dict(automation=dict(runId="other", state="running")),
+                       dict(automation=dict(runId="auto-1", state="paused")), dict(used=1000),
+                       dict(frozenHash="other"), dict(cycleId="other")):
+            with self.m.locked() as db:
+                db["tasks"][ident] = dict(original["tasks"][ident], **change)
+                self.m.save(db, task_changed=True)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.m.baseline(ident, ticket, dispatch=True)
+        self.assertFalse(self.client.jobs)
 
     def test_dispatch(self):
         self.m.enqueue(*self.a, mode="mock")

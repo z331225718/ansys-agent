@@ -99,6 +99,7 @@ def _eligible(db, ident, revision):
     t = db["tasks"].get(ident)
     require(t and type(revision) is int and cases.version(db, ident) == revision and not cases.holder(db, ident)
             and t["mode"] == "active" and t["phase"] == 3 and t["signed"] and t["frozen"]
+            and not workflow.agent_run.active(t)
             and not (t["intent"] or t["submission"] or t["trial"] or t["used"] or t["best"]),
             "需当前版本、未认领、已审且已冻结的第 0 轮工程")
     return t

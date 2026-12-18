@@ -26,6 +26,48 @@ async function fixture(t, copies=1) {
   return copies===1 ? hosts[0] : hosts;
 }
 
+test("单案第 4 步复用已签收配置。启动仅登记一次意图，暂停后拒绝写入", async t => {
+  const local=await fixture(t);
+  const registry=new Map();
+  registerTools({tools:{register(tool){registry.set(tool.name,tool)}}},local);
+  const exec={agent:{},signal:AbortSignal.timeout(15000)};
+  const read=async()=>JSON.parse(await registry.get("via_workbench_status").execute({},exec));
+  const update=async event=>JSON.parse(await registry.get("via_workbench_update").execute({event:JSON.stringify(event)},exec));
+  const post=async body=>{
+    const res=await local.call("/api/action",Buffer.from(JSON.stringify(body)));
+    assert.equal(res.status,200,res.body.toString());
+    return JSON.parse(res.body);
+  };
+  const empty=await read();
+  const dir=t.project.projectPath;
+  await mkdir(join(dir,"sample.aedb"),{recursive:true});
+  await writeFile(join(dir,"sample.aedt"),"test");
+  await writeFile(join(dir,"sample.aedb","edb.def"),"synthetic");
+  const created=await post({action:"new",...t.project,revision:empty.revision,name:"示例",interface:"BGA",
+    refdes:"U1",p:"P",n:"N",route:"L7",pins:"A1,A2",reviewed:true,version:"T0",evidence:"合成签收",
+    model:join(dir,"sample.aedt"),design:"Test"});
+  const id=created.task.id;
+  const xml=(await readFile(new URL("../../../.agents/skills/hfss-via-optimization/config.example.xml",import.meta.url),"utf8"))
+    .replace('limitDb=""','limitDb="-17"').replace('minCopperGapMil=""','minCopperGapMil="4"').replace('maxDiameterMil=""','maxDiameterMil="15"');
+  const upload=await post({action:"upload",id,revision:created.revision,filename:"config.xml",data:Buffer.from(xml).toString("base64")});
+  const ready=await post({action:"freeze",id,revision:upload.revision,hash:upload.config.hash});
+  const start={...JSON.parse(ready.baselinePlan.prompt.match(/\{"action":\s*"autoStart"[^\n]*?\}/)[0]),
+    design:"Test",setup:"Setup1",sweep:"Sweep1"};
+  await assert.rejects(update(start),/同一会话/);
+  const before=await read();
+  assert.equal(before.revision,start.revision);
+  assert.equal(before.autoNext,undefined);
+  const after=await update(start);
+  assert.equal(after.used,0);
+  assert.equal(after.autoNext.action,"dispatch");
+  assert.equal(after.autoNext.intentId,after.intent.intentId);
+  assert.equal(after.intent.number,0);
+  await assert.rejects(update(start),/同一会话/);
+  await post({action:"pause",id,revision:after.revision});
+  assert.equal((await read()).autoNext.action,"stop");
+  await assert.rejects(update({...start,revision:after.revision+1}),/暂停/);
+});
+
 test("two hosts cannot publish the same revision twice", async t => {
   const hosts = await fixture(t,2);
   await Promise.all(hosts.map(host=>host.start()));

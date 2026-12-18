@@ -72,6 +72,7 @@ async function request(action=null,fields={},success=''){
     if(action && (moved||action==='select'))window.scrollTo(0,0);
     if(state.removalWarning)box('已删记录，文件未全部清理','<p>'+esc(state.removalWarning)+'</p>');
     else if(success)notify(success)
+    return state
   }catch(err){
     if(controlSaved){
       if(modal.open)modal.close();
@@ -485,9 +486,12 @@ const caseDesk=(()=>{
     const resume=op==='resume',required=op==='manual'||resume&&x.mode==='manual';
     const title={pause:'暂停后续',manual:'工程师接手',resume:'恢复工作'}[op];
     const label={pause:'暂停原因（选填）',manual:'交接说明',resume:required?'接手期间的变更与复核结果':'复核说明（选填）'}[op];
+    const automatic=t?.id===id&&db.baselinePlan?.automatic;
+    const hint=automatic?(resume?'恢复后可续办原自动流程。':op==='manual'?'接手后再恢复，可手动处理。':'暂停保留自动进度。')+
+      '已提交的外部作业不会自动停止。':resume?'请核对最新模型和配置。恢复后需重新认领。':'暂停后续登记并撤销原认领。不会终止正在执行的原生进程或外部作业。';
     box(title,pair('任务',x.name)+pair('任务 ID',x.id)+(x.owner?pair('负责人',x.owner):'')+
       (x.running||x.pending?'<div class="banner">有在途作业，请先核对工作目录、进程与回执。</div>':'')+
-      '<p>'+(resume?'请核对最新模型和配置。恢复后需重新认领。':'暂停后续登记并撤销原认领。不会终止正在执行的原生进程或外部作业。')+'</p>'+
+      '<p>'+hint+'</p>'+
       area(label,'detail',required),title,op);
     const form=$('#form');
     form.dataset.caseId=id;
@@ -541,7 +545,7 @@ function frame(){
   return top+sidebar+`
     <div class="rule"></div><div class="eyebrow">任务资料</div>
     ${btn('details','模型与端口','board','flat')+btn('history','工作记录','clock','flat')+btn('handoff','交给 '+agentName,'list','flat')+reportButton('flat')+btn('export','导出记录','save','flat')}
-    <div class="asidefoot">${esc(t.id)}<br>本地记录 · 求解需单独授权</div></aside><main id="content">
+    <div class="asidefoot">${esc(t.id)}<br>本地记录 · 求解须先授权</div></aside><main id="content">
     ${boards.origin()}
     <div class="row crumb"><div>${esc(t.name)}<span> / </span>${esc(t.interface)}${t.route?' · '+esc(t.route)+' 出线':''}</div>
     <div class="actions">${btn('reload','刷新','sync','plain')}${btn('note','备注','edit','plain')}</div></div>
@@ -560,11 +564,12 @@ function stageStatus(){
   if(t.phase===5)return '已归档';
   if(t.mode==='manual')return '工程师接手';
   if(t.mode==='paused')return '已暂停';
+  if(db.baselinePlan?.automatic)return '自动优化';
   if(t.intent?.queueManaged)return 'JobQueue 待核对';
   if(t.intent)return '待核对派发';
   if(t.submission)return t.trial.length===4?'待判定':'已提交';
   if(t.stale && db.dag.current==='config')return '待复核配置';
-  return ['第 '+(t.steps.length+1)+' / 7 步','等待审模',c.ready?'待确认':c.preview?'待导入配置':'有待补项','待登记结果','已用 '+t.used+' 轮'][currentNode().phase]
+  return ['第 '+(t.steps.length+1)+' / 7 步','等待审模',c.ready?'待确认':c.preview?'待导入配置':'有待补项','待跑基线','已用 '+t.used+' 轮'][currentNode().phase]
 }
 function render(){
   if(caseDesk.active&&$('#case-center')){
@@ -612,13 +617,13 @@ function configHint(){
   if(t.submission)return '作业已提交，按提交时快照取数和判定，再复核新配置。';
   if(t.trial.length)return t.stale?'XML 已变化。可恢复原配置继续本轮，或记录本轮中断后确认新配置。':'本轮试调尚未结束。收尾或记录中断后可更换 XML。';
   if(c.preview)return '如果没有现成配置，请下载示例，填写后按 UTF-8 另存为 <b>config.xml</b> 再导入。Anti-pad 最大半径保留 auto 时，由优化 Skill 根据模型和铜间距计算。';
-  return c.ready?'确认后记录配置快照。签收与配置确认均不会触发求解。':'请按提示修改 XML，重新导入或保存原文件后刷新。';
+  return c.ready?'确认配置时可选择自动优化，发送授权草稿后才开始求解。':'请按提示修改 XML，重新导入或保存原文件后刷新。';
 }
 function configPanel(){
   const issues=Object.values(c.errors).flat();
   const status=c.ready?tag('预检通过','green'):tag(issues.length+' 项待处理','amber');
   const inTrial=t.trial.length>0||pendingJob();
-  const act=t.mode==='active'&&t.phase!==5&&!inTrial;
+  const act=t.mode==='active'&&t.phase!==5&&!inTrial&&!manualLocked();
   const manualConfig=c.preview&&t.model&&!t.local&&!t.projectConfigAllowed;
   const rows=issues.map(s=>{
     const parts=s.match(/^([\w.]+)\s+(.+?)\u3000(.+)$/);
@@ -747,13 +752,87 @@ function submissionInfo(managed){
   const job=t.submission||t.intent;
   if(!job)return '';
   const label=t.phase===3?'基线 · 不扣预算':t.trial.length===4?'已取数 · 已计 1 轮':'已提交 · 已计 1 轮';
+  const hint=db.baselinePlan?.automatic?'自动流程沿用原作业和配置快照，请勿重复提交。':
+    managed?managed.hint:t.intent?'先核实外部是否已有作业，避免重复提交。收到回执后登记编号。':'按提交时快照收尾。取数和登记结果不重复计数。';
   return `<div class="submission">
     ${tag(t.intent?'待核对外部派发 · 未计次':label,t.intent?'amber':'green')}
     ${managed?tag('JobQueue 托管 · '+managed.mode):''}
     ${t.intent?pair('派发记录号',job.intentId):pair('外部作业编号',job.jobId)}
     ${pair('版本',job.version)+pair('配置快照',job.snapshot||t.frozen)+pair('依据',job.detail)}
-    <p>${managed?managed.hint:t.intent?'先核实外部是否已有作业，避免重复提交。收到回执后登记编号。':'按提交时快照收尾。取数和登记结果不重复计数。'}</p>
+    <p>${hint}</p>
     </div>`
+}
+const autoAgent=inDSH?'DSH':'Agent';
+function afterFreezeOptions(){
+  if(t.phase!==2||otherRun())return '';
+  const remote=db.autoQueueLabel?`<option value="jobqueue">JobQueue 自动优化 · ${esc(db.autoQueueLabel)}</option>`:'';
+  return `<label>确认配置后<select name="handoff"><option value="local">本机自动优化</option>${remote}<option value="manual">只保存配置</option></select></label>
+    <p>自动优化将生成一份授权草稿。发给 ${autoAgent} 后自动完成第 0 轮、试调和归档，期间可暂停或接手。</p>`
+}
+async function confirmConfig(choice){
+  const id=t.id;
+  const state=await request('freeze',{hash:c.hash},'配置已确认');
+  if(!state||id!==t?.id||!['local','jobqueue'].includes(choice))return;
+  autoHandoff(choice==='jobqueue')
+}
+function otherRun(){
+  return db.owner||db.optimizations?.some(x=>x.id===t.id&&(!['completed','failed'].includes(x.state)||x.settled===false))
+}
+function manualLocked(){
+  return [3,4].includes(t.phase)&&(db.baselinePlan?.automatic||db.baselinePlan?.kind==='running'||otherRun())
+}
+function autoReady(queue=false){
+  const plan=db.baselinePlan;
+  if(!plan?.available||!(queue?plan.queuePrompt:plan.prompt)||t.mode!=='active'||t.storageError||t.stale||
+     otherRun()||!['baseline','trial'].includes(db.dag.current)||![3,4].includes(t.phase))return false;
+  if(plan.kind==='start')return !plan.automatic&&!pendingJob()&&!t.trial.length;
+  if(queue)return false;
+  if(plan.kind==='reconcile')return pendingJob();
+  if(plan.kind==='collect')return !!t.submission;
+  return plan.kind==='continue'&&plan.automatic
+}
+function autoTitle(queue=false){
+  if(queue)return '通过 JobQueue 自动优化';
+  if(db.baselinePlan.automatic)return '交给 '+autoAgent+' 继续优化';
+  return '交给 '+autoAgent+' 自动优化'
+}
+function autoScope(queue=false){
+  const plan=db.baselinePlan;
+  const start=pendingJob()?'先核对原作业，禁止重复提交或求解。':
+    t.phase===3?'自动跑第 0 轮并登记基线，不占试调预算。':'从当前进度继续，沿用已登记的基线。';
+  const remote=queue?`仅将本案求解作业发送到已配置的 JobQueue 服务器 ${esc(plan.queueLabel)}。`:'';
+  return `<p>${start}自动试调，每轮保留 SDD11 / SDD21 和 Diff1 TDR 双图，选出最佳版后自动归档。</p>
+    <p>${remote}核对草稿并发送后才授权。仅限本案签收副本、已确认的配置和剩余试调预算。</p>`
+}
+function autoPanel(){
+  const plan=db.baselinePlan;
+  if(!plan||t.mode!=='active')return '';
+  const reason=otherRun()?'当前任务已被认领或已有优化计划。请在任务总控核对进度，勿重复派发。':plan.reason;
+  const info=(reason?`<p>${esc(reason)}</p>`:'')+(plan.automatic?
+    '<p>暂停保留自动进度。如需手动处理，请先接手再恢复。</p>':'');
+  if(!autoReady())return info;
+  const queue=autoReady(true);
+  return `${info}${plan.automatic?'':autoScope()}
+    <div class="actions trial-actions">${btn('auto-run',autoTitle(),'play','primary')}
+    ${queue?btn('auto-queue',autoTitle(true),'list'):''}</div>
+    ${queue?pair('JobQueue 服务器',plan.queueLabel):''}`
+}
+function autoHandoff(queue){
+  if(busy||disconnected||!autoReady(queue))return notify('当前无法自动优化，请刷新并核对任务状态。');
+  const plan=db.baselinePlan;
+  const read=inDSH?'先调用 via_workbench_status({})，复查也传空对象，不带 id，不认领任务。用 via_workbench_update 记录事件，event 为 JSON 字符串。':
+    `在 workflows/via-workbench 目录运行 python sync.py --port ${location.port}，用同一命令加 --event <事件文件> 记录事件。`;
+  const prompt=`请用 hfss-via-optimization 处理本机工作台单案 ${t.id}。${read}每次核对最新的顶层 id 和 revision，任务不符立即停止。
+${queue?plan.queuePrompt:plan.prompt}`;
+  const summary=pair('签收版本',t.signed)+pair('配置快照',t.frozen)+autoScope(queue);
+  return handoffBox(autoTitle(queue),prompt,summary,autoAgent)
+}
+function progressHandoff(){
+  const read=inDSH?'仅调用 via_workbench_status({})，不带 id，不认领任务。':
+    `仅在 workflows/via-workbench 目录运行 python sync.py --port ${location.port}。`;
+  const prompt=`请用 hfss-via-optimization 查看本机工作台单案 ${t.id}。${read}任务编号不符立即停止。
+只核对并报告基线、试调、最佳版和在途作业进度。不得登记事件、派发、修改、求解或归档。`;
+  return handoffBox('交给 '+agentName,prompt,tag('仅查看进度'))
 }
 function nextAction(managed){
   if(t.mode!=='active'||db.dag.current==='archive')return reportButton('primary')+btn('export','导出记录','save');
@@ -761,13 +840,24 @@ function nextAction(managed){
   if(t.intent)return btn('submit','登记已提交','plus','primary');
   if(db.dag.current==='baseline'){
     if(t.submission)return btn('record','登记基线结果','plus','primary');
-    return btn('record','登记已有基线','plus','primary')+btn('prepare','准备新基线','list')
+    const canPrepare=!db.baselinePlan||autoReady()&&db.baselinePlan.kind==='start';
+    return btn('record','登记已有基线','plus')+(canPrepare?btn('prepare','准备新基线','list'):'')
   }
   if(t.trial.length===4)return btn('record','登记结果','plus','primary');
   if(t.submission)return btn('step','登记取数','plus','primary');
   if(db.dag.status==='blocked')return '';
   if(t.trial.length===3)return btn('prepare','登记派发计划','list','primary');
   return btn('step',['说明调整方向','填写预览方案','核对几何回读'][t.trial.length],'plus','primary')
+}
+function manualActions(managed){
+  const manual=t.mode==='active'&&db.dag.current!=='archive';
+  if(manual&&manualLocked())return '';
+  const canAbort=manual&&(pendingJob()||t.trial.length)&&(!managed||managed.ended);
+  const controls=nextAction(managed)+(canAbort?btn('abort',t.intent?'撤回计划':'记录中断'):'')+
+    (manual&&!pendingJob()&&!t.trial.length?btn('finish','结束并归档'):'');
+  if(!controls)return '';
+  const actions=`<div class="actions trial-actions">${controls}</div>`;
+  return manual&&db.baselinePlan?`<details class="decisions"><summary>手动处理</summary>${actions}</details>`:actions
 }
 function renderPage(){
   const stage=db.dag.current,active=t.mode==='active';
@@ -788,13 +878,11 @@ function renderPage(){
         ${details()}</div></section></div>`
   }
   const last=activeRounds().at(-1),limit=t.frozenValues?.['最大试调轮数'],managed=managedJob();
-  const canAbort=active&&(pendingJob()||t.trial.length)&&(!managed||managed.ended);
-  return `<div class="columns"><section class="panel">${head(stage==='archive'?'归档结论':stage==='baseline'?'基线证据':'试调记录',tag('已用 '+t.used+(limit==null?'':' / '+limit)+' 轮'))}
-  <div class="inner">${stage==='baseline'?'<p>请复核所选设计、Setup、Sweep 和端口。用已获授权的结果登记基线。</p>':''}
+  return `<div class="columns"><section class="panel">${head(stage==='archive'?'归档结论':stage==='baseline'?'建立基线':'试调记录',tag('已用 '+t.used+(limit==null?'':' / '+limit)+' 轮'))}
+  <div class="inner">${stage!=='archive'?autoPanel():''}
   ${(stage==='trial'||stage==='baseline')&&t.stale?`<div class="banner">配置已变更。请按原快照 ${esc(t.frozen.slice(0,8))} 收尾，再复核新配置。</div>`:''}
   ${submissionInfo(managed)}
-  <div class="actions trial-actions">${nextAction(managed)}
-  ${canAbort?btn('abort',t.intent?'撤回计划':'记录中断'):''}${active&&stage!=='archive'&&!pendingJob()&&!t.trial.length?btn('finish','结束并归档'):''}</div>
+  ${manualActions(managed)}
   ${stage==='trial'?currentNode().steps.map((s,i)=>`<div class="step ${s.state}"><b>${s.state==='done'?icon('check'):i+1}</b><div>${esc(s.label)}<small>${esc(t.trial[i])}</small></div></div>`).join(''):''}
   ${stage==='archive'?pair('结论',t.history.at(-1).detail):''}
   ${last?`<div class="last-round"><strong>第 ${esc(last.number)} 轮 · ${esc(last.version)} · 原判定</strong>
@@ -809,10 +897,12 @@ function box(title,content,submit='',action=''){
   if(!modal.open)modal.showModal();
 }
 function handoffBox(title,prompt,summary,target=agentName){
-  const hint=canDraft?'将指令追加到当前对话草稿，保留已有文字。':'复制指令到 '+target+' 对话。';
+  const append=canDraft&&prompt.length<=8192;
+  const hint=append?'将指令追加到当前对话草稿，保留已有文字。请勿重复追加。':
+    (canDraft?'指令较长，请完整复制到 ':'复制指令到 ')+target+' 对话。';
   box(title,`${summary}<p>${hint}工作台不会自动发送。</p>
     <textarea id="handoff" data-target="${target}" aria-label="交接指令" readonly rows="6">${esc(prompt)}</textarea>
-    <div class="actions">${canDraft?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+target,'list',canDraft?'':'primary')}</div>`)
+    <div class="actions">${append?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+target,'list',append?'':'primary')}</div>`)
 }
 const field=(label,key,placeholder='',required=true,type='text',value='',attrs='')=>`<label>${esc(label)}<input type="${type}" ${type==='number'?'step="any"':''} name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required?'required':''} ${attrs}></label>`;
 const area=(label,key='detail',required=true)=>`<label>${esc(label)}<textarea name="${key}" rows="3" ${required?'required':''}></textarea></label>`;
@@ -898,6 +988,7 @@ async function exportReport(button){
 }
 function canBack(){
   if(!t||t.mode!=='active'||pendingJob())return false;
+  if(manualLocked())return false;
   return [1,2,3].includes(t.phase)||(t.phase===4&&t.trial.length>0&&t.trial.length<4)
 }
 function reopenModel(index){
@@ -944,7 +1035,12 @@ function click(op,button){
   if(op.startsWith('cases-'))return caseDesk.click(op.slice(6),button);
   if(op.startsWith('opt-'))return optimizationDesk.click(op.slice(4));
   // The case desk is also available on the project home page without a selected task.
-  if(op==='draft'&&canDraft)return window.parent.postMessage({type:'hfss-via-draft',text:$('#handoff').value},location.origin);
+  if(op==='draft'&&canDraft){
+    const field=$('#handoff');
+    if(!field||button?.disabled||field.value.length>8192)return;
+    if(button)button.disabled=true;
+    return window.parent.postMessage({type:'hfss-via-draft',text:field.value},location.origin)
+  }
   if(op==='copy'){
     const el=$('#handoff');el.select();if(!navigator.clipboard)return notify('请按 Ctrl+C 复制选中文本');
     navigator.clipboard.writeText(el.value).then(()=>{modal.close();notify('已复制，粘贴到 '+el.dataset.target+' 即可')}).catch(()=>notify('请按 Ctrl+C 复制选中文本'));return
@@ -960,6 +1056,7 @@ function click(op,button){
     return boards.bindProject()
   }
   if(!t)return;
+  if(op==='auto-run'||op==='auto-queue')return autoHandoff(op==='auto-queue');
   if(['pause','manual','resume'].includes(op)&&db.cases)return caseDesk.control(op,t.id);
   if(op==='deleteTask')return confirmDeletion();
   if(op==='back'&&canBack()){
@@ -973,6 +1070,7 @@ function click(op,button){
     return request('approve',{id:t.id,version:t.version,model:t.model,cycleId:t.cycleId??1},'审模通过，请核对优化配置')
   }
   if(op==='handoff'){
+    if(t.phase===3||t.phase===4)return progressHandoff();
     if(db.owner)return notify('当前任务已由 '+db.owner+' 认领。请先核对进度，避免重复分派。');
     const skill=t.phase<2?'hfss-via-opt-initial-modeling':'hfss-via-optimization';
     const initial=t.phase===0&&t.mode==='active'&&db.dag.current==='model';
@@ -1017,7 +1115,13 @@ function click(op,button){
     const entries=t.history.filter(it=>currentCycle(it)&&it.phase===phase);
     return box(db.phases[phase],(phase<=1?details():'')+(phase===0?t.steps.map((s,i)=>pair(db.modeling[i],s)).join(''):'')+entries.map(it=>pair(it.title,it.detail)).join('')+(phase>=3?activeRounds().filter(r=>(r.number===0)===(phase===3)).map(r=>pair(r.version,r.result+' · '+r.decision)).join(''):''))
   }
-  if(op==='menu')return box('任务操作',`<div class="menu">${btn('details','查看模型与端口','board')+btn('history','查看工作记录','list')+(t.phase>=2?btn('config','查看优化配置','settings'):'')+(t.mode==='active'&&t.phase!==5?(pendingJob()?'':btn('direction','调整方向','edit'))+(t.phase>=1&&!pendingJob()?btn('return','退回建模','sync'):'')+(!pendingJob()&&!t.trial.length?btn('finish','结束并归档','check'):''):'')+reportButton()+btn('export','导出完整记录 JSON','save')+btn('deleteTask','删除任务','trash','danger')}</div>`);
+  if(op==='menu'){
+    const change=t.mode==='active'&&t.phase!==5&&!pendingJob()&&!manualLocked();
+    return box('任务操作',`<div class="menu">${btn('details','查看模型与端口','board')+btn('history','查看工作记录','list')+
+      (t.phase>=2?btn('config','查看优化配置','settings'):'')+(change?btn('direction','调整方向','edit'):'')+
+      (change&&t.phase>=1?btn('return','退回建模','sync'):'')+(change&&!t.trial.length?btn('finish','结束并归档','check'):'')+
+      reportButton()+btn('export','导出完整记录 JSON','save')+(manualLocked()?'':btn('deleteTask','删除任务','trash','danger'))}</div>`)
+  }
   if(op==='decisions')return box('原判定与配置重评',decisions());
   if(op==='details')return box('模型与端口',details());
   if(op==='config')return box('当前配置',configPanel()+pair('当前文件',c.path)+pair('确认快照',t.frozen));
@@ -1030,7 +1134,7 @@ function click(op,button){
   }
   if(op==='values')return box(c.preview?'模板示例值 · 未确认':'配置字段',Object.entries(c.values).map(([k,v])=>pair(k,k==='TDR 允许偏差'?Number((v*100).toPrecision(15))+' %':String(v))).join('')+pair('文件',c.path));
   if(op==='freeze')return box('确认本次配置',pair('主频段',band(false))+pair('高频段',band(true))+geometryLimits()+pair('试调轮数',c.values['最大试调轮数'])+
-    '<p>请确认频段、制造约束和方向适用于本模型。此操作只保存快照，不启动求解。</p>'+c.impacts.map(v=>`<p>${esc(v)}</p>`).join(''),'确认配置','freeze');
+    '<p>请确认频段、制造约束和方向适用于本模型。</p>'+c.impacts.map(v=>`<p>${esc(v)}</p>`).join('')+afterFreezeOptions(),'确认配置','freeze');
   if(op==='prepare')return box(t.phase===3?'准备第 0 轮基线':'登记派发计划',
     '<p>先记录本次授权和工况，再到外部派发。这里只保存计划，不提交作业，也不扣预算。</p>'+
     pair('出发版',t.phase===3?t.signed:t.resumeVersion)+pair('配置快照',t.frozen)+
@@ -1125,6 +1229,7 @@ modal.addEventListener('submit',async e=>{
  if(e.target.dataset.op.startsWith('mi-'))return modelInputs.submit(e.target);
  if(e.target.dataset.op.startsWith('boards-'))return boards.submit(e.target);
  const fields=Object.fromEntries(new FormData(e.target));
+ if(e.target.dataset.op==='freeze')return confirmConfig(fields.handoff);
  if(e.target.dataset.op==='record'){
    busy=true;
    try{await readPlotFiles(fields)}
@@ -1164,7 +1269,8 @@ async function watch(){
     const fresh=await response.json();
     if(busy||modal.open||hasModelEdits()||db.revision!==revision)return;
     const casesChanged=caseDesk.active&&JSON.stringify(db.cases)!==JSON.stringify(fresh.cases);
-    if(disconnected||revision!==fresh.revision||casesChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
+    const autoChanged=JSON.stringify(db.baselinePlan)!==JSON.stringify(fresh.baselinePlan);
+    if(disconnected||revision!==fresh.revision||casesChanged||autoChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
       db=fresh;t=db.task;c=db.config;disconnected=false;render();
       if(!caseDesk.active)notify('已同步本机工作记录');
     }else{

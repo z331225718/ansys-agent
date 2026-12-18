@@ -14,6 +14,7 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     PLAN-1.6.md OPTIMIZATION.md optimizer.py opt_curves.py dsh/test_optimize.mjs
     result_storage.py queue_staging.py web/report.js tests/test_result_storage.py tests/test_queue_staging.py tests/test_report_ui.py
     round_curves.py round_plots.py tests/test_round_curves.py tests/test_round_plots.py tests/plot_fixture.py
+    agent_run.py local_solve.py tests/test_agent_run.py tests/test_local_solve.py
     tests/test_optimizer.py tests/test_opt_curves.py tests/optimization_lab.py tests/test_optimization_lab.py
     tests/test_capacity.py tests/test_via_queue.py tests/test_jq_client.py tests/test_queue_workflow.py tests/jobqueue_cluster.py
     fast_model.py fast_edb.py fast_ports.py fast_setup.py serdes_112g.json
@@ -44,6 +45,8 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
+**2.1.0 · [单案自动优化](workflows/via-workbench/README.md#210--单案自动优化)**　确认配置后发送一次自动优化草稿，Agent 通过本机或 JobQueue 自动执行第 0 轮、试调、选版和归档。每轮保留双图，中途可以暂停或接手。
+
 **2.0.0** [裁剪前根据阻抗计算线宽](workflows/via-workbench/README.md#裁剪前设置线宽)。选定 P/N，核对走线层、参考层、中心距和材料，默认按 10 GHz 测算。输入差分目标后固定中心距综合并复算，确认裁剪时应用。也可手动指定线宽或留空沿用原宽。计算需本机安装兼容的 Ansys Electronics Desktop，解压时请保留内置桥接程序和源码。
 
 **1.9.1** [逐轮曲线与报告](workflows/via-workbench/OPTIMIZATION.md#逐轮曲线)保留每一轮 SDD11 / SDD21 双轴图和 Diff1 TDR，可下载单图或导出整份离线报告。每案保留最佳轮的完整结果。裁剪前可手填 P/N 线宽或沿用原宽。人工编辑并保存关闭工程后，可直接签收当前版本。
@@ -68,7 +71,7 @@ WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
 **独立模式** 在 Windows 上双击根目录的 start.cmd。已经有其他工作台使用 8770 端口时，在本目录的 PowerShell 中运行 `.\\start.cmd --port 8771`。
 
-首次创建项目时指定独立的本机项目目录，后续板次复用此目录。从首页导入 BRD/MCM 或打开已有源板，在同一板次下按真实 P/N、器件和引脚建立多个独立目标。确认范围后，工作台在本机生成局部 AEDB。自动回读通过后直接进入叠层。最终生成 .aedt 并 Validate 后，打开模型检查切边、扇出、回流和端口，点「审模通过」即可。已有局部或已签收模型可直接继续。工作台不启动求解。
+首次创建项目时指定独立的本机项目目录，后续板次复用此目录。从首页导入 BRD/MCM 或打开已有源板，在同一板次下按真实 P/N、器件和引脚建立多个独立目标。确认范围后，工作台在本机生成局部 AEDB。自动回读通过后直接进入叠层。最终生成 .aedt 并 Validate 后，打开模型检查切边、扇出、回流和端口，点「审模通过」即可。已有局部或已签收模型可直接继续。建模到 Validate 为止。确认优化配置并发送单案授权后，Agent 才启动求解。
 
 - [导入和裁剪说明](workflows/via-workbench/BOARD-NATIVE.md)
 - [稳定性与建模验收计划](workflows/via-workbench/PLAN-1.3.md)

@@ -15,6 +15,7 @@ import tempfile
 import time
 from zipfile import ZipFile, ZIP_DEFLATED
 
+import agent_run
 import capacity
 import result_storage
 import case_control as cases
@@ -115,6 +116,87 @@ def _check_intent(db, ident, revision, ticket, version):
     return task
 
 
+def _automatic(db, ident, ticket, *, dispatch=False):
+    """严格绑定本次自动流程和单个意图。暂停后仍可核对已经发出的远端回执。"""
+    t = db["tasks"].get(ident)
+    require(t and t["id"] == ident and t["phase"] in (3, 4) and t.get("signed")
+            and bool(t.get("intent")) != bool(t.get("submission")), "请核对自动流程当前任务和派发意图")
+    event = t["intent"] or t["submission"]
+    run = t.get("automation") or {}
+    queue = event.get("baselineQueue")
+    plan = db.get("optimizations", {}).get(ident)
+    require(event.get("autoBaseline") is True and event.get("intentId") == ticket
+            and event.get("autoRunId") and event["autoRunId"] == run.get("runId")
+            and not event.get("optimization") and (not plan or plan["state"] in ("completed", "failed"))
+            and run.get("mode") == "jobqueue" and isinstance(queue, dict) and queue.get("allowReal") is True
+            and run.get("queue") == queue and run.get("design") == event.get("baselineDesign")
+            and run.get("setup") == event.get("baselineSetup") and run.get("sweep") == event.get("baselineSweep")
+            and t["attempts"] and t["attempts"][-1].get("intentId") == ticket,
+            "仅支持本案已授权的自动流程真实队列意图")
+    require(all(run.get(k) == t[k] for k in agent_run.BINDING)
+            and event["cycleId"] == t["cycleId"] and event["roundStart"] == t["roundStart"]
+            and event["snapshot"] == t["frozen"] and t["frozen"]
+            and event["frozenHash"] == t["frozenHash"] and t["frozenHash"],
+            "审模周期或冻结配置已变化")
+    if t["phase"] == 3:
+        require(event["number"] == 0 and event["baseVersion"] == event["version"] == t["signed"]
+                and event.get("entry") == t["model"] and event.get("entryHash") == run["signedHash"],
+                "第 0 轮必须使用本次签收版")
+    else:
+        # 只有绑定远端回执时才消耗一轮预算，已绑定的最后一轮仍可对账。
+        number = t["used"] + (1 if t["intent"] else 0)
+        require(0 < number <= t["frozenValues"]["最大试调轮数"] and event["number"] == number
+                and t["resumeVersion"] and event["baseVersion"] == t["resumeVersion"]
+                and event["version"] not in (t["signed"], t["resumeVersion"]) and event.get("entry")
+                and len(t["trial"]) == 3 and t["adjustment"] and event["adjustment"] == t["adjustment"],
+                "候选工程、出发版、轮次或预算已变化")
+    job = db.get("queueJobs", {}).get(ticket)
+    if job is None or (dispatch and job["state"] == "WAITING"):
+        require(run.get("state") == "running" and t["mode"] == "active" and not cases.holder(db, ident)
+                and not t.get("storageError") and not t.get("stale"),
+                "自动流程已暂停或任务未交还，禁止派发")
+    if job is None:
+        require(t["intent"] and not event.get("queueManaged"), "原队列记录缺失，禁止重发")
+    else:
+        selector = f"{event['baselineDesign']}:Nominal:{event['baselineSetup']}"
+        require(job["id"] == ident and job["intentId"] == ticket and job["name"] == "via-" + ticket
+                and job.get("autoRunId") == event["autoRunId"]
+                and job["version"] == event["version"] and job["cycleId"] == t["cycleId"]
+                and job["roundStart"] == t["roundStart"] and not job.get("runId")
+                and event.get("queueManaged") and event["queueMode"] == job["mode"] == "real"
+                and event["queueTarget"] == job["selector"] == selector
+                and event["queueInstance"] == queue["server"]
+                and all(job[k] == queue[k] for k in ("server", "queue", "timeoutSec", "solverVersion")),
+                "队列记录与本案授权不匹配")
+        require((t["intent"] and job["jobId"] is None and job["state"] in ("WAITING", "DISPATCHING", "UNKNOWN"))
+                or (t["submission"] and job["jobId"] is not None and str(job["jobId"]) == event["jobId"]
+                    and job["state"] in REMOTE), "作业回执不一致，禁止重发")
+    return t, event, job
+
+
+def _check_auto_input(db, task, ticket, config, mode, design, setup, entry):
+    if agent_run.active(task) or task["intent"].get("autoBaseline") or task["intent"].get("autoRunId"):
+        t, event, _ = _automatic(db, task["id"], ticket, dispatch=True)
+        expected = t["model"] if t["phase"] == 3 else event["entry"]
+        require(config == event["baselineQueue"] and mode == "real" and design == event["baselineDesign"]
+                and setup == event["baselineSetup"] and Path(entry) == Path(expected),
+                "自动流程的队列、设计、Setup 或工程路径与授权不一致")
+
+
+def _verify_auto_entry(task, manifest):
+    """文件读取在全局记录锁外进行，核对原授权、当前工程及实际封包三者。"""
+    event = task.get("intent") or {}
+    if event.get("autoBaseline"):
+        entry = Path(task["model"] if task["phase"] == 3 else event["entry"])
+        hashes = agent_run.digest(entry)
+        require(hashes and hashes == event.get("entryHash"), "自动流程授权后工程已变化，停止派发")
+        if task["phase"] == 4:
+            require(agent_run.digest(Path(task["model"])) == task["automation"]["signedHash"],
+                    "自动流程签收工程已变化，停止派发")
+        require(all(manifest.get(k, {}).get("sha256") == v for k, v in hashes.items()),
+                "封包工程与自动流程授权不一致")
+
+
 def _check_remote(job, remote):
     require(isinstance(remote, dict) and type(remote.get("job_id")) is int and remote["job_id"] > 0
             and type(remote.get("created_at")) in (int, float) and math.isfinite(remote["created_at"])
@@ -206,6 +288,7 @@ class Manager:
         folder = _folder(self.root, ticket)
         with self.locked() as db:
             task = _check_intent(db, ident, revision, ticket, version)
+            _check_auto_input(db, task, ticket, config, mode, design, setup, entry)
         selector = ""
         if mode == "real":
             known_setup = task.get("modelInputs", {}).get("setup", {}).get("setupName")
@@ -230,6 +313,7 @@ class Manager:
         with record_lock(folder), tempfile.TemporaryDirectory(dir=folder) as tmp:
             archive = Path(tmp) / "input.zip"
             manifest = _pack(entry, archive)
+            _verify_auto_entry(task, manifest)
             grant = (task["intent"] or {}).get("optimization")
             require(grant == optimization, "请由原优化计划封包")
             if grant:
@@ -243,6 +327,7 @@ class Manager:
             digest = workflow.sha(archive)
             with self.locked() as db:
                 t = _check_intent(db, ident, revision, ticket, version)
+                _check_auto_input(db, t, ticket, config, mode, design, setup, entry)
                 require(settings(self.root) == config and capacity.demand(self.root, "solve") == demand,
                         "封包期间队列配置或配额已变更，请重新核对")
                 archive.replace(folder / "input.zip")
@@ -255,6 +340,8 @@ class Manager:
                            solverVersion=config["solverVersion"] if mode == "real" else "", demand=demand,
                            entry=entry.name, manifest=manifest, archiveHash=digest, jobId=None, fetched=False,
                            detail="已登记，等待调度器及可用资源", updated=workflow.now(), closed=False)
+                if t["intent"].get("autoBaseline"):
+                    job["autoRunId"] = t["intent"]["autoRunId"]
                 if (grant and grant.get("bestOnly")) or (not grant and mode == "real"):
                     job.update(bestOnly=True, runId=(grant or {}).get("runId"), cycleId=t["cycleId"],
                                roundStart=t["roundStart"], archiveStamp=result_storage.stamp(folder / "input.zip"),
@@ -281,6 +368,7 @@ class Manager:
         project, trusted_model = self.wb.locations(previous)
         model = Path(previous["model"])
         workflow.check_source(previous, model)
+        _verify_auto_entry(previous, job["manifest"])
         cfg = configs.inspect_config(project, trusted_model)
         require(cfg["ready"] and cfg["snapshot"] == previous["frozen"] and cfg["hash"] == previous["frozenHash"],
                 "等待期间配置变化，暂停派发")
@@ -302,6 +390,11 @@ class Manager:
                     "任务暂停、已被接手或已认领，暂不派发")
             require(capacity.demand(self.root, "solve") == job["demand"], "求解资源配置已变化，需重新授权")
             row = db["queueJobs"][ticket]
+            if agent_run.active(task) or job.get("autoRunId") or intent.get("autoBaseline"):
+                _, event, _ = _automatic(db, job["id"], ticket, dispatch=True)
+                require(row == job and job["state"] == "WAITING" and job["jobId"] is None
+                        and event["baselineQueue"] == config,
+                        "自动流程授权或队列配置已变化，停止派发")
             row.update(state="DISPATCHING", detail="发送中，禁止重投", updated=workflow.now())
             self.save(db)
 
@@ -357,16 +450,20 @@ class Manager:
                 if fetched:
                     event.update(queueReportHash=report_hash)
             detail = ("模拟结果已取回，不可用于评分" if row["mode"] == "mock" else "结果已核验，等待人工取数") if fetched else "远端结束，请人工收尾"
+            if fetched and bound.get("autoBaseline"):
+                detail = "结果已核验，等待 Agent 取数并登记本轮"
             row.update(fetched=fetched, closed=True, detail=detail, updated=workflow.now())
             workflow.log(task, "JobQueue " + state, detail)
             self.save(db, task_changed=True)
 
-    def advance(self, ticket, *, dispatch=False, job_id=None):
+    def advance(self, ticket, *, dispatch=False, job_id=None, auto_id=None):
         folder = _folder(self.root, ticket)
         require(folder.is_dir(), "找不到队列工作目录")
         # Separate per-intent lock. A slow upload must never stall other cases.
         with record_lock(folder):
             with self.locked() as db:
+                if auto_id is not None:
+                    _automatic(db, auto_id, ticket, dispatch=dispatch)
                 job = db["queueJobs"][ticket]
             if job["closed"] or (job["state"] == "WAITING" and not dispatch):
                 return
@@ -395,6 +492,36 @@ class Manager:
                     row["updated"] = workflow.now()
                     self.save(db)
                 raise
+
+    def baseline(self, ident, ticket, *, dispatch=False):
+        """仅对账或推进指定意图，不执行全局调度和其他任务的回收。"""
+        folder = _folder(self.root, ticket)
+        with self.locked() as db:
+            task, event, job = _automatic(db, ident, ticket, dispatch=dispatch)
+            revision = cases.version(db, ident)
+        if job is None:
+            if not dispatch:
+                return dict(id=ident, intentId=ticket, version=event["version"], mode="real",
+                            state="PREPARED", fetched=False, closed=False)
+            entry = task["model"] if task["phase"] == 3 else event["entry"]
+            self.enqueue(ident, revision, ticket, event["version"], entry, mode="real", authorize_solve=True,
+                         design=event["baselineDesign"], setup=event["baselineSetup"])
+        self.advance(ticket, dispatch=dispatch, auto_id=ident)
+        with self.locked() as db:
+            _, event, job = _automatic(db, ident, ticket)
+            status = {k: job[k] for k in PUBLIC}
+            # 工作台回执和 autoRecord 使用字符串，队列内部仍以整数编号查询。
+            status["jobId"] = event.get("jobId")
+        if job["fetched"]:
+            result = folder / "result"
+            report = "_jobqueue_run_summary.json"
+            # 用已核验的指纹检查完整文件集，避免每次查询都重读多 GB 的场数据。
+            result_storage._files(self.root, job, allow_missing=False)
+            require(job["closed"] and job["state"] == event["queueTerminal"] == "SUCCEEDED"
+                    and job["outputHashes"][report] == event["queueReportHash"] == workflow.sha(result / report),
+                    "队列结果已变化，请核实原回执")
+            status["resultDir"] = str(result)
+        return status
 
     def tick(self, *, dispatch=False):
         with self.locked() as db:
@@ -462,6 +589,10 @@ def main():
     parser.add_argument("--project-root", type=Path, help="使用工程同目录配置时，与工作台一致的可信目录")
     commands = parser.add_subparsers(dest="op", required=True)
     commands.add_parser("status", help="只读本机状态")
+    auto = commands.add_parser("baseline", allow_abbrev=False, help="只核对本案自动流程的第 0 轮或候选意图")
+    auto.add_argument("--id", required=True)
+    auto.add_argument("--intent", required=True)
+    auto.add_argument("--dispatch", action="store_true", help="允许推进本意图尚未发出的真实作业")
     add = commands.add_parser("enqueue", help="将已准备的本案工程封包排队，暂不发出")
     add.add_argument("--id", required=True)
     add.add_argument("--revision", required=True, type=int)
@@ -486,6 +617,9 @@ def main():
     abandon.add_argument("--reason", required=True)
     a = parser.parse_args()
     m = Manager(a.root, project_root=a.project_root)
+    if a.op == "baseline":
+        print(json.dumps(m.baseline(a.id, a.intent, dispatch=a.dispatch), ensure_ascii=False))
+        return 0
     code = 0
     if a.op == "enqueue":
         m.enqueue(a.id, a.revision, a.intent, a.version, a.entry, mode=a.mode, authorize_solve=a.authorize_solve,
