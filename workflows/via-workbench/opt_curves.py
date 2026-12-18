@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import cmath
+from contextlib import contextmanager
 from hashlib import sha256
 import math
 from pathlib import Path
@@ -22,10 +23,15 @@ _LIMITS = ("主频段门限", "高频段门限")
 _OPS = ("主频段比较符", "高频段比较符")
 
 
-def _criteria(values, ports):
+def port_indices(ports):
+    """将已核对的输入 P/N、输出 P/N 映射到矩阵的零基索引。"""
     require(isinstance(ports, list) and len(ports) == 4
             and all(type(i) is int for i in ports) and sorted(ports) == [1, 2, 3, 4],
             "端口须按输入 P、输入 N、输出 P、输出 N 填写 1 到 4 的不重复编号")
+    return tuple(i - 1 for i in ports)
+
+
+def _criteria(values):
     require(isinstance(values, dict), "缺少冻结配置")
     for key in ("metric", "指标", "回损指标"):
         require(values.get(key, METRIC) == METRIC, "仅支持两端最差差分回损指标 " + METRIC)
@@ -109,9 +115,27 @@ def _matrices(lines, divisor, form):
     require(not matrix, "S4P 末尾四端口矩阵不完整")
 
 
-def _reflection(s, p, n):
-    # 四端口逐行存储。先做复数差模变换，再取模，不能直接组合各项的 dB。
-    return abs((s[p*4+p] - s[p*4+n] - s[n*4+p] + s[n*4+n]) / 2)
+@contextmanager
+def sweep(path, digest):
+    """单遍读取 Touchstone 全扫频。完整迭代后 digest 覆盖包括注释在内的原始字节。"""
+    path = Path(path)
+    require(path.suffix.lower() == ".s4p" and path.is_file(), "请提供已有的 .s4p 四端口文件")
+    with path.open("rb") as stream:
+        lines = _lines(stream, digest)
+        divisor, form, reference = _header(lines)
+        yield reference, _matrices(lines, divisor, form)
+
+
+def differential(s, rp, rn, ip, inn):
+    """四端口按行存储。接收端为行，激励端为列，先做复数差模变换再取模。"""
+    difference = s[rp*4+ip] - s[rp*4+inn] - s[rn*4+ip] + s[rn*4+inn]
+    try:
+        value = abs(difference / 2)
+    except OverflowError:
+        raise ValueError("S4P 差模幅值计算溢出") from None
+    require(math.isfinite(value), "S4P 差模幅值须为有限值")
+    require(value or not difference, "S4P 差模幅值计算下溢")
+    return value
 
 
 def evaluate(path: Path, values: dict, *, ports: list[int]) -> dict:
@@ -120,19 +144,16 @@ def evaluate(path: Path, values: dict, *, ports: list[int]) -> dict:
     samples 只计考核范围，分界点计一次。仅要求三处边界有文件原始样点且各段
     至少一个内点，不插值、不外推。TDR 扫频上限不参与回损判定。
     """
-    criteria = _criteria(values, ports)
+    ip, inn, op, on = port_indices(ports)
+    criteria = _criteria(values)
     lo, mid, hi = (criteria[k] for k in _EDGES)
-    ip, inn, op, on = (i - 1 for i in ports)
     source, grid, matrices = sha256(), sha256(), sha256()
     missing = {lo, mid, hi}
     counts = [0, 0]
     peaks = [(-1, None), (-1, None)]
     samples, gap, last = 0, 0, lo
-    require(path.suffix.lower() == ".s4p" and path.is_file(), "请提供已有的 .s4p 四端口文件")
-    with path.open("rb") as stream:
-        lines = _lines(stream, source)
-        divisor, form, reference = _header(lines)
-        for f, s in _matrices(lines, divisor, form):
+    with sweep(path, source) as (reference, samples_ghz):
+        for f, s in samples_ghz:
             if not lo <= f <= hi:
                 continue
             missing.discard(f)
@@ -142,12 +163,7 @@ def evaluate(path: Path, values: dict, *, ports: list[int]) -> dict:
             grid.update(pack(">d", f or 0.0))
             # 归一化正负零，防止仅更换注释、行尾或零值符号被当成新解。
             matrices.update(pack(">32d", *(x or 0.0 for z in s for x in (z.real, z.imag))))
-            try:
-                amplitudes = (_reflection(s, ip, inn), _reflection(s, op, on))
-            except OverflowError:
-                raise ValueError("S4P 差分回损计算溢出") from None
-            require(all(map(math.isfinite, amplitudes)), "S4P 差分回损须为有限值")
-            peak = max(amplitudes)
+            peak = max(differential(s, ip, inn, ip, inn), differential(s, op, on, op, on))
             for i, include in enumerate((f <= mid, f >= mid)):
                 if include:
                     counts[i] += 1

@@ -18,6 +18,7 @@ import configs
 from evidence import require, evidence
 import scoring
 import result_storage
+import round_plots
 from serve import record_lock
 import via_queue
 import workflow
@@ -321,6 +322,15 @@ def _exclusive(manager, run_id):
         yield
 
 
+def _score(manager, db, task, plan, result, review, plots):
+    job = db["queueJobs"][result["intentId"]]
+    _collect(task, plan, result, review)
+    round_plots.save(manager.root, task, result, plots, job)
+    if plan["mode"] == "real":
+        task["rounds"][-1].update(plotKey=result["plotKey"], plotHash=result["plotHash"])
+    result_storage.schedule(db, task, plan)
+
+
 def _advance(manager, ident, run_id, *, review=None):
     with manager.locked() as db:
         p, t = db["optimizations"][ident], db["tasks"][ident]
@@ -363,17 +373,17 @@ def _advance(manager, ident, run_id, *, review=None):
         if t["mode"] != "active":
             return
     result = _proof(manager, t, p, row)
+    plots = None if p["mode"] == "real" and review is None else round_plots.queued(manager.root, row, p, result)
     with manager.locked() as db:
         t, p = db["tasks"][ident], db["optimizations"][ident]
         require(p["ticket"] == ticket and p["runId"] == run_id and p["state"] == "running"
                 and t["mode"] == "active" and t["submission"]["intentId"] == ticket, "任务暂停或记录已变化")
         _unique_result(db, result)
         if p["mode"] == "real" and review is None:
-            p.update(state="blocked", stage="等待工程师复核", detail="请复核端口、设置、收敛、插损和 TDR",
+            p.update(state="blocked", stage="等待工程师复核", detail="请复核端口、设置、收敛、插损和 Diff1 TDR，未回传 CSV 时用 --tdr-csv 补交",
                      awaitReview=result)
         else:
-            _collect(t, p, result, review)
-            result_storage.schedule(db, t, p)
+            _score(manager, db, t, p, result, review, plots)
         _save(manager.wb, db)
 
 
@@ -426,7 +436,7 @@ def retry(root, ident, run_id):
         _save(manager.wb, db)
 
 
-def review_result(root, ident, run_id, review):
+def review_result(root, ident, run_id, review, *, tdr_csv=None):
     manager = via_queue.Manager(root)
     with _exclusive(manager, run_id):
         with manager.locked() as db:
@@ -435,14 +445,14 @@ def review_result(root, ident, run_id, review):
                     and p["mode"] == "real" and t["mode"] == "active", "本案当前无待复核的真实结果")
             row = db["queueJobs"][p["ticket"]]
         result = _proof(manager, t, p, row)
+        plots = round_plots.queued(manager.root, row, p, result, tdr_csv)
         with manager.locked() as db:
             p, t = db["optimizations"][ident], db["tasks"][ident]
             require(p["runId"] == run_id and p.get("awaitReview") == result and t["mode"] == "active",
                     "复核对象变化")
             p.update(state="running")
             _unique_result(db, result)
-            _collect(t, p, result, review)
-            result_storage.schedule(db, t, p)
+            _score(manager, db, t, p, result, review, plots)
             _save(manager.wb, db)
     result_storage.drain(manager)
 
@@ -493,6 +503,7 @@ def main():
             sub.add_argument("--run-id", required=True)
             if op == "review":
                 sub.add_argument("--evidence", type=Path, required=True)
+                sub.add_argument("--tdr-csv", type=Path, help="原作业未带 TDR 时，补交同一解的 Diff1 阶跃阻抗 CSV")
             elif op == "stop":
                 sub.add_argument("--reason", required=True)
     args = parser.parse_args()
@@ -502,7 +513,7 @@ def main():
                   allow_real=args.authorize_solve, project_root=args.project_root,
                   purge_staging=args.purge_nonbest_staging)
     elif args.op == "review":
-        review_result(root, args.id, args.run_id, json.loads(args.evidence.read_bytes()))
+        review_result(root, args.id, args.run_id, json.loads(args.evidence.read_bytes()), tdr_csv=args.tdr_csv)
     elif args.op == "retry":
         retry(root, args.id, args.run_id)
     elif args.op == "stop":

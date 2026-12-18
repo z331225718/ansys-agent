@@ -1,5 +1,6 @@
 """只回收已评分的 JobQueue 工作副本。决策和清理意图先落盘，旧作业不追溯。"""
 import stat
+import round_plots
 from pathlib import PurePosixPath
 
 from evidence import require
@@ -103,6 +104,9 @@ def _release(wb, db, key, job):
     winner, scored = _selection(db, task, plan)
     require(key != winner and scored.get(key) is job and winner in scored
             and scored[winner]["storage"]["state"] == "kept", "无法确认保留版")
+    # 图线独立于待删除的作业目录。旧版本缺图、归属不符或文件损坏时保留现场。
+    round_plots.verify(wb.root, job)
+    round_plots.verify(wb.root, scored[winner])
     _files(wb.root, scored[winner], allow_missing=False)
     storage = job["storage"]
     files, dirs = _files(wb.root, job, allow_missing=storage.get("started") is True)

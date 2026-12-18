@@ -1,6 +1,8 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**1.9.0 · 保留最佳结果与导出优化报告**　[下载离线包](downloads/HFSS-Via-Workbench-1.9.0.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**1.9.1 · 逐轮保留双图**　[下载离线包](downloads/HFSS-Via-Workbench-1.9.1.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+每轮保存 [SDD11 / SDD21 双轴图和 Diff1 阶跃阻抗图](workflows/via-workbench/OPTIMIZATION.md#逐轮曲线)。可在工作台查看并下载独立 SVG，离线报告也附每轮两张图。
 
 新的 JobQueue 优化按案例保留最佳轮的完整输入包和结果。其余已评轮次只留指标、调整记录和回执。在任务或总控详情点「导出优化报告」可离线查看选版依据与逐轮趋势。[查看回收范围和服务器选项](workflows/via-workbench/OPTIMIZATION.md#优化结果与报告)。
 

@@ -10,9 +10,10 @@ from xml.etree import ElementTree as ET
 
 
 here = Path(__file__).resolve().parents[1]
-with patch.dict(sys.modules), patch.object(sys, "path", [str(here), *sys.path]):
+with patch.dict(sys.modules), patch.object(sys, "path", [str(here), str(here / "tests"), *sys.path]):
     for name in ("dag", "configs", "workflow", "sync"):
         sys.modules.pop(name, None)
+    import plot_fixture
     import workflow
     import sync
 
@@ -65,7 +66,8 @@ class DagTests(unittest.TestCase):
 
     def result(self, version, main=-18):
         return self.do("record", version=version, main=main, high=-11, mainFreq=10,
-                       highFreq=35, evidence="测试", result="结果", direction="方向", verified=True)
+                       highFreq=35, evidence="测试", result="结果", direction="方向", verified=True,
+                       plotInputs=plot_fixture.inputs())
 
     def reviewed(self):
         self.do("new", **self.info, reviewed=True)

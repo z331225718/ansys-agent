@@ -29,10 +29,16 @@ class ReportUiTests(unittest.TestCase):
     def test_download_does_not_select_another_case_or_change_json(self):
         self.check_client(DOWNLOAD)
 
+    def test_round_curves_keep_linear_coordinates_and_independent_axes(self):
+        self.check_client(CURVES)
+
 
 REPORT = r"""
 vm.runInNewContext(fs.readFileSync('web/report.js','utf8'),context);
 const render=context.viaReport;
+const plot={source:'native',ports:[1,2,3,4],curveHash:'x',tdrHash:'y',
+  frequency:[[0,-40,-4],[1,-30,-3],[5,null,-2.5],[10,-20,-2]],
+  tdr:[[-10,88],[0,90],[30,96],[50,87]]};
 const baseline={number:0,cycleId:2,version:'base',main:-11.25,mainFreq:5,high:-8,highFreq:24,
   mainOK:false,highOK:true,tdrOffset:0,tdrRipple:1.25,tdrWindow:'10–20 ps',decision:'保留基线'};
 const trial={...baseline,number:2,version:'alt',baseVersion:'base',change:'增大开窗',
@@ -51,7 +57,7 @@ const sample={id:'case-A',name:'差分通道',refdes:'J13',p:'TX0_P',n:'TX0_N',p
              results:[{...baseline,mainOK:true}],gaps:['alt · 覆盖不足']}]};
 const plan={id:'case-B',runId:'unit',cycle:2,frozenHash:'H2',mode:'mock',state:'completed',execution:'serial',
   settled:true,best:'sim0',used:1,limit:5,detail:'达到停止条件',settings:{secret:'private-token'},
-  rounds:[{...baseline,version:'sim0',intentId:'I0'},{...trial,number:1,version:'sim1',intentId:'I1',
+  rounds:[{...baseline,version:'sim0',intentId:'I0'},{...trial,number:1,version:'sim1',intentId:'I1',submission:undefined,
     adjustment:{kind:'nfp',layer:'GND5',beforeMil:0,afterMil:8,limitMil:10,gapMil:6}}]};
 const batch={task:{id:'case-B',cycleId:2,frozenHash:'H2',frozenValues:sample.frozenValues},
   optimizations:[{id:'case-X',detail:'unrelated-data'},plan],
@@ -96,6 +102,36 @@ assert.doesNotMatch(real,/模拟最佳版|secret-path|private-token/);
 console.log('ok');
 """
 
+CURVES = r"""
+const charts=context.viaRoundPlots;
+const html=render({task:{...sample,rounds:[sample.rounds[0],{...baseline,plotKey:'manual'},trial]},
+  roundPlots:{manual:plot,intent2:plot,other:{...plot,source:'mock'}}});
+assert.equal(html.match(/class="wave"/g).length,4);
+assert.equal(html.match(/曲线未留存/g).length,2);
+assert.match(html,/TDR 摘要<\/small> y/);
+assert.doesNotMatch(html,/data-wave|<button|<script|合成模拟|NaN|Infinity/);
+for(const s of ['SDD11','左轴 · dB','SDD21','右轴 · dB','频率 (GHz)','Diff1 TDR','时间 (ps)','差分阻抗 · Ω'])
+  assert.ok(html.includes(s),s);
+const freq=charts(plot,{download:'frequency'}),tdr=charts(plot,{download:'tdr'});
+assert.match(freq,/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg"/);
+assert.match(freq,/SDD21/);
+assert.doesNotMatch(freq,/Diff1 TDR/);
+assert.match(tdr,/Diff1 TDR/);
+assert.doesNotMatch(tdr,/SDD11/);
+const paths=Array.from(freq.matchAll(/<path d="([^"]+)"/g),m=>m[1]);
+assert.equal(paths.length,2);
+// Identical normalized amplitudes on independent scales. x=1 belongs at 10%, not 33%.
+assert.match(paths[0],/^M0,[\d.]+h0L100,250M1000,[\d.]+h0$/);
+assert.match(paths[1],/^M0,[\d.]+h0L100,250L500,[\d.]+L1000,[\d.]+$/);
+assert.match(tdr,/M0,[\d.]+h0L166\.67,/);
+const partial=charts({...plot,tdr:undefined,frequency:[[0,null,-1],[1,null,-1]],ports:['<img>',2,3,4]});
+assert.match(partial,/Diff1 TDR · 曲线未留存/);
+assert.match(partial,/SDD11　无有效点/);
+assert.doesNotMatch(partial,/<img|undefined|NaN|Infinity/);
+assert.equal(charts({}, {download:'tdr'}),'');
+console.log('ok');
+"""
+
 DOWNLOAD = r"""
 const downloads=[];
 let currentBlob;
@@ -132,6 +168,26 @@ setImmediate(async()=>{
   context.click('export');
   assert.equal(downloads[2][0],'via-case-A.json');
   assert.equal(JSON.parse(await downloads[2][1].text()).config.note,'untouched');
+  response={...batch,roundPlots:{I0:{...plot,source:'mock'},I1:plot}};
+  element('#curve-round').value='0';
+  await context.click('plots',row);
+  const view=element('#curve-view');
+  assert.equal(requests[3].id,'case-B');
+  assert.equal(requests[3].action,'caseState');
+  assert.match(view.innerHTML,/合成模拟/);
+  assert.match(view.innerHTML,/data-wave="frequency"/);
+  assert.match(view.innerHTML,/data-wave="tdr"/);
+  element('#curve-round').value='1';
+  element('#curve-round').onchange();
+  assert.match(view.innerHTML,/工程数据/);
+  for(const wave of ['frequency','tdr']){
+    view.onclick({target:{closest:()=>({dataset:{wave}})}});
+    const [name,file]=downloads.at(-1);
+    assert.ok(name.endsWith(wave+'.svg'));
+    assert.match(file.type,/image\/svg\+xml/);
+    assert.match(await file.text(),wave==='tdr'?/Diff1 TDR/:/SDD11/);
+  }
+  assert.equal(vm.runInNewContext('t.id',context),'case-A');
   console.log('ok')
 });
 """

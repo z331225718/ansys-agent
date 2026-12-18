@@ -27,6 +27,7 @@ from dag import board_progress, project, STEP_IDS
 from evidence import evidence, require, text
 from scoring import record, regrade, valid_observation
 import result_storage
+import round_plots
 
 PHASES = ["初始建模", "人工审模", "配置预检", "第 0 轮基线", "逐轮优化", "交付归档"]
 MODELING = ["局部裁剪", "叠层与材料", "孔径与背钻", "局部电源铜皮", "器件端口", "走线端口", "求解设置"]
@@ -599,6 +600,8 @@ class Workbench:
         import optimizer
         context["optimizations"] = optimizer.rows(db, [ident] if scoped else None)
         context["resultStorage"] = result_storage.view(db, ident if scoped else None)
+        context["roundPlots"] = round_plots.view(self.root, task, db.get("optimizations", {}).get(ident))
+        context["plotSources"] = round_plots.sources(db, task)
         if not scoped:
             import via_queue
             context["queue"] = via_queue.dashboard(self.root, db)
@@ -678,11 +681,12 @@ class Workbench:
             if op in cases.CONTROL:
                 db.get("claims", {}).pop(ident, None)
         db["revision"] += 1
-        self._save_action(db, task if op == "record" else None)
+        self._save_action(db, task if op == "record" else None, body)
         return self.state(ident, claim_key=key)
 
-    def _save_action(self, db, scored):
+    def _save_action(self, db, scored, body):
         if scored:
+            round_plots.manual(self, db, scored, body.get("plotInputs"))
             result_storage.schedule(db, scored)
         self.write(db)
         if scored:
@@ -794,7 +798,7 @@ class Workbench:
                 return dict(self.state(), removalWarning=warning)
             self.change(task, body, op, self.board_signal_count(db, task))
         db["revision"] += 1
-        self._save_action(db, task if op == "record" else None)
+        self._save_action(db, task if op == "record" else None, body)
         return self.state()
 
     def remove_records(self, db, body):

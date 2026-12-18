@@ -16,7 +16,8 @@ dag = module_from_spec(dag_spec)
 dag_spec.loader.exec_module(dag)
 spec = spec_from_file_location("via_workflow", here / "workflow.py")
 workflow = module_from_spec(spec)
-with patch.dict(sys.modules, configs=Mock(), dag=dag), patch.object(sys, "path", [str(here), *sys.path]):
+with patch.dict(sys.modules, configs=Mock(), dag=dag), patch.object(sys, "path", [str(here), str(here / "tests"), *sys.path]):
+    import plot_fixture
     spec.loader.exec_module(workflow)
 
 
@@ -86,7 +87,7 @@ class WorkflowTests(unittest.TestCase):
         return dict(dict(version=version, verified=True, main=-15, mainFreq=20, high=-11,
                          highFreq=40, result="已核实两段与时域结果", direction="复核回流",
                          tdrWindow="10–80 ps", tdrOffset=-1, tdrRipple=10-len(self.task["rounds"]),
-                         evidence="测试结果报告"), **changes)
+                         evidence="测试结果报告", plotInputs=plot_fixture.inputs()), **changes)
 
     def baseline(self):
         self.reviewed()
@@ -247,6 +248,26 @@ class WorkflowTests(unittest.TestCase):
         task = self.freeze()
         self.assertEqual((task["phase"], task["frozen"]), (3, self.config["hash"]))
         self.reject("step", detail="缺少基线")
+
+    def test_manual_record_requires_two_curves_and_reopens_without_raw_uploads(self):
+        self.reviewed()
+        self.freeze()
+        data = self.result("R1")
+        files = data.pop("plotInputs")
+        self.reject("record", **data)
+        for field in ("s4p", "tdr", "ports"):
+            with self.subTest(missing=field):
+                self.reject("record", **data, plotInputs={k: v for k, v in files.items() if k != field})
+        self.reject("record", **data, plotInputs={**files, "ports": [1, 1, 3, 4]})
+        task = self.act("record", **data, plotInputs=files)
+        state = workflow.Workbench(self.wb.root).state(task["id"])
+        plots = state["roundPlots"][task["rounds"][0]["plotKey"]]
+        self.assertTrue(plots["frequency"] and plots["tdr"])
+        self.assertEqual(plots["tdrOrigin"], "manual")
+        saved = json.dumps(self.wb.read())
+        for name, digest in (("s4p", "curveHash"), ("tdr", "tdrHash")):
+            self.assertEqual(plots[digest], hashlib.sha256(base64.b64decode(files[name])).hexdigest())
+            self.assertNotIn(files[name], saved)
 
     def test_baseline_metric_bounds_and_comparators(self):
         self.reviewed()

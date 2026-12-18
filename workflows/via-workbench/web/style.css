@@ -79,6 +79,17 @@ dialog .error{font-size:13px;padding:10px 20px;color:#983511;background:#fff0e7;
 .last-round strong,.decisions,.banner,.sheet,.head h2,.versions p,#toast{overflow-wrap:anywhere}
 .decisions summary{padding:12px 0;cursor:pointer;font-weight:600;color:#1a5364}
 .decisions .gap{color:#935504}
+.plot-panel select{font-variant-numeric:tabular-nums}
+.round-input{margin:0;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:12px;border:1px solid var(--line);border-radius:9px}
+.round-input legend,.round-input summary{font-size:13px;font-weight:600;color:var(--accent)}
+.round-input summary{cursor:pointer}
+.round-input p{font-size:12px;line-height:1.6;margin:4px 0;color:#455f73;overflow-wrap:anywhere}
+.round-input input[type=file]{font-size:12px}
+.plot-panel .round-waves{padding-bottom:8px}
+.plot-panel label{display:grid;gap:6px;color:#405c6d}
+.plot-panel #curve-round{max-width:100%;min-width:0}
+.plot-panel .wave figcaption{align-items:center}
+.plot-panel .wave .btn{margin-left:auto;min-height:26px;padding:2px 6px;color:var(--accent)}
 .decisions details{border-bottom:1px solid var(--line)}
 .ruling{padding:10px 12px 2px;margin:8px 0;background:#f4f8f9;border-radius:6px}
 .ruling>strong{display:block;font-size:13px;margin-bottom:6px}

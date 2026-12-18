@@ -11,9 +11,10 @@ from xml.etree import ElementTree as ET
 
 
 HERE = Path(__file__).resolve().parents[1]
-with patch.dict(sys.modules), patch.object(sys, "path", [str(HERE), *sys.path]):
+with patch.dict(sys.modules), patch.object(sys, "path", [str(HERE), str(HERE / "tests"), *sys.path]):
     for name in ("workflow", "configs", "dag", "sync", "scoring", "model_inputs"):
         sys.modules.pop(name, None)
+    import plot_fixture
     import workflow
     import sync
 
@@ -471,7 +472,8 @@ class ModelFlowTests(unittest.TestCase):
         self.act("submit", version="R1", intentId=intent["intentId"], jobId="synthetic-0", detail="合成回执")
         self.assert_job_protected()
         baseline = self.act("record", version="R1", verified=True, main=-15, mainFreq=20, high=-11,
-                            highFreq=38, result="合成基线", evidence="临时数据", direction="检查回流")["task"]
+                            highFreq=38, result="合成基线", evidence="临时数据", direction="检查回流",
+                            plotInputs=plot_fixture.inputs())["task"]
         self.assertEqual(baseline["phase"], 4)
         self.act("step", detail="检查回流")
         self.act("step", detail="预览 L2 开窗")

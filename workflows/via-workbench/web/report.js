@@ -1,6 +1,104 @@
 "use strict";
+// Both the workbench and the offline report use the same reduced point series.
+// Axis labels stay at a fixed font size. Only the nested SVG paths scale with the panel.
+function viaRoundPlots(plot,{download,buttons=false}={}){
+  const finite=Number.isFinite;
+  const ports=plot?.ports;
+  const origin=plot?.source==='mock'?'合成模拟':plot?.source==='native'?'工程数据':'';
+  const pins=Array.isArray(ports)&&ports.length===4&&ports.every(Number.isSafeInteger)
+    ?`Diff1 (+/−) ${ports[0]}/${ports[1]}　Diff2 (+/−) ${ports[2]}/${ports[3]}`:'';
+  const axes=[
+    {name:'SDD11',color:'#006e65',label:'左轴 · dB'},
+    {name:'SDD21',color:'#a24817',label:'右轴 · dB'},
+    {name:'Diff1 TDR',color:'#414ca7',label:'差分阻抗 · Ω'}
+  ];
+  function scale(rows,column){
+    let lo=Infinity,hi=-Infinity;
+    for(const row of rows){
+      if(!finite(row?.[0])||!finite(row[column]))continue;
+      lo=Math.min(lo,row[column]);hi=Math.max(hi,row[column])
+    }
+    if(!finite(lo))return null;
+    if(column){
+      const pad=(hi-lo)*.04||Math.max(.1,Math.abs(lo)*.02);
+      const step=10**Math.floor(Math.log10((hi-lo+2*pad)/4));
+      lo=Math.floor((lo-pad)/step)*step;hi=Math.ceil((hi+pad)/step)*step
+    }
+    if(!(hi>lo)||!finite(hi-lo))return null;
+    function label(i){
+      const n=+(lo+(hi-lo)*i/4).toPrecision(10);
+      return String(n).length>8?n.toExponential(2):String(n)
+    }
+    return {at:n=>(n-lo)/(hi-lo),label}
+  }
+  function series(rows,column,x,y,color,dash){
+    let d='',pen='M';
+    for(const row of rows){
+      if(!finite(row?.[0])||!finite(row[column])){pen='M';continue}
+      const px=+(x.at(row[0])*1000).toFixed(2),py=+((1-y.at(row[column]))*500).toFixed(2);
+      d+=pen+px+','+py+(pen==='M'?'h0':'');
+      pen='L'
+    }
+    return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"${dash?' stroke-dasharray="6 3"':''}/>`
+  }
+  const source=[origin,pins].filter(Boolean).join(' · ');
+  function chart(key,channels,unit){
+    const data=plot?.[key];
+    const rows=Array.isArray(data)?data:[];
+    const x=scale(rows,0),ys=channels.map((_,j)=>scale(rows,j+1));
+    const names=channels.map(c=>c.name).join(' / ');
+    if(!x||!ys.some(Boolean))return download?'':`<p class="wave-empty">${names} · ${rows.length?'有效点不足':'曲线未留存'}</p>`;
+    const legend=channels.map((c,j)=>`${j?'┄':'━'} ${c.name}　${ys[j]?c.label:'无有效点'}`);
+    const grid=[0,1,2,3,4].map(i=>{
+      const p=i*25+'%';
+      const ticks=channels.map((c,j)=>ys[j]?
+        `<text x="${j?'100%':'0'}" dx="${j?7:-7}" y="${p}" dy=".35em" text-anchor="${j?'start':'end'}" fill="${c.color}">${ys[j].label(4-i)}</text>`:'').join('');
+      return `${ticks}<line x2="100%" y1="${p}" y2="${p}" stroke="#d4dee4"/>
+        <line x1="${p}" x2="${p}" y2="100%" stroke="#e0e8ee"/>
+        <text x="${p}" y="100%" dy="18" text-anchor="middle" fill="#38576b"${i%2?' class="minor"':''}>${x.label(i)}</text>`
+    }).join('');
+    const lines=channels.map((c,j)=>ys[j]?series(rows,j+1,x,ys[j],c.color,j):'').join('');
+    const contents=`${grid}<svg viewBox="0 0 1000 500" preserveAspectRatio="none">${lines}</svg>`;
+    if(download)return `<svg xmlns="http://www.w3.org/2000/svg" width="936" height="360" viewBox="0 0 936 360"
+        font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="14" fill="#38576b">
+      <title>${names} · ${unit}</title><rect width="936" height="360" fill="white"/>
+      ${legend.map((s,j)=>`<text x="${68+j*220}" y="28" fill="${channels[j].color}" font-weight="bold">${s}</text>`).join('')}
+      <text x="68" y="52">${source}</text>
+      <svg x="68" y="76" width="800" height="216" overflow="visible">${contents}</svg>
+      <text x="468" y="340" text-anchor="middle">${unit}</text></svg>`;
+    return `<figure class="wave"><figcaption>
+      ${legend.map((s,j)=>`<span style="color:${channels[j].color}">${s}</span>`).join('')}
+      ${buttons?`<button type="button" class="btn plain" data-wave="${key}" aria-label="下载 ${names} SVG">下载 SVG</button>`:''}</figcaption>
+      <div class="wave-body"><svg width="100%" height="100%" role="img" aria-label="${names} · ${unit}">
+        ${contents}
+      </svg></div><div class="wave-unit">${unit}</div></figure>`
+  }
+  const frequency=()=>chart('frequency',axes.slice(0,2),'频率 (GHz)');
+  const tdr=()=>chart('tdr',axes.slice(2),'时间 (ps)');
+  if(download)return download==='frequency'?frequency():download==='tdr'?tdr():'';
+  return `<div class="round-waves">${source?`<div class="wave-origin">${source}</div>`:''}${frequency()}${tdr()}</div>`
+}
+function viaPlotKey(r){
+  return r.plotKey||r.submission?.intentId||r.intentId
+}
+const viaPlotStyle=`
+.round-waves{min-width:0;container-type:inline-size;break-inside:avoid}
+.wave-empty,.wave-origin,.wave-unit{font-size:12px;color:#476074}
+.wave-origin{margin-top:10px;overflow-wrap:anywhere}
+.wave{margin:12px 0 0;break-inside:avoid}
+.wave figcaption{display:flex;flex-wrap:wrap;gap:3px 22px;font-weight:600;font-size:13px}
+.wave-body{margin:14px 64px 22px;height:182px}
+.wave-body>svg{display:block;overflow:visible;font:12px 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums}
+.wave-unit{text-align:center}
+@container(max-width:460px){
+  .wave-body{margin-inline:48px;height:154px}
+  .wave-body>svg{font-size:10px}
+  .wave-body .minor{display:none}
+  .wave figcaption{font-size:12px}
+}`;
+
 // Offline document. Allowlist the fields below: do not embed task JSON, files or URLs.
-function viaReport({task:t,optimizations=[],resultStorage={}}){
+function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={}}){
   const plan=optimizations.find(p=>p.id===t.id);
   const attempts=t.attempts||[],grades=t.regrades||[],rounds=t.rounds||[];
   const cycle=t.cycleId??1,start=t.roundStart??0;
@@ -117,6 +215,7 @@ function viaReport({task:t,optimizations=[],resultStorage={}}){
   }
   function details(r,i){
     const id=identity(r),a=byIntent.get(id)||r.submission||{},receipt=receipts.get(id)||{};
+    const plot=roundPlots[viaPlotKey(r)];
     const step=r.steps||a.steps||[];
     const level=k=>`<span>${k==='main'?'主':'高'}段 <b>${fmt(r[k],'dB')}</b> @ ${freq(r,k)}　${verdict(r[k+'OK'])}</span>`;
     const job=r.jobId??a.jobId;
@@ -129,7 +228,9 @@ function viaReport({task:t,optimizations=[],resultStorage={}}){
       ${note('判定理由',r.reason)+note('全带依据',r.bandEvidence)+note('下一步',r.direction)}
       ${note('结果依据',r.evidence)}
       <div class="meta">${mark('采样点',receipt.samples)+mark('指标',receipt.metric)+storage(id)}</div>
-      <div class="hash">${mark('工程摘要',receipt.projectHash)+mark('曲线摘要',receipt.curveHash)+mark('回执摘要',receipt.reportHash||a.queueReportHash)}</div>
+      <div class="hash">${mark('工程摘要',receipt.projectHash)+mark('曲线摘要',receipt.curveHash||plot?.curveHash)}
+      ${mark('TDR 摘要',plot?.tdrHash)+mark('回执摘要',receipt.reportHash||a.queueReportHash)}</div>
+      ${viaRoundPlots(plot)}
       </article>`
   }
   function grading(g){
@@ -188,11 +289,12 @@ function viaReport({task:t,optimizations=[],resultStorage={}}){
 <p>${join([t.refdes,t.interface,t.route,t.p,t.n])}</p>
 <div class="meta">${mark('任务',t.id)+mark('状态',status)+mark('设计',t.design)+mark('签收版',t.signed)+mark('已用试调',t.used)}</div></header>
 ${schedule()+engineering()+simulation()+pending()}
-<footer>由过孔优化工作台根据已保存的记录生成。指标最多显示四位小数，达标与选版以登记判定和重评记录为准。报告仅含摘要，未嵌入仿真工程、场数据或原始曲线。</footer>
+<footer>由过孔优化工作台根据已保存的记录生成。指标最多显示四位小数，达标与选版以登记判定和重评记录为准。图表使用保留的采样点，未嵌入仿真工程、场数据或原始曲线文件。</footer>
 </main></body></html>`
 }
 
 const reportStyle=`
+${viaPlotStyle}
 *{box-sizing:border-box}
 body{margin:0;background:#eef3f5;color:#183348;font:15px/1.58 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 main{max-width:960px;margin:30px auto;background:white;border-top:6px solid #007260;padding:34px 48px}
@@ -234,4 +336,5 @@ footer{margin-top:28px;border-top:1px solid #c8d7dd;padding-top:12px}
   h1{font-size:19pt}h2{font-size:14pt}h3{font-size:11pt}
   .screen{display:none}.summary,.plan{padding:10px 14px}
   article{padding:9px 0}
+  .wave-body{height:148px}
 }`;

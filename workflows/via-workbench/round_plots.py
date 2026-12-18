@@ -1,0 +1,188 @@
+"""逐轮保留两幅图的轻量点列。只读原始证据，评分落盘后方可回收作业副本。"""
+import base64
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from uuid import uuid4
+
+from evidence import require
+import round_curves
+
+
+def _digest(path):
+    h = sha256()
+    with path.open("rb") as src:
+        for chunk in iter(lambda: src.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _checked(path, extension):
+    require(path.suffix.lower() == extension and path.is_absolute() and path.resolve() == path
+            and path.is_file() and path.stat().st_nlink == 1, "请提供本轮独立的 " + extension + " 曲线文件")
+    return path
+
+
+def _names(job, kind):
+    return [s for s in job.get("outputHashes", {}) if (s.lower().endswith(".s4p") if kind == "s4p" else
+               re.fullmatch(r"(?:diff1[_ -]?tdr|tdr[_ -]?diff1|tdrz\(diff1\)|tdr)\.csv",
+                            Path(s).name, re.I))]
+
+
+def sources(db, task):
+    sub = (task or {}).get("submission") or {}
+    job = db.get("queueJobs", {}).get(sub.get("intentId"))
+    if not job or not job.get("fetched") or job["id"] != task["id"]:
+        return {}
+    return {k: bool(_names(job, k)) for k in ("s4p", "tdr")}
+
+
+def _output(root, job, kind):
+    if not job:
+        return None, None
+    from via_queue import _folder
+    outputs = job["outputHashes"]
+    matches = _names(job, kind)
+    require(len(matches) <= 1, "作业有多份曲线，请核对唯一的 S4P 和 Diff1 TDR")
+    if not matches:
+        return None, None
+    result = _folder(root, job["intentId"]) / "result"
+    path = result / matches[0]
+    require(path.resolve().is_relative_to(result), "结果文件越界")
+    return path, outputs[matches[0]]
+
+
+def _pair(s4p, tdr, ports, *, curve_hash=None, tdr_hash=None, source="native", origin="manual"):
+    require(isinstance(ports, list) and len(ports) == 4 and all(type(i) is int for i in ports)
+            and sorted(ports) == [1, 2, 3, 4], "请按输入 P、输入 N、输出 P、输出 N 明确 S4P 端口编号")
+    require(s4p is not None, "缺少本轮的单端四端口 .s4p 文件")
+    require(tdr is not None, "缺少 Diff1 原生阶跃阻抗曲线，请补充 Diff1_TDR.csv 后再登记或复核")
+    s4p, tdr = _checked(s4p, ".s4p"), _checked(tdr, ".csv")
+    curve_hash = curve_hash or _digest(s4p)
+    tdr_hash = tdr_hash or _digest(tdr)
+    freq = round_curves.frequency(s4p, ports, expected_hash=curve_hash)
+    require(len(freq) >= 2, "S4P 至少需要两个频率点才能绘图")
+    series = round_curves.tdr(tdr)
+    require(_digest(tdr) == tdr_hash, "Diff1 曲线已变化，请核对对应作业")
+    return dict(frequency=freq, tdr=series, ports=ports, source=source, tdrOrigin=origin,
+                curveHash=curve_hash, tdrHash=tdr_hash)
+
+
+def queued(root, row, plan, result, tdr_csv=None):
+    s4p, curve_hash = _output(root, row, "s4p")
+    tdr, tdr_hash = _output(root, row, "tdr")
+    require(curve_hash == result["curveHash"] and row["intentId"] == result["intentId"]
+            and plan["ticket"] == row["intentId"], "曲线与本轮评分不一致")
+    if tdr_csv is not None:
+        require(plan["mode"] == "real" and tdr is None, "不可替换原作业的 Diff1 TDR")
+        tdr = Path(tdr_csv).absolute()
+    return _pair(s4p, tdr, plan["ports"], curve_hash=curve_hash, tdr_hash=tdr_hash,
+                 source="mock" if plan["mode"] == "mock" else "native",
+                 origin="review" if tdr_csv is not None else "queue")
+
+
+def _attachment(data, temp, filename):
+    require(isinstance(data, str) and 0 < len(data) <= 5600000, "曲线附件无效")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        raise ValueError("曲线附件编码无效") from None
+    path = temp / filename
+    path.write_bytes(raw)
+    return path
+
+
+def manual(wb, db, task, inputs):
+    """页面上传或任务内固定子目录。拒绝从 HTTP 参数读取任意本机路径。"""
+    r = task["rounds"][-1]
+    receipt = r.get("submission") or {}
+    job = db.get("queueJobs", {}).get(receipt.get("intentId"))
+    if job:
+        require(job["id"] == task["id"] and job["version"] == r["version"]
+                and job["mode"] == "real" and job["state"] == "SUCCEEDED" and job["closed"]
+                and job["fetched"] and str(job["jobId"]) == receipt["jobId"]
+                and job["outputHashes"]["_jobqueue_run_summary.json"] == receipt["queueReportHash"],
+                "请核对本次作业的曲线归属")
+    require(isinstance(inputs, dict), "请提供本轮 S4P 端口顺序和 Diff1 TDR 图线来源")
+    s4p, curve_hash = _output(wb.root, job, "s4p")
+    tdr, tdr_hash = _output(wb.root, job, "tdr")
+    require(not (s4p and "s4p" in inputs or tdr and "tdr" in inputs), "作业已回传该曲线，请勿另行替换")
+    with tempfile.TemporaryDirectory(dir=wb.root) as tmp:
+        if "folder" in inputs:
+            name = inputs["folder"]
+            require(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name)
+                    and not {"s4p", "tdr"}.intersection(inputs), "请核对任务内的曲线子目录名")
+            folder = wb.locations(task)[0] / "measurements" / name
+            s4p = s4p or folder / "channel.s4p"
+            tdr = tdr or folder / "Diff1_TDR.csv"
+        else:
+            if "s4p" in inputs:
+                s4p = _attachment(inputs["s4p"], Path(tmp), "channel.s4p")
+            if "tdr" in inputs:
+                tdr = _attachment(inputs["tdr"], Path(tmp), "Diff1_TDR.csv")
+        pair = _pair(s4p, tdr, inputs.get("ports"), curve_hash=curve_hash, tdr_hash=tdr_hash,
+                     origin="queue" if tdr_hash else "manual")
+    save(wb.root, task, r, pair, job)
+
+
+def _path(root, digest):
+    directory = root / "round-plots"
+    require(re.fullmatch("[a-f0-9]{64}", digest) and directory.resolve() == directory, "曲线存档路径无效")
+    return directory / (digest + ".json")
+
+
+def _read(root, ident, key, digest):
+    path = _checked(_path(root, digest), ".json")
+    require(path.stat().st_size <= 256 * 1024, "曲线存档过大")
+    data = path.read_bytes()
+    require(sha256(data).hexdigest() == digest, "曲线存档摘要不符")
+    saved = json.loads(data)
+    require(saved["task"] == ident and saved["key"] == key and saved["plots"]["frequency"]
+            and saved["plots"]["tdr"], "曲线存档归属不符")
+    return saved["plots"]
+
+
+def save(root, task, r, plots, job):
+    key = (r.get("submission") or {}).get("intentId") or r.get("intentId") or uuid4().hex
+    raw = json.dumps(dict(task=task["id"], key=key, plots=plots), allow_nan=False,
+                     separators=(",", ":")).encode()
+    digest = sha256(raw).hexdigest()
+    path = _path(root, digest)
+    path.parent.mkdir(exist_ok=True)
+    if not path.exists():
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            temp = Path(stream.name)
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+    _read(root, task["id"], key, digest)
+    r.update(plotKey=key, plotHash=digest)
+    if job:
+        require(job["intentId"] == key, "回执与图线不一致")
+        job.update(plotHash=digest)
+
+
+def verify(root, job):
+    _read(root, job["id"], job["intentId"], job["plotHash"])
+
+
+def view(root, task, plan):
+    result = {}
+    if task:
+        for r in [*task["rounds"], *(plan or {}).get("rounds", [])]:
+            key = r.get("plotKey")
+            if not key or key in result:
+                continue
+            try:
+                result[key] = _read(root, task["id"], key, r["plotHash"])
+            except (KeyError, TypeError, OSError, ValueError, RuntimeError):
+                # 缺失或损坏的档案不提供给绘图，也不能据此清理作业。
+                continue
+    return result

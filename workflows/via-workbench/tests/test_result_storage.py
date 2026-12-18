@@ -8,6 +8,7 @@ HERE = Path(__file__).resolve().parent
 with patch.object(sys, "path", [str(HERE), str(HERE.parent), *sys.path]):
     import test_optimizer as harness
     from test_via_queue import act, prepared, fixture
+    import plot_fixture
     import result_storage
     import via_queue
 
@@ -127,7 +128,7 @@ class RetentionTests(unittest.TestCase):
         def record(ver, main, high):
             return act(self.wb, "record", version=ver, verified=True, main=main, mainFreq=20, high=high,
                        highFreq=33, result="模拟取数", direction="核对回流", tdrWindow="10–80 ps",
-                       tdrOffset=-1, tdrRipple=10, evidence="模拟基线或试调")
+                       tdrOffset=-1, tdrRipple=10, evidence="模拟基线或试调", plotInputs=plot_fixture.inputs())
 
         first = complete(args, 1)
         state = record("R1", -15, -9)

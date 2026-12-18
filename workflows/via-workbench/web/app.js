@@ -249,11 +249,12 @@ const optimizationDesk=(()=>{
       <strong>${x.mode==='mock'?'模拟记录 · 不作真实交付':'交付清单'}</strong>
       ${x.bestOnly?`<p>已评轮次仅保留最佳版的完整结果 · ${x.purgeStaging?'已授权回收落选轮的服务端暂存':'不清理服务端暂存'}</p>`:''}
       ${btn('report','导出优化报告','','plain')}
-      ${(x.rounds||[]).map(r=>`<div>
+      ${(x.rounds||[]).map((r,i)=>`<div>
         <b>${esc(r.version)}</b> · 作业 ${r.jobId==null?'—':'#'+esc(r.jobId)} · 主频段 ${dbValue(r.main)} · 高频段 ${dbValue(r.high)} · ${esc(r.decision||'待判定')}
         <p>曲线摘要 <code>${esc(r.curveHash||'—')}</code></p>
         <p>工程摘要 <code>${esc(r.projectHash||'—')}</code></p>
         ${resultNote(r.intentId)}
+        ${plotButton(i)}
       </div>`).join('')||'<p>暂无轮次记录</p>'}
     </div>`
   }
@@ -648,7 +649,12 @@ function geometryLimits(){
 }
 function versionSummary(){
   const last=activeRounds().at(-1),grade=t.regrades?.filter(currentSeries).filter(g=>[t.frozen,t.best?.gradedSnapshot].includes(g.snapshot)).at(-1);
-  if(!t.best&&(!grade||grade.snapshot!==t.frozen))return '';
+  if(!t.best&&(!grade||grade.snapshot!==t.frozen)){
+    const mock=db.optimizations?.find(p=>p.id===t.id&&p.mode==='mock'&&p.rounds.length);
+    if(!mock||t.rounds.length)return '';
+    return `<section class="panel versions"><b>合成模拟 · 保留版 ${esc(mock.best||'待判定')}</b>
+      ${btn('plots','逐轮曲线','list','plain')+reportButton('plain')}</section>`
+  }
   const items=[
     ['最佳版',t.best?.version],
     ['最近试调',last?.number>0?last.version:null],
@@ -658,6 +664,7 @@ function versionSummary(){
   return `<section class="panel versions" aria-label="版本交接">
     <dl>${items.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value||'—')}</dd></div>`).join('')}</dl>
     ${btn('decisions',grade?'原判定与重评':'查看判定','list','plain')}
+    ${t.rounds.length?btn('plots','逐轮曲线','list','plain'):''}
     ${t.mode==='active'&&t.phase!==5?reportButton('plain'):''}
       ${resultNote(t.best?.submission?.intentId,true)}
     ${grade?`<p>最近重评 · 快照 ${esc(grade.snapshot.slice(0,8))} · 最佳版 ${esc(grade.bestVersion||'待核实')}${grade.gaps.length?' · '+grade.gaps.length+' 项待补证据':''}</p>`:''}
@@ -687,6 +694,7 @@ function decisions(){
     ${r.baseVersion?pair('出发版',r.baseVersion):''}
     ${r.submission?pair('外部作业',r.submission.jobId):''}
     ${ruling(r)}
+    ${plotButton(t.rounds.length-1-i)}
     ${pair('本轮改动',r.change)+pair('结果与 TDR',r.result)}
     ${r.tdrWindow?pair('观察窗口',r.tdrWindow):''}
     ${r.tdrOffset!=null?pair('有符号偏移',r.tdrOffset+' Ω'):''}
@@ -814,6 +822,58 @@ function exportTask(){
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='via-'+t.id+'.json';a.click();
   setTimeout(()=>URL.revokeObjectURL(url),5000)
 }
+function plotButton(index){
+  return `<button type="button" data-action="plots" class="btn plain" data-round="${index}">查看曲线</button>`
+}
+async function openPlots(button){
+  const row=button?.closest('[data-plan]'),id=row?.dataset.plan||t?.id;
+  const plan=db.optimizations?.find(x=>x.id===id);
+  if(!id||row&&!plan)return notify('优化计划已变化，请刷新后查看。');
+  busy=true;
+  try{
+    // Fetch a single case on demand. A plan's revision is the starting revision.
+    const state=row?await apiAction('caseState',{id}):db;
+    const target=state.task,fresh=state.optimizations?.find(x=>x.id===id);
+    if(target?.id!==id||fresh?.runId!==plan?.runId)
+      throw Error('任务或优化计划已变化，请刷新后查看。');
+    const managed=row||(!target.rounds?.length&&fresh?.mode==='mock');
+    const items=managed?fresh.rounds:target.rounds;
+    if(!items?.length)return notify('暂无已评分轮次。');
+    const best=managed?items.findIndex(r=>r.version===fresh.best):items.findIndex((r,i)=>
+      i>=(target.roundStart||0)&&(r.cycleId??1)===(target.cycleId??1)&&r.version===target.best?.version);
+    const selected=Number(button?.dataset?.round??(best<0?items.length-1:best));
+    if(!items[selected])throw Error('轮次已变化，请刷新后查看。');
+    const numbers=new Map((target.attempts||[]).filter(a=>a.intentId).map(a=>[a.intentId,a.number]));
+    const options=items.map((r,i)=>{
+      const number=r.number??numbers.get(viaPlotKey(r))??i;
+      const label=[!managed?'周期 '+(r.cycleId??1):'',number===0?'基线':'第 '+number+' 轮',
+        r.version,i===best?'最佳版':'',r.decision].filter(Boolean).join(' · ');
+      return `<option value="${i}" ${i===selected?'selected':''}>${esc(label)}</option>`
+    });
+    box(managed&&fresh.mode==='mock'?'合成模拟 · 逐轮曲线':'逐轮曲线',
+      `<style>${viaPlotStyle}</style><section class="plot-panel"><label>选择轮次<select id="curve-round">${options.join('')}</select></label>
+       <div id="curve-view"></div></section>`);
+    const select=$('#curve-round'),view=$('#curve-view');
+    const plot=()=>state.roundPlots?.[viaPlotKey(items[select.value])];
+    select.onchange=()=>{view.innerHTML=viaRoundPlots(plot(),{buttons:true})};
+    view.onclick=e=>{
+      const download=e.target.closest('[data-wave]')?.dataset.wave;
+      if(!download)return;
+      const svg=viaRoundPlots(plot(),{download});
+      if(!svg)return notify('本轮未留存所选曲线。');
+      const name=[id,select.value,items[select.value].version,download].join('-').replace(/[^\w.-]/g,'_');
+      saveFile(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}),'via-'+name+'.svg')
+    };
+    select.onchange();
+    modal.scrollTop=0
+  }catch(err){notify('无法查看曲线。'+err.message)}
+  finally{busy=false}
+}
+function saveFile(blob,name){
+  const url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;a.download=name;a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),5000)
+}
 function reportButton(cls=''){
   return t.phase>=3||t.rounds?.length||t.attempts?.length||db.optimizations?.some(x=>x.id===t.id)
     ?btn('report','导出优化报告','file',cls):''
@@ -830,9 +890,7 @@ async function exportReport(button){
     if(state.task?.id!==id||fresh?.runId!==plan?.runId)
       throw Error('任务或优化计划已变化，请刷新后导出。');
     const blob=new Blob([viaReport(state)],{type:'text/html;charset=utf-8'});
-    const url=URL.createObjectURL(blob),a=document.createElement('a');
-    a.href=url;a.download='via-report-'+id.replace(/[^\w-]/g,'_')+'.html';a.click();
-    setTimeout(()=>URL.revokeObjectURL(url),5000);
+    saveFile(blob,'via-report-'+id.replace(/[^\w-]/g,'_')+'.html');
     if(modal.open)modal.close();
     notify('报告可离线打开，按 Ctrl+P 可另存为 PDF。')
   }catch(err){notify('无法导出优化报告。'+err.message)}
@@ -875,9 +933,10 @@ function click(op,button){
     return location.replace(fresh.href)
   }
   if(op.startsWith('mi-'))return modelInputs.click(op,button);
-  if(hasModelEdits()&&!['close','history','details','menu','export','report'].includes(op)&&!op.startsWith('stage'))
+  if(hasModelEdits()&&!['close','history','details','menu','export','report','plots'].includes(op)&&!op.startsWith('stage'))
     return notify('请先保存本项或放弃修改，再继续操作。');
   if(op==='report')return exportReport(button);
+  if(op==='plots')return openPlots(button);
   if(op==='close')return modal.close();
   if(op==='queue-settings')return queueSettings.open();
   if(op.startsWith('jq-'))return; // Bound directly inside the settings dialog.
@@ -994,7 +1053,7 @@ function click(op,button){
     '<p>仅登记已核实的外部证据。人工登记不执行原生回读。分界频点同时属于两个频段。</p>'+
     field('可恢复模型版本','version','',true,'text',t.submission?.version||(t.phase===3?t.signed:''),t.submission?'readonly':'')+
     `<div class="grid2">${['main','high'].map(k=>field((k==='main'?'主':'高')+'频段最差值 (dB)',k,'',true,'number')+field('频点 (GHz)',k+'Freq','',true,'number')).join('')}</div>`+
-    field('S4P、TDR 及收敛记录位置','evidence')+area('结果与 TDR 平坦度','result')+field('下一步方向','direction')+
+    roundInputFields()+field('S4P、TDR 及收敛记录位置','evidence')+area('结果与 TDR 平坦度','result')+field('下一步方向','direction')+
     field('TDR 观察窗口（选填）','tdrWindow','写明起止时间和单位',false)+
     `<div class="grid2">${field('有符号偏移 (Ω)','tdrOffset','选填',false,'number')+field('起伏 (Ω)','tdrRipple','选填，非负',false,'number','','min="0"')}</div>`+
     (db.dag.current==='trial'?check('flatter','TDR 更平坦且偏移受控')+check('bandBetter','与最佳版对照后，确认全带表现更好')+
@@ -1015,13 +1074,60 @@ function click(op,button){
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(b&&!busy)click(b.dataset.action,b)});
 modal.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
-modal.addEventListener('submit',e=>{
+function roundInputFields(){
+  const src=db.plotSources||{};
+  return '<fieldset class="round-input"><legend>本轮保留曲线</legend>'+
+    field('单端端口顺序 · 输入 P、输入 N、输出 P、输出 N','portOrder','例如 1,2,3,4')+
+    (src.s4p?'<p>SDD11 / SDD21 · 使用本轮 JobQueue 回传的 S4P</p>':
+      '<label>单端四端口文件<input type="file" accept=".s4p" name="s4p"></label>')+
+    (src.tdr?'<p>Diff1 TDR · 使用本轮 JobQueue 回传的 CSV</p>':
+      '<label>Diff1 阶跃阻抗 CSV<input type="file" accept=".csv" name="tdr"></label>'+
+      '<p>仅导出同一解的 Time [ps] 和 TDRZ(Diff1) [ohm] 两列，确认使用 Hamming 窗。</p>')+
+    (src.s4p&&src.tdr?'':'<details><summary>从任务目录读取（适合大文件）</summary>'+
+      '<p>将缺少的文件放在本任务 measurements 下同一个子目录，命名为 channel.s4p 和 Diff1_TDR.csv。使用此方式时请勿再选附件。</p>'+
+      field('子目录名','plotFolder','例如 round_03',false)+'</details>')+
+    '<p>核对 Diff1 的正负极和入射方向。保存两张图后才会回收落选轮的作业文件。</p></fieldset>'
+}
+async function readPlotFiles(fields){
+  const ports=fields.portOrder.trim().split(/[,，\s]+/).map(Number);
+  if([...ports].sort().join(',')!=='1,2,3,4')throw Error('请按实际端口顺序填入 1 到 4 的四个不同编号');
+  const files=['s4p','tdr'].filter(k=>k in fields&&fields[k].name);
+  const folder=fields.plotFolder?.trim();
+  if(folder&&files.length)throw Error('请从上传附件和任务子目录中选择一种方式');
+  if(!folder&&['s4p','tdr'].some(k=>k in fields&&!files.includes(k)))throw Error('请补全本轮 S4P 和 Diff1 TDR 曲线');
+  if(files.reduce((total,k)=>total+fields[k].size,0)>4194304)
+    throw Error('附件合计超过 4 MiB，请通过任务目录 measurements 登记');
+  const inputs={ports};
+  if(folder)inputs.folder=folder;
+  for(const k of files){
+    const file=fields[k];
+    if(!file.size||!file.name.toLowerCase().endsWith(k==='s4p'?'.s4p':'.csv'))throw Error('请核对 S4P 和 CSV 扩展名及文件内容');
+    inputs[k]=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+      reader.onerror=()=>reject(Error('曲线附件读取失败'));
+      reader.readAsDataURL(file)
+    });
+  }
+  delete fields.s4p;
+  delete fields.tdr;
+  delete fields.plotFolder;
+  delete fields.portOrder;
+  fields.plotInputs=inputs
+}
+modal.addEventListener('submit',async e=>{
  e.preventDefault();
  if(busy)return;
  if(e.target.dataset.op==='queue-settings')return queueSettings.save(e.target);
  if(e.target.dataset.op.startsWith('mi-'))return modelInputs.submit(e.target);
  if(e.target.dataset.op.startsWith('boards-'))return boards.submit(e.target);
  const fields=Object.fromEntries(new FormData(e.target));
+ if(e.target.dataset.op==='record'){
+   busy=true;
+   try{await readPlotFiles(fields)}
+   catch(err){notify(err.message);return}
+   finally{busy=false}
+ }
  if(e.target.dataset.caseId)return caseDesk.submit(e.target,fields.detail);
  if(e.target.dataset.op==='deleteTask')return request('deleteTask',
    {confirmDelete:true,removeFiles:fields.removeFiles==='on'},fields.removeFiles?'任务和专属目录已删除':'任务记录已删除，磁盘文件已保留');
@@ -1067,6 +1173,7 @@ async function watch(){
           JSON.stringify(db.resultStorage)!==JSON.stringify(fresh.resultStorage)){
         db.optimizations=fresh.optimizations;
         db.resultStorage=fresh.resultStorage;
+        db.roundPlots=fresh.roundPlots;
         if(caseDesk.active)optimizationDesk.update()
       }
     }

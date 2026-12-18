@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import cmath
 from contextlib import contextmanager, ExitStack
 from hashlib import sha256
 import json
@@ -31,19 +32,36 @@ from jq_client import Client
 
 
 def touchstone(model):
-    """合成双端差分反射曲线。只依赖几何，版号和任务名不参与计算。"""
+    """合成双端差分反射与传输曲线。只依赖几何，版号和任务名不参与计算。"""
     loss = 12 * (model["radiusMil"] - model["optimumMil"]) ** 2
     pitch = model["pitchMil"]
     rows = ["! SYNTHETIC mock 1=P1 2=N1 3=P2 4=N2", "# GHz S RI R 50"]
     for i in range(1341):
         freq = i / 20
         db = min(-5, -28 + loss + .14 * freq + .1 * pitch + math.sin(freq / 4))
-        reflection = f"{10 ** (db / 20):.12g} 0"
+        gamma = 10 ** (db / 20)
+        reflection = f"{gamma:.12g} 0"
         # 两条无串扰的对称链路，端口 1→3、2→4。反射矩阵两端对角相等。
+        # 保证 |反射| + |传输| < 1，加入随频率增加的损耗和与节距相关的相位。
+        amplitude = (1 - gamma) * 10 ** (-(.05 + .16 * math.sqrt(freq)) / 20)
+        through = cmath.rect(amplitude, -math.tau * freq * pitch / 1000)
+        transmission = f"{through.real:.12g} {through.imag:.12g}"
         for r in range(4):
-            values = [reflection if c == r else "0.4 0" if abs(r-c) == 2 else "0 0"
+            values = [reflection if c == r else transmission if abs(r-c) == 2 else "0 0"
                       for c in range(4)]
             rows.append((f"{freq:g} " if r == 0 else "") + " ".join(values))
+    return ("\n".join(rows) + "\n").encode("ascii")
+
+
+def tdr_csv(model):
+    """独立合成 Diff1 的阻抗下凹和回弹，仅用于检验时域数据流。"""
+    rows = ["Time [ps],TDRZ(Diff1) [ohm]"]
+    depth = 2 + 5 * abs(model["radiusMil"] - model["optimumMil"])
+    for i in range(321):
+        ps = i / 2
+        t = ps - 1.5 * model["pitchMil"]
+        ohm = 100 + depth * (.55 * math.exp(-((t - 24) / 14) ** 2) - math.exp(-(t / 9) ** 2))
+        rows.append(f"{ps:g},{ohm:.6f}")
     return ("\n".join(rows) + "\n").encode("ascii")
 
 
@@ -61,6 +79,7 @@ def install_model(worker):
         code = original(job, work_dir, emit_log, check_cancelled)
         if code == 0:
             entry.with_suffix(".s4p").write_bytes(touchstone(model))
+            (work_dir / "Diff1_TDR.csv").write_bytes(tdr_csv(model))
             emit_log(f"SYNTHETIC L2 radius={model['radiusMil']} mil, 0-67 GHz, 1341 points")
         return code
 
@@ -182,6 +201,24 @@ def auto_request(root, cases, rows, owner):
             return
 
 
+def check_plots(plot, curve, tdr, source):
+    """从独立的合成原始字节核对降采样后的两张图。仅适用本实验的对称无串扰 RI 矩阵。"""
+    check(plot["source"] == source, "曲线来源标记不符")
+    frequency, time_domain = plot["frequency"], plot["tdr"]
+    lines = curve.splitlines()[2::4]
+    check(2 < len(frequency) < len(lines) and frequency[0][0] == 0 and frequency[-1][0] == 67,
+          "频域降采样缺少内部样点或端点")
+    for point in frequency:
+        # 对称且无串扰，SDD11 = S11、SDD21 = S13。读取每频点的第一行。
+        f, r, _, _, _, re, im, *_ = map(float, lines[round(point[0] * 20)].split())
+        expected = (f, 20 * math.log10(r), 20 * math.log10(math.hypot(re, im)))
+        check(len(point) == 3 and all(math.isclose(x, y, abs_tol=.001) for x, y in zip(point, expected)),
+              "频域曲线与合成 S4P 不符")
+    # 321 个时域样点无需降采样，连同 0 ps 和 160 ps 两端逐点比对。
+    check(time_domain == [list(map(float, row.split(b","))) for row in tdr.splitlines()[1:]],
+          "时域曲线与 Diff1 TDR 不符")
+
+
 def verify_round(wb, db, jobs, case, version, result, values):
     from opt_curves import evaluate
     from workflow import sha
@@ -214,9 +251,10 @@ def verify_round(wb, db, jobs, case, version, result, values):
     directory = wb.root / "jobqueue" / ticket
     folder, archive = directory / "result", directory / "input.zip"
     curve = folder / entry.with_suffix(".s4p").name
-    expected = touchstone(model)
+    expected, tdr = touchstone(model), tdr_csv(model)
     storage = row["storage"]
-    check(row["outputHashes"][curve.name] == sha256(expected).hexdigest() == result["curveHash"],
+    check(row["outputHashes"][curve.name] == sha256(expected).hexdigest() == result["curveHash"]
+          and row["outputHashes"]["Diff1_TDR.csv"] == sha256(tdr).hexdigest(),
           f"{label}/{version} 回传曲线摘要与几何不符")
     if version == "R2":
         check(storage["state"] == "kept" and sha(archive) == row["archiveHash"]
@@ -233,6 +271,7 @@ def verify_round(wb, db, jobs, case, version, result, values):
             reference = Path(tmp) / curve.name
             reference.write_bytes(expected)
             score = evaluate(reference, values, ports=[1, 2, 3, 4])
+    check_plots(wb.state(ident)["roundPlots"][ticket], expected, tdr, "mock")
     check(score["mainOK"] == score["highOK"] == (version == "R2") and score["curveHash"] == result["curveHash"]
           and all(math.isclose(result[k], score[k], abs_tol=1e-6) for k in ("main", "high", "mainFreq", "highFreq")),
           f"{label}/{version} 冻结门限或回读分数错误")

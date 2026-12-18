@@ -39,6 +39,7 @@ class InstallationTests(unittest.TestCase):
                      "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
                      "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py",
                      "result_storage.py", "queue_staging.py", "web/report.js",
+                     "round_curves.py", "round_plots.py",
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
             self.source.parent.joinpath(name).touch()
         self.skills = self.root / ".agents/skills"

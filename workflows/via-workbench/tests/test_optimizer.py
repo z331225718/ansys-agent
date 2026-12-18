@@ -1,5 +1,6 @@
 """优化调度器与工作台联测。仅在临时目录中读写合成工程，队列全程使用内存替身。"""
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -22,12 +23,13 @@ with patch.object(sys, "path", [str(HERE), str(HERE.parent), *sys.path]):
 
 
 class CurveQueue(Fake):
-    """从派发包实际内容生成 .s4p，模拟登记成功后响应丢失。"""
+    """从派发包实际内容生成 .s4p 与 TDR，模拟登记成功后响应丢失。"""
     def __init__(self, mode="mock"):
         super().__init__()
         self.mode = mode
         self.lock = Lock()
         self.curves = {}
+        self.tdr = {}
         self.archive_sizes = {}
         self.lose_next = False
 
@@ -36,12 +38,14 @@ class CurveQueue(Fake):
         with ZipFile(archive) as z:
             model = json.loads(z.read(kwargs["entry"]))
         assert model["synthetic"] is True
-        curve = lab.touchstone(model)
+        curve, tdr = lab.touchstone(model), lab.tdr_csv(model)
         with self.lock:
             job = super().submit(archive, **kwargs)
             self.curves[job["job_id"]] = curve
+            self.tdr[job["job_id"]] = tdr
             self.archive_sizes[job["job_id"]] = Path(archive).stat().st_size
-            job["returned_files"].append(dict(path="curve.s4p", size=len(curve)))
+            for path, data in (("curve.s4p", curve), ("Diff1_TDR.csv", tdr)):
+                job["returned_files"].append(dict(path=path, size=len(data), sha256=sha256(data).hexdigest()))
             if self.lose_next:
                 self.lose_next = False
                 raise ValueError("模拟提交成功后网络中断")
@@ -50,6 +54,7 @@ class CurveQueue(Fake):
     def fetch(self, job_id, destination, *, mode):
         result = super().fetch(job_id, destination, mode=mode)
         (destination / "curve.s4p").write_bytes(self.curves[job_id])
+        (destination / "Diff1_TDR.csv").write_bytes(self.tdr[job_id])
         return result
 
 
@@ -78,7 +83,9 @@ class OptimizerTests(unittest.TestCase):
         return self.request(dict(action="optimizeStatus", ids=[self.ident]))
 
     def tick(self, error=False):
-        self.assertEqual(optimizer.tick(self.root, client=self.client), [self.ident] if error else [])
+        failed = optimizer.tick(self.root, client=self.client)
+        self.assertEqual(failed, [self.ident] if error else [],
+                         [self.wb.read()["optimizations"][key].get("diagnostic") for key in failed])
 
     def start_candidate(self):
         body = self.grant()
@@ -92,6 +99,8 @@ class OptimizerTests(unittest.TestCase):
     def assert_retention(self, result):
         db = self.wb.read()
         values = db["tasks"][result["id"]]["frozenValues"]
+        # 重新打开工作台，已被回收的轮次也必须有持久化图形，不能依赖内存缓存。
+        plots = workflow.Workbench(self.root).state(result["id"])["roundPlots"]
         for row in result["rounds"]:
             ticket, jid = row["intentId"], row["jobId"]
             job = db["queueJobs"][ticket]
@@ -99,6 +108,7 @@ class OptimizerTests(unittest.TestCase):
             directory = self.root / "jobqueue" / ticket
             archive, folder = directory / "input.zip", directory / "result"
             self.assertEqual(job["outputHashes"]["curve.s4p"], row["curveHash"])
+            self.assertEqual(job["outputHashes"]["Diff1_TDR.csv"], sha256(self.client.tdr[jid]).hexdigest())
             self.assertEqual(job["outputHashes"]["_jobqueue_run_summary.json"], row["reportHash"])
             self.assertEqual(job["archiveHash"], row["archiveHash"])
             if row["version"] == result["best"]:
@@ -107,6 +117,7 @@ class OptimizerTests(unittest.TestCase):
                 for path, digest in job["outputHashes"].items():
                     self.assertEqual(workflow.sha(folder / path), digest)
                 self.assertEqual((folder / "curve.s4p").read_bytes(), self.client.curves[jid])
+                self.assertEqual((folder / "Diff1_TDR.csv").read_bytes(), self.client.tdr[jid])
             else:
                 self.assertEqual(storage["state"], "removed")
                 returned = self.client.jobs[jid]["returned_files"]
@@ -114,6 +125,8 @@ class OptimizerTests(unittest.TestCase):
                 self.assertFalse(archive.exists())
                 self.assertFalse(any(p.is_file() for p in folder.rglob("*")))
             # 无论原文件是否保留，都从队列替身的独立副本核对每一轮的记录。
+            lab.check_plots(plots[ticket], self.client.curves[jid], self.client.tdr[jid],
+                            "mock" if result["mode"] == "mock" else "native")
             with tempfile.TemporaryDirectory() as tmp:
                 curve = Path(tmp) / "expected.s4p"
                 curve.write_bytes(self.client.curves[jid])

@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
     const id = "via-workbench";
     const title = "过孔优化";
     const api = "/api/hfss-via";
-    const shellVersion = "1.9.0";
+    const shellVersion = "1.9.1";
 
     function ViaIcon() {
       return h("svg", {

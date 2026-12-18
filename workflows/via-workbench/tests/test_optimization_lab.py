@@ -11,10 +11,52 @@ HERE = Path(__file__).resolve().parent
 with patch.object(sys, "path", [str(HERE), str(HERE.parent), *sys.path]):
     import optimization_lab as lab
     from opt_curves import compare, evaluate
+    import round_curves
     import workflow
 
 
 class LabTests(unittest.TestCase):
+    def test_synthetic_worker_emits_passive_transmission_and_diff1_tdr(self):
+        worker = Mock()
+        worker._run_prototype_mock_solver.return_value = 0
+        lab.install_model(worker)
+        with tempfile.TemporaryDirectory() as temp:
+            transmissions, dips = [], []
+            for version in ("R1", "R2"):
+                model = lab.geometry("A", version)
+                entry = lab.project(Path(temp) / version, model)
+                job = dict(solver_mode="mock", solver="ansys", entry_file=entry.name)
+                self.assertEqual(worker._run_prototype_mock_solver(job, entry.parent, Mock(), Mock()), 0)
+                curve = entry.with_suffix(".s4p").read_bytes()
+                self.assertEqual(curve, lab.touchstone(model))
+                lines = curve.splitlines()[2:]
+                self.assertEqual(len(lines), 4 * 1341)
+                magnitudes = []
+                for i in range(0, len(lines), 4):
+                    freq, r, _, _, _, re, im, *_ = map(float, lines[i].split())
+                    self.assertEqual(freq, i / 80)
+                    magnitude = abs(complex(re, im))
+                    self.assertGreater(magnitude, 0)
+                    self.assertLessEqual(r + magnitude, 1)
+                    magnitudes.append(magnitude)
+                self.assertGreater(magnitudes[0], magnitudes[-1])
+                transmissions.append(magnitudes)
+                tdr = (entry.parent / "Diff1_TDR.csv").read_bytes()
+                self.assertEqual(tdr, lab.tdr_csv(dict(model, version="ignored")))
+                header, *rows = tdr.decode("ascii").splitlines()
+                self.assertEqual(header, "Time [ps],TDRZ(Diff1) [ohm]")
+                times, ohms = zip(*(map(float, row.split(",")) for row in rows))
+                self.assertEqual(times, tuple(i / 2 for i in range(321)))
+                self.assertGreater(max(ohms), 100)
+                self.assertLess(min(ohms), 100)
+                dips.append(min(ohms))
+                plot = dict(source="mock",
+                            frequency=round_curves.frequency(entry.with_suffix(".s4p"), [1, 2, 3, 4]),
+                            tdr=round_curves.tdr(entry.parent / "Diff1_TDR.csv"))
+                lab.check_plots(plot, curve, tdr, "mock")
+            self.assertGreater(transmissions[1][400], transmissions[0][400])
+            self.assertGreater(dips[1], dips[0])
+
     def test_frozen_models_and_independent_curves(self):
         hashes = set()
         with tempfile.TemporaryDirectory() as temp:

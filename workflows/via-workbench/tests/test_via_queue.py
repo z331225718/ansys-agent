@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(HERE), str(HERE / "tests"), *sys.path]):
     from test_configs import config_xml
     from via_queue import Manager
+    import plot_fixture
     import workflow
     import test_fast_model as models
 
@@ -50,7 +51,7 @@ def prepared(root, label, *, candidate=False):
     if candidate:
         act(wb, "record", version="R1", verified=True, main=-15, mainFreq=20, high=-9, highFreq=33,
             result="模拟基线回读", direction="复核回流", tdrWindow="10–80 ps", tdrOffset=-1,
-            tdrRipple=10, evidence="合成结果")
+            tdrRipple=10, evidence="合成结果", plotInputs=plot_fixture.inputs())
         act(wb, "step", detail="判断方向")
         act(wb, "step", detail="预览回读")
         act(wb, "step", detail="独立候选", kind="antiPad", layer="L2", beforeMil=8, afterMil=9,
