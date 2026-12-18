@@ -51,11 +51,17 @@ setImmediate(async()=>{
   context.request=(action,body)=>requests.push({action,...body});
   context.apiAction=async()=>({revision:50,nets:[],total:0,bounds:board.bounds,pPins:[pins[0]],nPins:[pins[1]]});
   const input=element('.source-width input'),unit=element('.source-width select');
+  function manualWidthOnly(html){
+    assert.match(html,/<button type="button" class="source-width-calc" disabled>根据阻抗计算 · 暂未接入<\/button>/);
+    assert.match(html,/请手动填写目标阻抗对应的单根线宽/);
+    assert.equal(requests.length,0);
+  }
   unit.value='mm';
   ui.click('boards-edit-target');
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(element('#pins').innerHTML,/name="traceWidthMm" value="0\.0889"/);
   assert.match(element('#pins').innerHTML,/name="traceWidthUnit"[^]*mil/);
+  manualWidthOnly(element('#pins').innerHTML);
   input.value='3.5';input.oninput();
   unit.value='mil';unit.onchange();
   assert.match(hint.textContent,/0\.0889 mm/);
@@ -73,6 +79,7 @@ setImmediate(async()=>{
   requests.length=0;
   await ui.click('boards-box');
   assert.match(modal.innerHTML,/调整裁剪范围与线宽[^]*name="traceWidthMm" value="0\.0889"/);
+  manualWidthOnly(modal.innerHTML);
   for(const bad of ['0','-1','NaN','1e-3','1 mil','1.2.3']){
     warning=null;
     submit('boards-box',bad);

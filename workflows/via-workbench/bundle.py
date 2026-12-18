@@ -12,6 +12,7 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     queue_config.py queue_vault.py queue_runner.py web/queue-settings.js web/queue-settings.css
     tests/test_queue_config.py tests/test_queue_vault.py tests/test_queue_runner.py tests/test_queue_panel.py
     PLAN-1.6.md OPTIMIZATION.md optimizer.py opt_curves.py dsh/test_optimize.mjs
+    result_storage.py queue_staging.py web/report.js tests/test_result_storage.py tests/test_queue_staging.py tests/test_report_ui.py
     tests/test_optimizer.py tests/test_opt_curves.py tests/optimization_lab.py tests/test_optimization_lab.py
     tests/test_capacity.py tests/test_via_queue.py tests/test_jq_client.py tests/test_queue_workflow.py tests/jobqueue_cluster.py
     fast_model.py fast_edb.py fast_ports.py fast_setup.py serdes_112g.json
@@ -37,7 +38,7 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
-**1.8.0** 选择目标时可填写[裁剪前 P/N 单根线宽](workflows/via-workbench/README.md#裁剪前设置线宽)，留空保留原宽。快速建模后允许人工编辑工程，原位保存并关闭后点击[审模通过](workflows/via-workbench/README.md#签收手工修改的模型)，后续优化以签收时的文件为准。
+**1.9.0** [优化结果与报告](workflows/via-workbench/OPTIMIZATION.md#优化结果与报告)支持逐案保留最佳轮的完整结果，其他已评轮只留记录，可导出离线 HTML 报告。裁剪前可手填 P/N 线宽或沿用原宽，阻抗计算入口已预留。人工编辑并保存关闭工程后，可直接签收当前版本。
 
 **1.7.4** [叠层导入预检](workflows/via-workbench/README.md#叠层导入预检)核对源板、裁剪副本与 XML 的导体层数。DSH 收到明确失败会立即返回。预检、导入或崩溃后等待超时，请先核对进程和工程锁。请完整升级桌面插件并重启 DSH。
 

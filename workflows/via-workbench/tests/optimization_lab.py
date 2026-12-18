@@ -69,9 +69,19 @@ def install_model(worker):
 
 class LabClient(Client):
     """使用临时账号的正常 HTTP 客户端，不注入丢包。"""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.summaries = {}
+
     def submit(self, archive, **kwargs):
         check(kwargs["mode"] == "mock", "实验不允许真实求解")
         return super().submit(archive, **kwargs)
+
+    def fetch(self, job_id, destination, *, mode):
+        summary = super().fetch(job_id, destination, mode=mode)
+        # 非最佳轮的文件会在同一次 tick 内被回收，先在内存中留下核对节点所需的摘要。
+        self.summaries[job_id] = summary
+        return summary
 
 
 @contextmanager
@@ -145,7 +155,8 @@ def prepare_lab(root, server, workers):
     cases = []
     for label in ("CD" if workers == 1 else "ABCD"):
         ident, revision, plan = make_case(wb, label)
-        row = optimizer.authorize(root, ident, revision, plan)
+        # 隔离 Master 同时覆盖主动确认暂存和默认不改服务端两种策略。
+        row = optimizer.authorize(root, ident, revision, plan, purge_staging=label in "AC")
         check(row["id"] == ident and row["state"] == "ready", "预授权失败")
         cases.append(dict(id=ident, revision=row["revision"], label=label, runId=row["runId"]))
     write_json(root.parent / "cases.json", [{k: c[k] for k in ("label", "id", "revision")} for c in cases])
@@ -200,20 +211,36 @@ def verify_round(wb, db, jobs, case, version, result, values):
           and result["projectHash"] == project_hash
           and job["status"] == "SUCCEEDED" and job["solver_mode"] == "mock" and job["cleanup_verified"]
           and job["req_cores"] == job["req_ram_gb"] == 1, f"{label}/{version} 上传、资源或清理不符")
-    folder = wb.root / "jobqueue" / ticket / "result"
-    summary = json.loads((folder / "_jobqueue_run_summary.json").read_bytes())
+    directory = wb.root / "jobqueue" / ticket
+    folder, archive = directory / "result", directory / "input.zip"
     curve = folder / entry.with_suffix(".s4p").name
-    check(summary["execution_engine"] == "PROTOTYPE_MOCK" and summary["status"] == "SUCCEEDED"
-          and summary["job_id"] == jid and summary["compute_host"] == job["assigned_worker_host"]
-          and curve.read_bytes() == touchstone(model), f"{label}/{version} 返回结果与输入不符")
-    score = evaluate(curve, values, ports=[1, 2, 3, 4])
+    expected = touchstone(model)
+    storage = row["storage"]
+    check(row["outputHashes"][curve.name] == sha256(expected).hexdigest() == result["curveHash"],
+          f"{label}/{version} 回传曲线摘要与几何不符")
+    if version == "R2":
+        check(storage["state"] == "kept" and sha(archive) == row["archiveHash"]
+              and all(sha(folder / name) == digest for name, digest in row["outputHashes"].items()),
+              f"{label}/{version} 保留版的作业文件不完整")
+        check(curve.read_bytes() == expected, f"{label}/{version} 返回结果与输入不符")
+        score = evaluate(curve, values, ports=[1, 2, 3, 4])
+    else:
+        check(storage["state"] == "removed" and storage["bytes"] > len(expected)
+              and not archive.exists() and not any(p.is_file() for p in folder.rglob("*")),
+              f"{label}/{version} 已淘汰版仍有作业文件")
+        # 按已核查的输入几何独立重算，不能把临时曲线写回作业目录。
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = Path(tmp) / curve.name
+            reference.write_bytes(expected)
+            score = evaluate(reference, values, ports=[1, 2, 3, 4])
     check(score["mainOK"] == score["highOK"] == (version == "R2") and score["curveHash"] == result["curveHash"]
-          and all(math.isclose(result[k], score[k], abs_tol=1e-6) for k in ("main", "high")),
+          and all(math.isclose(result[k], score[k], abs_tol=1e-6) for k in ("main", "high", "mainFreq", "highFreq")),
           f"{label}/{version} 冻结门限或回读分数错误")
     return dict(label=label, id=ident, version=version, jobId=jid, intentId=ticket,
                 worker=job["assigned_worker_id"], created=job["created_at"],
                 started=job["started_at"], finished=job["finished_at"],
                 radiusMil=model["radiusMil"], projectHash=project_hash, curveHash=score["curveHash"],
+                storage=storage["state"], freedBytes=storage.get("bytes", 0),
                 main=score["main"], high=score["high"], passed=score["mainOK"] and score["highOK"])
 
 
@@ -243,6 +270,17 @@ def verify_lab(root, client, paths, cases, rows):
     workers = client._request("/api/workers")["workers"]
     check(len(jobs) == len(db["queueJobs"]) == len(db["queueReceipts"]) == 2 * len(cases),
           "作业与回执数量不符")
+    for jid, job in jobs.items():
+        summary = client.summaries[jid]
+        row = next(j for j in db["queueJobs"].values() if j["jobId"] == jid)
+        purge = row["purgeStaging"] and row["version"] == "R1"
+        staged = next(iter(paths.values())).parent / "master" / "staging" / str(jid) / "result.zip"
+        check(staged.is_file() == (not purge)
+              and row["storage"].get("staging") == ("acknowledged" if purge else None),
+              f"作业 {jid} 的服务端暂存与授权不符")
+        check(summary["execution_engine"] == "PROTOTYPE_MOCK" and summary["status"] == "SUCCEEDED"
+              and summary["job_id"] == jid and summary["compute_host"] == job["assigned_worker_host"],
+              f"作业 {jid} 返回结果与节点不符")
     check(set(paths) == {w["worker_id"] for w in workers} == {j["assigned_worker_id"] for j in jobs.values()}
           and all(j["assigned_worker_host"] == j["assigned_worker_id"] for j in jobs.values()),
           "分配节点与实验 Worker 不一致")

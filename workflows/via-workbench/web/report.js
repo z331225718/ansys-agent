@@ -1,0 +1,237 @@
+"use strict";
+// Offline document. Allowlist the fields below: do not embed task JSON, files or URLs.
+function viaReport({task:t,optimizations=[],resultStorage={}}){
+  const plan=optimizations.find(p=>p.id===t.id);
+  const attempts=t.attempts||[],grades=t.regrades||[],rounds=t.rounds||[];
+  const cycle=t.cycleId??1,start=t.roundStart??0;
+  const current=(r,i)=>i>=start&&(r.cycleId??1)===cycle;
+  const active=rounds.filter(current),history=rounds.filter((r,i)=>!current(r,i));
+  const simulated=plan?.mode==='mock',v=t.frozenValues||{};
+  const matches=plan&&(!plan.cycle||plan.cycle===cycle)&&(!plan.frozenHash||plan.frozenHash===t.frozenHash);
+  const byIntent=new Map(attempts.filter(a=>a.intentId).map(a=>[a.intentId,a]));
+  const receipts=new Map((plan?.rounds||[]).filter(r=>r.intentId).map(r=>[r.intentId,r]));
+  const present=x=>x!=null&&x!=='';
+  const finite=Number.isFinite;
+  const num=x=>finite(x)?String(+x.toFixed(4)):'—';
+  const fmt=(x,unit)=>finite(x)?num(x)+' '+unit:'—';
+  // Notes may include local evidence locations pasted by engineers.
+  const text=x=>String(x??'').replace(/(?:\b[a-z]:[\\/]|\\\\|https?:\/\/|(?:^|\s)\/[\w.-]+\/)[^\n，。；]*/gi,' [位置已省略]')
+    .replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const join=xs=>xs.filter(present).map(text).join(' · ');
+  const mark=(name,value)=>present(value)?`<span><small>${name}</small> ${text(value)}</span>`:'';
+  const note=(name,value)=>present(value)?`<p><b>${name}</b> ${text(value)}</p>`:'';
+  const title=(name,aside='')=>`<h2>${name} <small>${text(aside)}</small></h2>`;
+  const verdict=x=>x==null?'未核定':x?'<em>达标</em>':'<em class="warn">未达标</em>';
+  const freq=(r,k)=>fmt(r[k+'Freq'],'GHz');
+  const label=(r,i)=>r.number===0?'基线':'第 '+text(r.number??i)+' 轮';
+  const worst=r=>finite(r.worst)?r.worst:Math.max(r.main??NaN,r.high??NaN);
+  const identity=r=>r.intentId||r.submission?.intentId;
+  function bytes(n){
+    const scale=n>=2**30?3:n>=2**20?2:n>=1024?1:0;
+    return +((n/1024**scale).toFixed(2))+' '+['B','KiB','MiB','GiB'][scale]
+  }
+  function usage(rows){
+    const entries=Array.from(new Set(rows.map(identity).filter(Boolean)),id=>resultStorage[id]).filter(Boolean);
+    if(!entries.length)return '';
+    const count=state=>entries.filter(s=>s.state===state).length;
+    const freed=entries.reduce((n,s)=>n+(finite(s.bytes)?s.bytes:0),0);
+    return `<div class="meta">${mark('本机已回收',bytes(freed))+mark('已清理',count('removed')+' 份')}
+      ${mark('保留结果',count('kept')+' 份')+mark('待清理或受保护',(count('pending')+count('protected'))+' 份')}</div>`
+  }
+  function storage(id){
+    const s=id&&resultStorage[id];
+    if(!s)return '';
+    const status={kept:'保留结果',removed:'已清理',pending:'待清理',protected:'受保护'}[s.state];
+    const folder=s.state==='kept'&&s.folder==='jobqueue/'+id&&/^[\w-]+$/.test(id)?s.folder:'';
+    const staging={pending:'待确认',unconfirmed:'待核对',acknowledged:'已清理'}[s.staging]
+      ||(s.state==='removed'?'未授权远端回收':'');
+    return mark('本机存储',[status,s.bytes>0?'已回收 '+bytes(s.bytes):'',folder,s.detail].filter(Boolean).join(' · '))
+      +mark('服务端暂存',staging)
+  }
+  function limits(){
+    const band=(name,lo,hi)=>finite(lo)&&finite(hi)&&finite(v[name+'门限'])
+      ?mark(name,`${lo}–${hi} GHz　${v[name+'比较符']} ${v[name+'门限']} dB`):'';
+    return `<div class="meta">
+      ${band('主频段',v['起始频率'],v['分界频率'])+band('高频段',v['分界频率'],v['截止频率'])}
+      ${finite(v['目标差分阻抗'])?mark('差分阻抗',fmt(v['目标差分阻抗'],'Ω')+(finite(v['TDR 允许偏差'])?' ± '+fmt(100*v['TDR 允许偏差'],'%'):'')):''}
+      ${mark('冻结快照',t.frozen)}
+    </div>`
+  }
+  function trend(rows){
+    if(rows.length<2)return '';
+    const values=rows.flatMap(r=>[r.main,r.high]).filter(finite);
+    if(!values.length)return '';
+    const lo=Math.floor(Math.min(...values))-1,hi=Math.ceil(Math.max(...values))+1;
+    const x=i=>62+i*682/(rows.length-1),y=d=>18+(hi-d)*126/(hi-lo);
+    const ticks=Array.from({length:5},(_,i)=>{
+      const d=hi-(hi-lo)*i/4;
+      return `<path d="M62 ${y(d)}H744" stroke="#d3dfe2"/><text x="51" y="${y(d)+4}" text-anchor="end">${num(d)}</text>`
+    }).join('');
+    const axis=rows.map((r,i)=>i===rows.length-1||i%Math.ceil((rows.length-1)/11)===0
+      ?`<text x="${x(i)}" y="166" text-anchor="middle">${text(r.number??i)}</text>`:'').join('');
+    function line(key,color,dash){
+      let d='',dots='',pen='M';
+      rows.forEach((r,i)=>{
+        if(!finite(r[key])){pen='M';return}
+        d+=pen+x(i)+' '+y(r[key]);pen='L';
+        dots+=`<circle cx="${x(i)}" cy="${y(r[key])}" r="3.2"><title>${text(r.version)} · ${fmt(r[key],'dB')}</title></circle>`
+      });
+      return `<path stroke="${color}" stroke-width="2.6" stroke-dasharray="${dash}" fill="none" d="${d}"/><g fill="${color}">${dots}</g>`
+    }
+    return `<figure><figcaption><b>各轮最差回损</b>　<span class="main">━ 主频段</span>　<span class="high">┄ 高频段</span></figcaption>
+      <svg viewBox="0 0 776 178" role="img" aria-label="按已评分轮次排列的两段最差值趋势，单位 dB">
+      ${ticks+axis+line('main','#007260','none')+line('high','#4856b9','7 4')}</svg>
+      <small>纵轴为 dB，越低越好。横轴按已评分轮次等距排列，第 0 轮为基线。</small></figure>`
+  }
+  function summary(best,rows,mock){
+    const base=rows.find(r=>r.number===0);
+    const name=mock?'模拟最佳版':t.phase===5?'归档最佳版':'当前最佳版';
+    if(!best)return `<div class="summary"><h2>${name}　待判定</h2><p>本组尚无已确认的最佳结果。</p></div>`;
+    function card(key,heading){
+      const value=r=>key==='worst'?worst(r):r[key];
+      const d=base&&value(best)-value(base);
+      const delta=finite(d)&&best.version!==base.version?'较基线 '+(d>0?'+':'')+fmt(d,'dB'):'';
+      return `<div><small>${heading}</small><strong>${fmt(value(best),'dB')}</strong>
+        ${key==='worst'?'':freq(best,key)+'　'+verdict(best[key+'OK'])}<small>${delta}</small></div>`
+    }
+    const missing=resultStorage[identity(best)]?.state==='removed';
+    return `<div class="summary"><h2>${name}　${text(best.version)} <small>${label(best,0)}</small></h2>
+      <div class="cards">${card('main','主频段最差值')+card('high','高频段最差值')+card('worst','全带最差值')}</div>
+      ${mock?'':note('TDR',timeDomain(best))+note('几何改动',best.number?best.change:'')}
+      ${note('判定依据',best.reason||best.decision)}
+      ${missing?'<p class="warn">该版的本机求解文件已清理，仅保留评分记录。交付前需重新取得结果。</p>':''}
+      <div class="meta">${mark('评分快照',best.gradedSnapshot||best.snapshot)+mark('对照版',best.gradedAgainst??best.comparedVersion)}
+      ${mark('作业',best.jobId??best.submission?.jobId)}
+      ${mock?'':mark('下轮出发版',t.resumeVersion)+mark('观察期',t.observation==null?'':'剩余 '+t.observation+' 轮')}
+      ${storage(identity(best))}</div></div>`
+  }
+  function geometry(a){
+    if(!a)return '';
+    const kind=a.kind==='antiPad'?'Anti-pad 半径':a.kind==='nfp'?'NFP 直径':'尺寸';
+    return note('几何',`${a.layer} · ${kind} ${num(a.beforeMil)} → ${num(a.afterMil)} mil${a.bridge?' · 加桥':''} · 可达上限 ${fmt(a.limitMil,'mil')} · 最小铜间距 ${fmt(a.gapMil,'mil')}`)
+      +note('回读',a.readback)
+  }
+  function timeDomain(r){
+    return [finite(r.tdrOffset)?'偏移 '+fmt(r.tdrOffset,'Ω'):'',finite(r.tdrRipple)?'起伏 '+fmt(r.tdrRipple,'Ω'):'',
+      r.tdrWindow,r.flatter?'更平坦':'',r.tdrIssue].filter(Boolean).join(' · ')
+  }
+  function details(r,i){
+    const id=identity(r),a=byIntent.get(id)||r.submission||{},receipt=receipts.get(id)||{};
+    const step=r.steps||a.steps||[];
+    const level=k=>`<span>${k==='main'?'主':'高'}段 <b>${fmt(r[k],'dB')}</b> @ ${freq(r,k)}　${verdict(r[k+'OK'])}</span>`;
+    const job=r.jobId??a.jobId;
+    return `<article><h3>${label(r,i)}　${text(r.version)} <small>${text(r.decision)}</small></h3>
+      <div class="meta">${level('main')+level('high')}</div>
+      <div class="meta">${mark('出发版',r.baseVersion)+mark('对照版',r.comparedVersion)+mark('后续版',r.resumeVersion)}
+      ${mark('作业',job)+mark('快照',r.snapshot||a.snapshot)+mark('时间',r.time||a.closedAt)}</div>
+      ${note('改动',r.change||step[2]||a.preparation)+geometry(a.adjustment||r.adjustment)}
+      ${note('TDR',timeDomain(r))+note('插损',r.dip?'凹陷待排查':'')+note('结果',r.result)}
+      ${note('判定理由',r.reason)+note('全带依据',r.bandEvidence)+note('下一步',r.direction)}
+      ${note('结果依据',r.evidence)}
+      <div class="meta">${mark('采样点',receipt.samples)+mark('指标',receipt.metric)+storage(id)}</div>
+      <div class="hash">${mark('工程摘要',receipt.projectHash)+mark('曲线摘要',receipt.curveHash)+mark('回执摘要',receipt.reportHash||a.queueReportHash)}</div>
+      </article>`
+  }
+  function grading(g){
+    return `<article><h3>${join(['周期 '+(g.cycleId??1),g.time])} <small>重评最佳版　${text(g.bestVersion||'待核实')}</small></h3>
+      ${note('快照',[g.previousSnapshot,g.snapshot].filter(Boolean).join(' → '))}
+      ${(g.results||[]).map(r=>`<p><b>${text(r.version)}</b>　主段 ${fmt(r.main,'dB')} ${verdict(r.mainOK)}　高段 ${fmt(r.high,'dB')} ${verdict(r.highOK)}
+        <br>${join([r.comparedVersion?'对照 '+r.comparedVersion:'',r.decision,r.reason,r.tdrIssue])}</p>`).join('')}
+      ${(g.gaps||[]).map(gap=>`<p class="warn">待补证据　${text(gap)}</p>`).join('')}</article>`
+  }
+  function pending(){
+    const open=attempts.filter(a=>!['recorded','simulation'].includes(a.status));
+    const states={prepared:'已准备',submitted:'已提交',collected:'已取数',aborted:'已中断',cancelled:'已取消'};
+    const stops=(t.history||[]).filter(h=>['中断当前试调','中断试调','中断基线'].includes(h.title));
+    if(!open.length&&!stops.length&&!t.trial?.length)return '';
+    return title('未评分作业与中断记录')+open.map(a=>`<article>
+      <h3>${join(['周期 '+(a.cycleId??1),a.version,states[a.status]||a.status])} <small>${text(a.closedAt||a.time)}</small></h3>
+      <div class="meta">${mark('出发版',a.baseVersion)+mark('作业',a.jobId)+storage(a.intentId)}</div>
+      ${geometry(a.adjustment)+note('说明',a.outcome||a.collection||a.detail)}</article>`).join('')
+      +stops.map(h=>note(join([h.title,h.time]),h.detail)).join('')
+      +note('进行中的试调',t.trial?.join(' · '))
+  }
+  function engineering(){
+    if(simulated&&!rounds.length&&!t.best&&!grades.length)return '';
+    return title('工程结果','审模周期 '+cycle)+limits()+usage(active)+summary(t.best,active,false)+trend(active)
+      +(active.length?title('逐轮优化','保留登记时的判定')+active.map(details).join(''):'')
+      +(grades.length?title('门限重评','各次重评独立列示')+grades.map(grading).join(''):'')
+      +(history.length?title('历史轮次','不计入本次趋势')+history.map(r=>`<p class="period">审模周期 ${text(r.cycleId??1)}</p>`+details(r)).join(''):'')
+  }
+  function simulation(){
+    if(!simulated)return '';
+    const rows=plan.rounds.map((r,i)=>({...r,number:byIntent.get(r.intentId)?.number??i}));
+    return title('合成模拟记录','仅验证调度与优化流程，不作工程交付')
+      +(matches?limits():'<p class="warn">历史模拟计划，冻结条件与当前任务不同。</p>')
+      +usage(rows)+summary(rows.find(r=>r.version===plan.best),rows,true)+trend(rows)
+      +(rows.length?title('模拟轮次')+rows.map(details).join(''):'')
+  }
+  function schedule(){
+    if(!plan)return '';
+    const mode=plan.execution==='serial'?'单会话串行':plan.execution==='parallel'?'多会话并发':'';
+    const state={ready:'待分派',requested:'已请求',running:'执行中',blocked:'受阻',completed:'已完成',failed:'失败',paused:'暂停'}[plan.state];
+    return `<div class="plan${simulated?' mock':''}"><b>${join(['JobQueue',simulated?'合成模拟':'真实计划',mode,state||plan.state,plan.settled?'已结算':'未结算'])}</b>
+      <p>${join([plan.stage,plan.detail])}</p>
+      <div class="meta">${mark('计划',plan.runId)+mark('周期',plan.cycle)+mark('试调',plan.used+' / '+plan.limit+' 轮')}
+      ${plan.bestOnly?mark('本机策略','仅保留最佳版'):''}</div></div>`
+  }
+  const status=t.phase===5?'已归档':t.mode==='paused'?'已暂停':t.mode==='manual'?'工程师接手':
+    plan?.settled&&matches?'计划已收尾':'进行中';
+  const now=new Date().toISOString().slice(0,19).replace('T',' ')+' UTC';
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>过孔优化报告 · ${text(t.name||t.id)}</title><style>${reportStyle}</style></head>
+<body><main><header><div class="top"><b>过孔优化报告</b><small>${now}　<span class="screen">Ctrl+P 打印 / 另存 PDF</span></small></div>
+<h1>${text(t.name||t.id)}</h1>
+<p>${join([t.refdes,t.interface,t.route,t.p,t.n])}</p>
+<div class="meta">${mark('任务',t.id)+mark('状态',status)+mark('设计',t.design)+mark('签收版',t.signed)+mark('已用试调',t.used)}</div></header>
+${schedule()+engineering()+simulation()+pending()}
+<footer>由过孔优化工作台根据已保存的记录生成。指标最多显示四位小数，达标与选版以登记判定和重评记录为准。报告仅含摘要，未嵌入仿真工程、场数据或原始曲线。</footer>
+</main></body></html>`
+}
+
+const reportStyle=`
+*{box-sizing:border-box}
+body{margin:0;background:#eef3f5;color:#183348;font:15px/1.58 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main{max-width:960px;margin:30px auto;background:white;border-top:6px solid #007260;padding:34px 48px}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:30px;line-height:1.3;margin:15px 0 6px}
+h2,h3,.top,.meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 20px}
+h2,h3,.top{justify-content:space-between;break-after:avoid}
+h2{font-size:20px;margin:1.4em 0 .45em}
+h3{font-size:16px}
+small,footer,.hash{font-size:.87em;color:#52687a;font-weight:400}
+.top,.main,em,h3 small{color:#007260;font-weight:700;font-style:normal}
+.high{color:#4856b9;font-weight:700}
+.warn,.mock b{color:#994412}
+.meta:not(:empty),p{margin-top:5px}
+.meta{font-size:.95em}
+.plan,.summary{margin-top:16px;background:#f2f9f8;border:1px solid #bcdad4;padding:15px 20px;border-radius:9px;break-inside:avoid}
+.plan{border-left:4px solid #007260}
+.mock{background:#fff9ef;border-color:#e6cda3;border-left-color:#994412}
+.summary h2{margin-top:0}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:12px 0}
+.cards div{border-left:2px solid #bcdad4;padding-left:12px}
+.cards small,strong{display:block}
+strong{font-size:1.5em;line-height:1.45}
+figure{margin:22px 0;break-inside:avoid}
+svg{display:block;width:100%;font-size:13px;fill:#36556a}
+article{padding:14px 0;border-top:1px solid #c8d7dd;break-inside:avoid}
+article p{font-size:.95em;white-space:pre-wrap}
+article p b{margin-right:6px}
+.hash span{display:block;font-family:Consolas,monospace}
+.period{color:#007260;break-after:avoid}
+footer{margin-top:28px;border-top:1px solid #c8d7dd;padding-top:12px}
+@media screen and (max-width:720px){
+  main{padding:18px;margin:0}h1{font-size:24px}.cards{grid-template-columns:1fr}.meta{gap:3px 12px}
+}
+@page{size:A4;margin:16mm}
+@media print{
+  body{background:white;font-size:10pt}
+  main{margin:0;padding:12px 0;border-width:3px}
+  h1{font-size:19pt}h2{font-size:14pt}h3{font-size:11pt}
+  .screen{display:none}.summary,.plan{padding:10px 14px}
+  article{padding:9px 0}
+}`;

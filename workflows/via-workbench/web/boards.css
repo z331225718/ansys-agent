@@ -76,7 +76,9 @@ dialog:has(.source-wizard){width:min(980px,96vw)}
 .source-wizard .grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
 .source-width{display:grid;grid-template-columns:minmax(0,1fr) 84px;gap:6px 10px}
 .source-width>label{min-width:0;grid-template-columns:minmax(0,1fr)}
-.source-width p,.source-width output{grid-column:1/-1;margin:0;font-size:12px;line-height:1.6}
+.source-width p,.source-width-tools{grid-column:1/-1;margin:0;font-size:12px;line-height:1.6}
+.source-width-tools{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
+.source-width-calc:disabled{padding:2px 8px;border:1px solid var(--line);border-radius:6px;background:#f4f7f9;color:#576d7e}
 .source-width output{color:var(--accent);font-weight:600}
 .source-width output:empty{display:none}
 .source-wizard .source-plot{background:#f7f9fa;padding:14px;border-radius:10px;border:1px solid var(--line)}

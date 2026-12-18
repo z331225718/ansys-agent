@@ -209,6 +209,14 @@ function updateQueue(){
       ${records?`<ul id="queue-jobs">${records}</ul>`:q.configured&&!q.error?'<p>暂无作业</p>':''}</section>`;
   for(const [id,offset] of offsets)if(offset&&$(id))$(id).scrollTop=offset
 }
+function resultNote(id,best=false){
+  const s=id&&db.resultStorage?.[id];
+  if(!s)return '';
+  const note={kept:'本机保留完整结果',removed:best?'重评选中的是已清理版本，交付前需重新取得结果':'本机仅保留记录',
+    protected:'文件受保护，待核对',pending:'本机待回收'}[s.state];
+  const staging={acknowledged:'服务端暂存已回收',unconfirmed:'服务端回执待核对',pending:'服务端待确认'}[s.staging];
+  return `<p>${esc([note,staging,s.detail].filter(Boolean).join(' · '))}${s.state==='kept'?'　<code>'+esc(s.folder)+'</code>':''}</p>`
+}
 // The optimization plan keeps its starting revision even as the underlying case advances.
 const optimizationDesk=(()=>{
   const picks=new Map(),limit=3;
@@ -239,10 +247,13 @@ const optimizationDesk=(()=>{
       <p>执行方式 · ${execution(x.execution)}　计划 <code>${esc(x.runId)}</code></p>
       <p>根会话 <code>${esc(x.rootId||'—')}</code>　执行会话 <code>${esc(x.ownerId||'—')}</code></p>
       <strong>${x.mode==='mock'?'模拟记录 · 不作真实交付':'交付清单'}</strong>
+      ${x.bestOnly?`<p>已评轮次仅保留最佳版的完整结果 · ${x.purgeStaging?'已授权回收落选轮的服务端暂存':'不清理服务端暂存'}</p>`:''}
+      ${btn('report','导出优化报告','','plain')}
       ${(x.rounds||[]).map(r=>`<div>
         <b>${esc(r.version)}</b> · 作业 ${r.jobId==null?'—':'#'+esc(r.jobId)} · 主频段 ${dbValue(r.main)} · 高频段 ${dbValue(r.high)} · ${esc(r.decision||'待判定')}
         <p>曲线摘要 <code>${esc(r.curveHash||'—')}</code></p>
         <p>工程摘要 <code>${esc(r.projectHash||'—')}</code></p>
+        ${resultNote(r.intentId)}
       </div>`).join('')||'<p>暂无轮次记录</p>'}
     </div>`
   }
@@ -528,7 +539,7 @@ function frame(){
   const current=currentNode().phase;
   return top+sidebar+`
     <div class="rule"></div><div class="eyebrow">任务资料</div>
-    ${btn('details','模型与端口','board','flat')+btn('history','工作记录','clock','flat')+btn('handoff','交给 '+agentName,'list','flat')+btn('export','导出记录','save','flat')}
+    ${btn('details','模型与端口','board','flat')+btn('history','工作记录','clock','flat')+btn('handoff','交给 '+agentName,'list','flat')+reportButton('flat')+btn('export','导出记录','save','flat')}
     <div class="asidefoot">${esc(t.id)}<br>本地记录 · 求解需单独授权</div></aside><main id="content">
     ${boards.origin()}
     <div class="row crumb"><div>${esc(t.name)}<span> / </span>${esc(t.interface)}${t.route?' · '+esc(t.route)+' 出线':''}</div>
@@ -647,6 +658,8 @@ function versionSummary(){
   return `<section class="panel versions" aria-label="版本交接">
     <dl>${items.map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value||'—')}</dd></div>`).join('')}</dl>
     ${btn('decisions',grade?'原判定与重评':'查看判定','list','plain')}
+    ${t.mode==='active'&&t.phase!==5?reportButton('plain'):''}
+      ${resultNote(t.best?.submission?.intentId,true)}
     ${grade?`<p>最近重评 · 快照 ${esc(grade.snapshot.slice(0,8))} · 最佳版 ${esc(grade.bestVersion||'待核实')}${grade.gaps.length?' · '+grade.gaps.length+' 项待补证据':''}</p>`:''}
     </section>`
 }
@@ -735,7 +748,7 @@ function submissionInfo(managed){
     </div>`
 }
 function nextAction(managed){
-  if(t.mode!=='active'||db.dag.current==='archive')return btn('export','导出记录','save');
+  if(t.mode!=='active'||db.dag.current==='archive')return reportButton('primary')+btn('export','导出记录','save');
   if(managed&&!managed.canRecord)return '';
   if(t.intent)return btn('submit','登记已提交','plus','primary');
   if(db.dag.current==='baseline'){
@@ -801,6 +814,30 @@ function exportTask(){
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='via-'+t.id+'.json';a.click();
   setTimeout(()=>URL.revokeObjectURL(url),5000)
 }
+function reportButton(cls=''){
+  return t.phase>=3||t.rounds?.length||t.attempts?.length||db.optimizations?.some(x=>x.id===t.id)
+    ?btn('report','导出优化报告','file',cls):''
+}
+async function exportReport(button){
+  const row=button?.closest('[data-plan]'),id=row?.dataset.plan||t?.id;
+  const plan=db.optimizations?.find(x=>x.id===id);
+  if(!id||row&&!plan)return notify('优化计划已变化，请刷新后导出。');
+  busy=true;
+  try{
+    // Read one consistent snapshot without changing the selected task or plan.
+    const state=await apiAction('caseState',{id});
+    const fresh=state.optimizations?.find(x=>x.id===id);
+    if(state.task?.id!==id||fresh?.runId!==plan?.runId)
+      throw Error('任务或优化计划已变化，请刷新后导出。');
+    const blob=new Blob([viaReport(state)],{type:'text/html;charset=utf-8'});
+    const url=URL.createObjectURL(blob),a=document.createElement('a');
+    a.href=url;a.download='via-report-'+id.replace(/[^\w-]/g,'_')+'.html';a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),5000);
+    if(modal.open)modal.close();
+    notify('报告可离线打开，按 Ctrl+P 可另存为 PDF。')
+  }catch(err){notify('无法导出优化报告。'+err.message)}
+  finally{busy=false}
+}
 function canBack(){
   if(!t||t.mode!=='active'||pendingJob())return false;
   return [1,2,3].includes(t.phase)||(t.phase===4&&t.trial.length>0&&t.trial.length<4)
@@ -838,8 +875,9 @@ function click(op,button){
     return location.replace(fresh.href)
   }
   if(op.startsWith('mi-'))return modelInputs.click(op,button);
-  if(hasModelEdits()&&!['close','history','details','menu','export'].includes(op)&&!op.startsWith('stage'))
+  if(hasModelEdits()&&!['close','history','details','menu','export','report'].includes(op)&&!op.startsWith('stage'))
     return notify('请先保存本项或放弃修改，再继续操作。');
+  if(op==='report')return exportReport(button);
   if(op==='close')return modal.close();
   if(op==='queue-settings')return queueSettings.open();
   if(op.startsWith('jq-'))return; // Bound directly inside the settings dialog.
@@ -920,7 +958,7 @@ function click(op,button){
     const entries=t.history.filter(it=>currentCycle(it)&&it.phase===phase);
     return box(db.phases[phase],(phase<=1?details():'')+(phase===0?t.steps.map((s,i)=>pair(db.modeling[i],s)).join(''):'')+entries.map(it=>pair(it.title,it.detail)).join('')+(phase>=3?activeRounds().filter(r=>(r.number===0)===(phase===3)).map(r=>pair(r.version,r.result+' · '+r.decision)).join(''):''))
   }
-  if(op==='menu')return box('任务操作',`<div class="menu">${btn('details','查看模型与端口','board')+btn('history','查看工作记录','list')+(t.phase>=2?btn('config','查看优化配置','settings'):'')+(t.mode==='active'&&t.phase!==5?(pendingJob()?'':btn('direction','调整方向','edit'))+(t.phase>=1&&!pendingJob()?btn('return','退回建模','sync'):'')+(!pendingJob()&&!t.trial.length?btn('finish','结束并归档','check'):''):'')+btn('export','导出完整记录 JSON','save')+btn('deleteTask','删除任务','trash','danger')}</div>`);
+  if(op==='menu')return box('任务操作',`<div class="menu">${btn('details','查看模型与端口','board')+btn('history','查看工作记录','list')+(t.phase>=2?btn('config','查看优化配置','settings'):'')+(t.mode==='active'&&t.phase!==5?(pendingJob()?'':btn('direction','调整方向','edit'))+(t.phase>=1&&!pendingJob()?btn('return','退回建模','sync'):'')+(!pendingJob()&&!t.trial.length?btn('finish','结束并归档','check'):''):'')+reportButton()+btn('export','导出完整记录 JSON','save')+btn('deleteTask','删除任务','trash','danger')}</div>`);
   if(op==='decisions')return box('原判定与配置重评',decisions());
   if(op==='details')return box('模型与端口',details());
   if(op==='config')return box('当前配置',configPanel()+pair('当前文件',c.path)+pair('确认快照',t.frozen));
@@ -1025,8 +1063,10 @@ async function watch(){
         db.queue=fresh.queue;
         if(caseDesk.active)updateQueue()
       }
-      if(JSON.stringify(db.optimizations)!==JSON.stringify(fresh.optimizations)){
+      if(JSON.stringify(db.optimizations)!==JSON.stringify(fresh.optimizations)||
+          JSON.stringify(db.resultStorage)!==JSON.stringify(fresh.resultStorage)){
         db.optimizations=fresh.optimizations;
+        db.resultStorage=fresh.resultStorage;
         if(caseDesk.active)optimizationDesk.update()
       }
     }

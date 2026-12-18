@@ -23,14 +23,16 @@ with patch.object(sys, "path", [str(HERE), str(HERE.parent), *sys.path]):
 
 class CurveQueue(Fake):
     """从派发包实际内容生成 .s4p，模拟登记成功后响应丢失。"""
-    def __init__(self):
+    def __init__(self, mode="mock"):
         super().__init__()
+        self.mode = mode
         self.lock = Lock()
         self.curves = {}
+        self.archive_sizes = {}
         self.lose_next = False
 
     def submit(self, archive, **kwargs):
-        assert kwargs["mode"] == "mock"
+        assert kwargs["mode"] == self.mode
         with ZipFile(archive) as z:
             model = json.loads(z.read(kwargs["entry"]))
         assert model["synthetic"] is True
@@ -38,6 +40,7 @@ class CurveQueue(Fake):
         with self.lock:
             job = super().submit(archive, **kwargs)
             self.curves[job["job_id"]] = curve
+            self.archive_sizes[job["job_id"]] = Path(archive).stat().st_size
             job["returned_files"].append(dict(path="curve.s4p", size=len(curve)))
             if self.lose_next:
                 self.lose_next = False
@@ -85,6 +88,41 @@ class OptimizerTests(unittest.TestCase):
         self.tick()
         self.assertEqual((self.current()["best"], self.current()["used"]), ("R1", 0))
         return body
+
+    def assert_retention(self, result):
+        db = self.wb.read()
+        values = db["tasks"][result["id"]]["frozenValues"]
+        for row in result["rounds"]:
+            ticket, jid = row["intentId"], row["jobId"]
+            job = db["queueJobs"][ticket]
+            storage = job["storage"]
+            directory = self.root / "jobqueue" / ticket
+            archive, folder = directory / "input.zip", directory / "result"
+            self.assertEqual(job["outputHashes"]["curve.s4p"], row["curveHash"])
+            self.assertEqual(job["outputHashes"]["_jobqueue_run_summary.json"], row["reportHash"])
+            self.assertEqual(job["archiveHash"], row["archiveHash"])
+            if row["version"] == result["best"]:
+                self.assertEqual(storage["state"], "kept")
+                self.assertEqual(workflow.sha(archive), job["archiveHash"])
+                for path, digest in job["outputHashes"].items():
+                    self.assertEqual(workflow.sha(folder / path), digest)
+                self.assertEqual((folder / "curve.s4p").read_bytes(), self.client.curves[jid])
+            else:
+                self.assertEqual(storage["state"], "removed")
+                returned = self.client.jobs[jid]["returned_files"]
+                self.assertEqual(storage["bytes"], self.client.archive_sizes[jid] + sum(f["size"] for f in returned))
+                self.assertFalse(archive.exists())
+                self.assertFalse(any(p.is_file() for p in folder.rglob("*")))
+            # 无论原文件是否保留，都从队列替身的独立副本核对每一轮的记录。
+            with tempfile.TemporaryDirectory() as tmp:
+                curve = Path(tmp) / "expected.s4p"
+                curve.write_bytes(self.client.curves[jid])
+                expected = opt_curves.evaluate(curve, values, ports=self.plan["ports"])
+                for key in ("main", "high", "mainFreq", "highFreq", "mainOK", "highOK", "curveHash", "samples"):
+                    self.assertEqual(row[key], expected[key])
+        for item in db["optimizations"][result["id"]]["items"]:
+            entry = Path(item["entry"])
+            self.assertEqual(optimizer.digest(optimizer._manifest(entry, result["mode"])), item["projectHash"])
 
     def test_authorization_requires_frozen_version_ports_separate_inputs_and_real_opt_ins(self):
         def authorize(plan, **kwargs):
@@ -168,12 +206,7 @@ class OptimizerTests(unittest.TestCase):
                          [("R1", False, False), ("R2", True, True)])
         for key in ("intentId", "jobId", "curveHash", "projectHash"):
             self.assertEqual(len({r[key] for r in result["rounds"]}), 2)
-        for row in result["rounds"]:
-            result_file = self.root / "jobqueue" / row["intentId"] / "result" / "curve.s4p"
-            values = self.wb.read()["tasks"][self.ident]["frozenValues"]
-            expected = opt_curves.evaluate(result_file, values, ports=self.plan["ports"])
-            for key in ("main", "high", "curveHash"):
-                self.assertEqual(row[key], expected[key])
+        self.assert_retention(result)
         self.assertFalse(set(result) & {"items", "settings", "ticket", "diagnostic"})
         self.assertNotIn("aedt", json.dumps(result))
         task = self.wb.read()["tasks"][self.ident]
@@ -182,6 +215,70 @@ class OptimizerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.request(first)
         self.assertEqual(self.request(second)["state"], "requested")
+
+    def add_worse_trial(self, *, resume):
+        # R1 半径 6，R2 改差至 5，R3 再调至目标 7。真实分支从 TDR 观察版继续。
+        change = self.plan["candidates"][0]
+        entry = Path(change["entry"])
+        model = json.loads(entry.read_bytes())
+        winning = lab.project(entry.parent.parent / "R3", dict(model, version="R3"))
+        for path in (entry, entry.with_suffix(".aedb") / "edb.def"):
+            lab.write_json(path, dict(model, radiusMil=5))
+        change.update(afterMil=5, detail="合成 L2 半径 6 → 5 mil", readback="回读 5 mil，实铜已变")
+        self.plan["candidates"].append(dict(change, version="R3", entry=str(winning), baseVersion=resume,
+                                            beforeMil=5 if resume == "R2" else 6, afterMil=7,
+                                            detail="调至 7 mil", readback="回读 7 mil，实铜已变"))
+
+    def test_losing_round_removed_before_next_submission_then_winner_replaces_baseline(self):
+        self.add_worse_trial(resume="R1")
+        self.start_candidate()
+        for jid, best, state in ((2, "R1", "running"), (3, "R3", "completed")):
+            self.tick()
+            self.client.jobs[jid]["status"] = "SUCCEEDED"
+            self.tick()
+            row = self.current()
+            self.assertEqual((row["best"], row["state"], len(row["rounds"])), (best, state, jid))
+            self.assert_retention(row)
+        self.tick()
+        self.assertEqual(len(self.client.jobs), 3)
+        self.assert_retention(self.current())
+
+    def test_review_protects_unscored_files_then_observation_resumes_from_non_best_source(self):
+        # 仅用内存队列替身和合成输入走人工复核分支。
+        self.client = CurveQueue(mode="real")
+        lab.write_json(self.config, dict(server=self.client.server, allowReal=True))
+        self.add_worse_trial(resume="R2")
+        for change in self.plan["candidates"]:
+            change.update(preview="合成 L2 局部预览", direction="调整反焊盘")
+        plan = dict(self.plan, mode="real", reviewed=True, design="ViaA", setup="Setup1")
+        grant = optimizer.authorize(self.root, self.ident, self.revision, plan, allow_real=True)
+        run = grant["runId"]
+        self.request(dict(action="optimizeRun", id=self.ident, revision=self.revision, runId=run,
+                          ownerId="root", rootId="root", execution="serial"))
+        for jid, best in ((1, "R1"), (2, "R1"), (3, "R3")):
+            self.tick()
+            self.client.jobs[jid]["status"] = "SUCCEEDED"
+            self.tick()
+            pending = optimizer.details(self.root, self.ident)
+            self.assertEqual((pending["state"], len(pending["rounds"])), ("blocked", jid - 1))
+            evidence = pending["awaitReview"]
+            folder = self.root / "jobqueue" / evidence["intentId"]
+            self.tick()
+            self.assertEqual(workflow.sha(folder / "input.zip"), evidence["archiveHash"])
+            self.assertEqual(workflow.sha(folder / "result" / "curve.s4p"), evidence["curveHash"])
+            self.assert_retention(self.current())
+            review = dict(verified=True, converged=True, runId=run, jobId=jid, curveHash=evidence["curveHash"],
+                          dip=False, direction="继续核验", evidence="合成曲线", result="已核对差分回损与时域",
+                          tdrWindow="10–80 ps", tdrOffset=0, tdrRipple=10-jid, flatter=jid == 2)
+            optimizer.review_result(self.root, self.ident, run, review)
+            task = self.wb.read()["tasks"][self.ident]
+            self.assertEqual((task["best"]["version"], self.current()["best"]), (best, best))
+            self.assertEqual(len(task["rounds"]), jid)
+            if jid == 2:
+                self.assertEqual(task["resumeVersion"], "R2")
+                self.assertGreater(task["observation"], 0)
+            self.assert_retention(self.current())
+        self.assertEqual(self.current()["state"], "completed")
 
     def test_first_run_lock_checks_redirects_under_an_existing_parent(self):
         parent = self.root / "optimizations"
@@ -212,6 +309,22 @@ class OptimizerTests(unittest.TestCase):
         left, right = self.wb.act(dict(action="optimizeStatus", ids=[a["id"], b["id"]]))["cases"]
         self.assertEqual((left["state"], left["settled"], left["used"]), ("failed", True, 0))
         self.assertEqual((right["state"], right["best"], right["ownerId"]), ("running", "R1", "right"))
+
+    def test_parallel_cases_keep_separate_winners_with_identical_version_names(self):
+        for label in ("A", "B"):
+            self.request(self.grant(label, child=label))
+        for count in (2, 4):
+            self.tick()
+            self.assertEqual(len(self.client.jobs), count)
+            for job in self.client.jobs.values():
+                job["status"] = "SUCCEEDED"
+            self.tick()
+        rows = optimizer.status(self.root)["cases"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len({r["intentId"] for case in rows for r in case["rounds"]}), 4)
+        for case in rows:
+            self.assertEqual((case["state"], case["best"]), ("completed", "R2"))
+            self.assert_retention(case)
 
     def test_frozen_config_changed_before_dispatch(self):
         self.request(self.grant())

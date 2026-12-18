@@ -24,6 +24,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/index.html": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/report.js": ("report.js", "text/javascript"),
     "/dag.js": ("dag.js", "text/javascript"),
     "/dag.css": ("dag.css", "text/css"),
     "/style.css": ("style.css", "text/css"),

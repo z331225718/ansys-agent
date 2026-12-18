@@ -26,6 +26,7 @@ from project_paths import resolve_project, storage_available, storage_root
 from dag import board_progress, project, STEP_IDS
 from evidence import evidence, require, text
 from scoring import record, regrade, valid_observation
+import result_storage
 
 PHASES = ["初始建模", "人工审模", "配置预检", "第 0 轮基线", "逐轮优化", "交付归档"]
 MODELING = ["局部裁剪", "叠层与材料", "孔径与背钻", "局部电源铜皮", "器件端口", "走线端口", "求解设置"]
@@ -595,10 +596,11 @@ class Workbench:
             dag["detail"] = "快速建模已就绪。交给助手可一次完成叠层到 Validate，随后等待审模。"
         context = dict(caseId=ident, revision=cases.version(db, ident), workspaceRevision=db["revision"],
                        ownsClaim=owns) if scoped else dict(revision=db["revision"], cases=self.case_rows(db))
+        import optimizer
+        context["optimizations"] = optimizer.rows(db, [ident] if scoped else None)
+        context["resultStorage"] = result_storage.view(db, ident if scoped else None)
         if not scoped:
             import via_queue
-            import optimizer
-            context["optimizations"] = optimizer.rows(db)
             context["queue"] = via_queue.dashboard(self.root, db)
         return dict(**context, resourceRoot=str(self.root.resolve()), owner=owner, task=task, config=c, modelPlan=plan,
                     nativePlan=native, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
@@ -676,8 +678,15 @@ class Workbench:
             if op in cases.CONTROL:
                 db.get("claims", {}).pop(ident, None)
         db["revision"] += 1
-        self.write(db)
+        self._save_action(db, task if op == "record" else None)
         return self.state(ident, claim_key=key)
+
+    def _save_action(self, db, scored):
+        if scored:
+            result_storage.schedule(db, scored)
+        self.write(db)
+        if scored:
+            result_storage.sweep(self, db)
 
     def act(self, body):
         require(type(body) is dict and isinstance(body.get("action"), str), "请提供工作台操作")
@@ -785,7 +794,7 @@ class Workbench:
                 return dict(self.state(), removalWarning=warning)
             self.change(task, body, op, self.board_signal_count(db, task))
         db["revision"] += 1
-        self.write(db)
+        self._save_action(db, task if op == "record" else None)
         return self.state()
 
     def remove_records(self, db, body):

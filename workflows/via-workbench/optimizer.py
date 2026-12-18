@@ -17,6 +17,7 @@ import case_control as cases
 import configs
 from evidence import require, evidence
 import scoring
+import result_storage
 from serve import record_lock
 import via_queue
 import workflow
@@ -37,8 +38,10 @@ def digest(obj):
 
 def _brief(p, t):
     row = {key: p[key] for key in PUBLIC}
+    row.update({k: p[k] for k in ("cycle", "frozenHash", "bestOnly", "purgeStaging") if k in p})
     row["used"] = t["used"] if p["state"] not in FINAL else p["used"]
-    row["rounds"] = [{k: r[k] for k in RESULT} for r in p["rounds"]]
+    row["rounds"] = [{k: r[k] for k in (*RESULT, "reportHash", "archiveHash", "adjustment") if k in r}
+                     for r in p["rounds"]]
     if t["mode"] != "active" and p["state"] not in FINAL:
         row.update(state="paused", stage="等待工程师", detail="任务已暂停或接手，请先核实队列")
     return row
@@ -46,8 +49,14 @@ def _brief(p, t):
 
 def rows(db, ids=None):
     plans = db.get("optimizations", {})
-    return [_brief(plans[i], db["tasks"][i]) for i in (ids if ids is not None else plans)
-            if i in plans and i in db["tasks"]]
+    result = [_brief(plans[i], db["tasks"][i]) for i in (ids if ids is not None else plans)
+              if i in plans and i in db["tasks"]]
+    for plan in result:
+        for r in plan["rounds"]:
+            job = db.get("queueJobs", {}).get(r["intentId"], {})
+            if job.get("storage") and job.get("id") == plan["id"]:
+                r["storageState"] = job["storage"]["state"]
+    return result
 
 
 def guard(db, ident, op):
@@ -94,7 +103,7 @@ def _eligible(db, ident, revision):
     return t
 
 
-def authorize(root, ident, revision, plan, *, allow_real=False, project_root=None):
+def authorize(root, ident, revision, plan, *, allow_real=False, project_root=None, purge_staging=False):
     """本机离线授权。冻结全部允许上传的工程清单，不发起网络请求。"""
     manager = via_queue.Manager(root, project_root=project_root)
     config = via_queue.settings(manager.root)
@@ -132,6 +141,7 @@ def authorize(root, ident, revision, plan, *, allow_real=False, project_root=Non
         item["projectHash"] = digest(_manifest(Path(item["entry"]), mode))
     require(len({i["projectHash"] for i in items}) == len(items), "工程包重复，请核对候选")
     p = dict(id=ident, revision=revision, runId=uuid.uuid4().hex, mode=mode, ports=ports, items=items,
+             bestOnly=True, purgeStaging=purge_staging is True,
              state="ready", stage="已授权", detail="等待 DSH 分派", used=0, limit=limit, best="", rounds=[],
              ownerId="", rootId="", execution="", settled=False, ticket="", index=0, settings=config,
              design=design, setup=setup, frozen=t["frozen"], cycle=t["cycleId"], frozenHash=t["frozenHash"])
@@ -208,6 +218,7 @@ def _prepare(t, p):
         t["adjustment"] = workflow.adjustment(item, t["frozenValues"])
     workflow.prepare(t, item)
     grant = dict(projectHash=item["projectHash"], runId=p["runId"], mode=p["mode"], settings=p["settings"],
+                 bestOnly=p.get("bestOnly", False), purgeStaging=p.get("purgeStaging", False),
                  selector=f"{p['design']}:Nominal:{p['setup']}" if p["mode"] == "real" else "")
     t["intent"]["optimization"] = grant
     p.update(ticket=t["intent"]["intentId"], state="running", stage="准备 " + item["version"], detail="等待本机派发")
@@ -235,6 +246,8 @@ def _proof(manager, t, p, row):
     metrics.update(version=item["version"], baseVersion=item["baseVersion"], jobId=job, intentId=ticket,
                    projectHash=item["projectHash"], archiveHash=row["archiveHash"], curve=curves[0],
                    reportHash=bound["queueReportHash"])
+    if p["index"] and p["mode"] == "mock":
+        metrics["adjustment"] = {k: item[k] for k in ("kind", "layer", "beforeMil", "afterMil", "limitMil", "gapMil")}
     return metrics
 
 
@@ -360,6 +373,7 @@ def _advance(manager, ident, run_id, *, review=None):
                      awaitReview=result)
         else:
             _collect(t, p, result, review)
+            result_storage.schedule(db, t, p)
         _save(manager.wb, db)
 
 
@@ -393,10 +407,12 @@ def tick(root, *, client=None, project_root=None):
                         _save(manager.wb, db)
                 return ident
 
-    if not pending:
-        return []
-    with ThreadPoolExecutor(max_workers=min(len(pending), 4)) as pool:
-        return [key for key in pool.map(advance, pending) if key]
+    errors = []
+    if pending:
+        with ThreadPoolExecutor(max_workers=min(len(pending), 4)) as pool:
+            errors = [key for key in pool.map(advance, pending) if key]
+    result_storage.drain(manager)
+    return errors
 
 def retry(root, ident, run_id):
     """重新核对原意图。未知状态由队列层查询，不允许重投。"""
@@ -426,7 +442,9 @@ def review_result(root, ident, run_id, review):
             p.update(state="running")
             _unique_result(db, result)
             _collect(t, p, result, review)
+            result_storage.schedule(db, t, p)
             _save(manager.wb, db)
+    result_storage.drain(manager)
 
 
 def stop(root, ident, run_id, reason):
@@ -450,6 +468,7 @@ def details(root, ident):
     with manager.locked() as db:
         p = db["optimizations"][ident]
         return {**_brief(p, db["tasks"][ident]), "rounds": p["rounds"],
+                "resultStorage": result_storage.view(db, ident),
                 **{k: p.get(k) for k in ("ticket", "frozenHash", "ports", "items", "diagnostic", "awaitReview")}}
 
 
@@ -468,6 +487,8 @@ def main():
             sub.add_argument("--revision", type=int, required=True)
             sub.add_argument("--plan", type=Path, required=True)
             sub.add_argument("--authorize-solve", action="store_true")
+            sub.add_argument("--purge-nonbest-staging", action="store_true",
+                             help="本机已回收非最佳轮后，同时确认交付并清理该作业的 JobQueue 服务端暂存")
         elif op != "details":
             sub.add_argument("--run-id", required=True)
             if op == "review":
@@ -478,7 +499,8 @@ def main():
     root = args.root.resolve()
     if args.op == "authorize":
         authorize(root, args.id, args.revision, json.loads(args.plan.read_bytes()),
-                  allow_real=args.authorize_solve, project_root=args.project_root)
+                  allow_real=args.authorize_solve, project_root=args.project_root,
+                  purge_staging=args.purge_nonbest_staging)
     elif args.op == "review":
         review_result(root, args.id, args.run_id, json.loads(args.evidence.read_bytes()))
     elif args.op == "retry":

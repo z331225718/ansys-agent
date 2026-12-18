@@ -18,7 +18,7 @@ for (const file of ["index.js","client.js","package.json"]) {
 }
 const hostFingerprint = digest.digest("hex").slice(0,12);
 const assets = new Set(["/", "/index.html", "/style.css", "/app.js", "/dag.css", "/dag.js",
-  "/queue-settings.js", "/queue-settings.css",
+  "/queue-settings.js", "/queue-settings.css", "/report.js",
   "/model-inputs.js", "/model-inputs.css", "/geometry.js", "/geometry.css", "/boards.js", "/boards.css", "/api/template", "/api/state", "/api/version"]);
 const actions = new Set(["note", "step", "prepare", "submit", "record", "abort"]);
 const limit = 6 * 1024 * 1024;
@@ -740,8 +740,9 @@ function optRows(response,items) {
        typeof settled!=="boolean"||!Array.isArray(rounds))
       throw new Error("优化回执不一致，请核对计划和在途作业，禁止重派");
     rows.set(id,{id,revision,runId,mode,state,stage,detail,used,limit,best,ownerId,rootId,execution,settled,
-      rounds:rounds.map(({version,jobId,main,high,decision,curveHash,projectHash})=>
-        ({version,jobId,main,high,decision,curveHash,projectHash}))});
+      rounds:rounds.map(({version,jobId,main,high,decision,curveHash,projectHash,storageState})=>
+        ({version,jobId,main,high,decision,curveHash,projectHash,
+          storageState:["kept","pending","protected","removed"].includes(storageState)?storageState:undefined}))});
   }
   return items.map(item=>rows.get(item.id)??{id:item.id,revision:item.revision,state:"unplanned",settled:false});
 }

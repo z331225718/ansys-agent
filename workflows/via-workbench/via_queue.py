@@ -16,6 +16,7 @@ import time
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import capacity
+import result_storage
 import case_control as cases
 import configs
 from evidence import require
@@ -129,14 +130,19 @@ def _check_remote(job, remote):
                 "已登记作业的编号或创建时间变化")
 
 
-def _outputs(folder):
+def _outputs(folder, stamps=None):
     files = {}
     require(folder.resolve() == folder and folder.is_dir(), "结果目录无效")
     for path in folder.rglob("*"):
         require(path.resolve() == path, "结果目录含链接")
         if not path.is_dir():
             require(path.is_file() and path.stat().st_nlink == 1, "结果需要独立文件")
-            files[path.relative_to(folder).as_posix()] = (path.stat().st_size, workflow.sha(path))
+            name = path.relative_to(folder).as_posix()
+            before = result_storage.stamp(path)
+            files[name] = (before[0], workflow.sha(path))
+            require(before == result_storage.stamp(path), "校验期间结果文件已变化")
+            if stamps is not None:
+                stamps[name] = before
     return files
 
 
@@ -151,13 +157,14 @@ def _fetch_verified(client, row, remote, folder):
         fresh = Path(temp) / "verified"
         # fetch always checks the archive and the summary, including on crash recovery.
         client.fetch(row["jobId"], fresh, mode=row["mode"])
-        actual = _outputs(fresh)
+        stamps = {}
+        actual = _outputs(fresh, stamps)
         require({k: val[0] for k, val in actual.items()} == expected, "结果文件与远端清单不匹配")
         if os.path.lexists(result):
-            require(_outputs(result) == actual, "原结果目录与新回读不一致，保留现场待核对")
+            require(_outputs(result, stamps) == actual, "原结果目录与新回读不一致，保留现场待核对")
         else:
             fresh.rename(result)
-        return actual["_jobqueue_run_summary.json"][1], {path: digest for path, (_, digest) in actual.items()}
+        return actual["_jobqueue_run_summary.json"][1], {path: digest for path, (_, digest) in actual.items()}, stamps
 
 
 class Manager:
@@ -248,6 +255,10 @@ class Manager:
                            solverVersion=config["solverVersion"] if mode == "real" else "", demand=demand,
                            entry=entry.name, manifest=manifest, archiveHash=digest, jobId=None, fetched=False,
                            detail="已登记，等待调度器及可用资源", updated=workflow.now(), closed=False)
+                if (grant and grant.get("bestOnly")) or (not grant and mode == "real"):
+                    job.update(bestOnly=True, runId=(grant or {}).get("runId"), cycleId=t["cycleId"],
+                               roundStart=t["roundStart"], archiveStamp=result_storage.stamp(folder / "input.zip"),
+                               purgeStaging=(grant or {}).get("purgeStaging") is True)
                 db.setdefault("queueJobs", {})[ticket] = job
                 self.save(db, task_changed=True)
         return ticket
@@ -329,7 +340,7 @@ class Manager:
         # this idempotent release and the read-only reconciliation.
         capacity.release(self.root, "solve-" + ticket)
         if state == "SUCCEEDED":
-            report_hash, output_hashes = _fetch_verified(client, row, remote, folder)
+            report_hash, output_hashes, stamps = _fetch_verified(client, row, remote, folder)
         with self.locked() as db:
             row = db["queueJobs"][ticket]
             task = db["tasks"][row["id"]]
@@ -339,6 +350,8 @@ class Manager:
             fetched = state == "SUCCEEDED"
             if fetched:
                 row["outputHashes"] = output_hashes
+                if row.get("bestOnly"):
+                    row.update(outputStamps=stamps, outputSizes={k: s[0] for k, s in stamps.items()})
             for event in (bound, task["attempts"][-1]):
                 event.update(queueTerminal=state)
                 if fetched:
@@ -385,6 +398,7 @@ class Manager:
 
     def tick(self, *, dispatch=False):
         with self.locked() as db:
+            result_storage.sweep(self.wb, db)
             tickets = [k for k, row in db.get("queueJobs", {}).items() if not row["closed"]]
         def attempt(ticket):
             try:

@@ -711,6 +711,7 @@ test("loopback panel filters routes and embeds only same-origin UI", async t => 
   assert.equal((await send("/ui/model-inputs.css")).status,200);
   assert.equal((await send("/ui/boards.js")).status,200);
   assert.equal((await send("/ui/queue-settings.js")).status,200);
+  assert.equal((await send("/ui/report.js")).status,200);
   assert.equal((await send("/ui/queue-settings.css")).status,200);
   assert.equal((await send("/ui/api/summary")).status,404);
   const headers = {host:"127.0.0.1:7890","x-via-workbench":"1","content-type":"application/json"};

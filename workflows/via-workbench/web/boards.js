@@ -112,8 +112,11 @@ const boards=(()=>{
       ${field('P/N 单根线宽（选填）','traceWidthMm','留空沿用源板线宽',false,'text',value,
         'inputmode="decimal" autocomplete="off" maxlength="32" aria-describedby="width-hint"')}
       <label>单位<select name="traceWidthUnit"><option>mm</option><option>mil</option></select></label>
-      <output aria-live="polite"></output>
-      <p id="width-hint">填入目标阻抗对应的单根线宽。裁剪前仅修改副本中经过选区的 P/N 走线（Path），两根等宽。焊盘和多边形铜皮不变。</p>
+      <div class="source-width-tools">
+        <button type="button" class="source-width-calc" disabled>根据阻抗计算 · 暂未接入</button>
+        <output aria-live="polite"></output>
+      </div>
+      <p id="width-hint">请手动填写目标阻抗对应的单根线宽。裁剪前仅修改副本中经过选区的 P/N 走线（Path），两根等宽。焊盘和多边形铜皮不变。</p>
     </div>`
   }
   function widthMm(raw,unit){
@@ -136,6 +139,7 @@ const boards=(()=>{
       hint.textContent=value===null?'请输入大于零的十进制线宽。':value&&unit.value==='mil'?widthLabel(value):'';
     }
     input.oninput=unit.onchange=update;
+    // 后续在此绑定 .source-width-calc，确认计算值后回填数值与单位并调用 update()。
     update()
   }
   function handoff(){

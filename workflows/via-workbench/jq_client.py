@@ -1,4 +1,4 @@
-"""JobQueue HTTP 边界。只发一次请求，不做派发决策、重投、回写或远端清理。"""
+"""JobQueue HTTP 边界。每次请求只发一次，派发和清理策略由调用方核验。"""
 from __future__ import annotations
 
 import http.client
@@ -150,14 +150,17 @@ class Client:
         self._token = token
         self._timeout = timeout
 
-    def _request(self, path, *, upload=None, output=None, probe=False):
+    def _request(self, path, *, upload=None, output=None, probe=False, json_body=None):
         # http.client 直连配置的实例，不读取代理、不跟随重定向、不自动重发。
         url = urlsplit(self.server)
         connection = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
         conn = connection(url.hostname, url.port, timeout=min(self._timeout, 5) if probe else self._timeout)
         headers = {"Authorization": "Bearer " + self._token}
         try:
-            if upload is None:
+            if json_body is not None:
+                headers["Content-Type"] = "application/json"
+                conn.request("POST", path, body=json.dumps(json_body).encode(), headers=headers)
+            elif upload is None:
                 conn.request("GET", path, headers=headers)
             else:
                 archive, fields = upload
@@ -267,6 +270,32 @@ class Client:
     def get(self, job_id) -> dict:
         jid = _job_id(job_id)
         return _job(self._request(f"/api/jobs/{jid}").get("job"), jid)
+
+    def username(self) -> str:
+        user = self._request("/api/auth/me").get("user")
+        name = user.get("username") if isinstance(user, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("JobQueue 未返回当前账号")
+        return name
+
+    def ack_purge(self, job_id) -> dict:
+        """仅由 queue_staging 在核对已回收轮次后调用。Master 先清缓存再写回执。"""
+        jid = _job_id(job_id)
+        reply = self._request(f"/api/jobs/{jid}/ack_return",
+                              json_body={"return_status": "PULLED_BY_CLI", "purge_staging": True})
+        return _job(reply.get("job"), jid)
+
+    def return_ack(self, job_id) -> tuple[dict, dict]:
+        jid = _job_id(job_id)
+        detail = self._request(f"/api/jobs/{jid}")
+        events = detail.get("events")
+        if isinstance(events, list):
+            for event in reversed(events):
+                if not isinstance(event, dict):
+                    break
+                if event.get("event") == "RETURN_ACK":
+                    return _job(detail.get("job"), jid), event
+        raise ValueError("JobQueue 未返回交付事件")
 
     def fetch(self, job_id, destination: Path, *, mode) -> dict:
         jid, engine = _job_id(job_id), _engine(mode)

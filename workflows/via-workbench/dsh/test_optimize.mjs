@@ -72,7 +72,7 @@ function fixture(t) {
           events.push("finish "+row.id);
           Object.assign(row,{state:"completed",settled:true,used:1,best:"V1",rounds:[
             {version:"V1",jobId:"J"+row.id,main:1,high:2,decision:"accept",curveHash:"curve",projectHash:"project",
-              privatePath:"sensitive-file"}]});
+              storageState:"kept",privatePath:"sensitive-file"}]});
         }
         return send(selected.reverse());
       }
@@ -137,6 +137,7 @@ test("并发创建独立 Team 任务，子会话实际启动各自计划并等�
     assert.equal(row.execution,"parallel");
     assert.equal(row.rounds[0].jobId,"J"+row.id);
     assert.equal(row.rounds[0].curveHash,"curve");
+    assert.equal(row.rounds[0].storageState,"kept");
     assert.equal(row.rounds[0].projectHash,"project");
   }
   f.restart();
