@@ -1,6 +1,6 @@
 # DSH 1.6 系列单会话串行演练准备与恢复
 
-只看图解可以跳过本附录。复现演练需要 Windows、已安装 1.6.0、1.6.1、1.6.2、1.7.0、1.7.1、1.7.2 或 1.7.3 过孔优化插件的桌面 DSH、原安装目录和已配置好 `.venv` 的 JobQueue 源码。两案均使用本机合成数据和一个 Worker，无需真实 HFSS 求解或 Team 服务。演练脚本自带调度，请勿另开面板调度。
+只看图解可以跳过本附录。复现演练需要 Windows、已安装 1.6.0、1.6.1、1.6.2、1.7.0、1.7.1、1.7.2、1.7.3 或 1.7.4 过孔优化插件的桌面 DSH、原安装目录和已配置好 `.venv` 的 JobQueue 源码。两案均使用本机合成数据和一个 Worker，无需真实 HFSS 求解或 Team 服务。演练脚本自带调度，请勿另开面板调度。
 
 先确认正式任务已收尾，保存工作并完全退出 DSH。打开两个 PowerShell 窗口，**两边都进入原来安装当前版本时的发布目录**，该目录应包含 `.agents` 和 `workflows`。在窗口 B 激活原来安装插件时的 Python 环境。以下命令针对桌面 profile，若安装时自定义过 `--home`，请在窗口 B 的 `$opts` 里也加上同一参数和路径。
 
@@ -27,7 +27,7 @@ $opts = @('--profile','desktop')
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $before = python -B -X utf8 $installer check @opts | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or !$before.installed -or !$before.linked -or !$before.current -or
-    $before.installedVersion -notin @('1.6.0','1.6.1','1.6.2','1.7.0','1.7.1','1.7.2','1.7.3')) { throw '请先核对原插件版本、目录和 Python 环境' }
+    $before.installedVersion -notin @('1.6.0','1.6.1','1.6.2','1.7.0','1.7.1','1.7.2','1.7.3','1.7.4')) { throw '请先核对原插件版本、目录和 Python 环境' }
 $original = $before.service
 $original
 ```
@@ -44,7 +44,7 @@ $lab = Read-Host '窗口 A 的实验目录（不加引号）'
 & {
     $ErrorActionPreference = 'Stop'
     if (Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue) { throw '请完全退出 DSH' }
-    if (!$before.current -or !$original -or $before.installedVersion -notin @('1.6.0','1.6.1','1.6.2','1.7.0','1.7.1','1.7.2','1.7.3')) { throw '先记录原配置' }
+    if (!$before.current -or !$original -or $before.installedVersion -notin @('1.6.0','1.6.1','1.6.2','1.7.0','1.7.1','1.7.2','1.7.3','1.7.4')) { throw '先记录原配置' }
     if ((Split-Path $lab -Leaf) -notmatch '^via-[0-9a-f-]{36}$') { throw '请核对实验目录' }
     $cases = Get-Content -LiteralPath "$lab\cases.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $queue = Get-Content -LiteralPath "$lab\workbench\jobqueue.local.json" -Raw -Encoding UTF8 | ConvertFrom-Json

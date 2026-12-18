@@ -44,6 +44,21 @@ def _layer(name, layers):
     return found[0]
 
 
+def preflight_stackup(aedb, xml, design, version):
+    """只读打开经过摘要核实的副本。先关闭 EDB，再允许启动 AEDT。"""
+    from model_inputs import parse_xml, stackup_counts
+
+    root = parse_xml(xml.read_bytes())
+    with _open(aedb, version, readonly=True) as db:
+        _check(db.active_cell.GetName() == design, "预检的局部 AEDB 设计与裁剪记录不符")
+        signals = list(db.stackup.signal_layers)
+        _check(signals and all(isinstance(name, str) and name.strip() for name in signals)
+               and len(signals) == len(set(signals)), "无法确认局部 AEDB 的导体层，请核对裁剪结果")
+        # 原始 AEDB 可含额外的空气占位层。导入前按导体比较，导入后再核对完整物理层表。
+        counts = stackup_counts(root, len(signals), source="裁剪 AEDB")
+    return dict(aedbSignalCount=len(signals), xml=counts)
+
+
 def _stackup(db, info):
     """使用导入后的层序和材料属性。Outline 之类的图形层不属于物理叠层。"""
     path = Path(info["path"])

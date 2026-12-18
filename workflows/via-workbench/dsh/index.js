@@ -57,15 +57,18 @@ function launchBuild(python,cwd,port,{id,revision,modelInputHash,claimKey}) {
     delete env.VIA_CASE_CLAIM_KEY;
     if(claimKey)env.VIA_CASE_CLAIM_KEY=claimKey;
     const child=spawn(python,args,{cwd,env,windowsHide:true,shell:false,stdio:["ignore","pipe","ignore"]});
-    let tail="",settled=false,drainTimer;
-    const collect=chunk=>{tail=(tail+chunk).slice(-65536)};
+    let pending="",overflow=false,last,settled=false,drainTimer;
+    let phase="active",stageTimer;
+    const check="请用 via_workbench_status 只读核对任务、占位和原生进程，勿重复启动";
     function finish(error,result){
       if(settled)return;
       settled=true;
       clearTimeout(timer);
       clearTimeout(drainTimer);
+      clearTimeout(stageTimer);
       // Keep draining inherited stdout. Never interrupt native project writes.
       child.stdout.off("data",collect);
+      child.unref();
       if(!child.stdout.destroyed){
         child.stdout.resume();
         child.stdout.unref?.();
@@ -74,31 +77,68 @@ function launchBuild(python,cwd,port,{id,revision,modelInputHash,claimKey}) {
       else resolve(result);
     }
     const timer=setTimeout(()=>{
-      finish(new Error("快速建模等待超过 20 分钟。请在任务总控核对占位和原生进程，勿重复启动"));
+      finish(new Error("快速建模等待超过 20 分钟。"+check));
     },20*60*1000);
+    function stage(next){
+      // The supervisor has its own shorter deadlines. A crash cannot be reset by cleanup.
+      if(phase==="crash"||next===phase||!["preflight","stackup","crash","active"].includes(next))return;
+      phase=next;
+      clearTimeout(stageTimer);
+      if(phase==="active")return;
+      const seconds=phase==="crash"?12:75;
+      const label={preflight:"叠层预检",stackup:"叠层导入",crash:"AEDT 意外退出后收尾"}[phase];
+      stageTimer=setTimeout(()=>finish(new Error(`${label}等待超过 ${seconds} 秒。${check}`)),seconds*1000);
+    }
+    function line(raw){
+      if(!raw.trim())return;
+      last=undefined;
+      const progress=raw.startsWith("VIA_STAGE ");
+      if(!progress&&!raw.startsWith("VIA_RESULT "))return;
+      if(claimKey&&raw.includes(claimKey))return;
+      let data;
+      try{
+        data=JSON.parse(raw.slice(raw.indexOf(" ")+1));
+        if(claimKey&&JSON.stringify(data).includes(claimKey))return;
+      }catch{return}
+      if(progress){
+        if(data?.id===id)stage(data.phase);
+        return;
+      }
+      // A complete failure is terminal even if the Python interpreter hangs during shutdown.
+      if(data?.ok===false&&typeof data.error==="string"&&(!("id" in data)||data.id===id))
+        return finish(null,data);
+      last=data;
+    }
+    function collect(chunk){
+      // Retain only a bounded incomplete line. Never treat a suffix of a long log as a receipt.
+      const parts=chunk.split("\n");
+      for(let i=0;i<parts.length&&!settled;i++){
+        if(!overflow){
+          pending+=parts[i];
+          if(pending.length>65536){overflow=true;pending=""}
+        }
+        if(i===parts.length-1)break;
+        if(overflow)last=undefined;
+        else line(pending);
+        pending="";
+        overflow=false;
+      }
+    }
     child.stdout.setEncoding("utf8");
     child.stdout.on("data",collect);
-    child.stdout.once("error",()=>{tail=""});
+    child.stdout.once("error",()=>finish(new Error("快速建模回执通道中断。"+check)));
     child.once("error",()=>{
       finish(new Error("快速建模进程启动或停止异常，请先核对本机任务，勿重复启动"));
     });
     function receipt(code,signal){
       if(settled)return;
-      const last=tail.trimEnd().split("\n").at(-1);
-      try{
-        if(!last.startsWith("VIA_RESULT ")||(claimKey&&last.includes(claimKey)))throw new Error();
-        const result=JSON.parse(last.slice("VIA_RESULT ".length));
-        if(claimKey&&JSON.stringify(result).includes(claimKey))throw new Error();
-        if(result?.ok===false && typeof result.error==="string")return finish(null,result);
-        if(code!==0||result?.ok!==true||result.validated!==true||result.id!==id||
-          !Number.isSafeInteger(result.revision)||result.revision<=revision||
-          typeof result.model!=="string"||!result.model.toLowerCase().endsWith(".aedt"))throw new Error();
-        finish(null,result);
-      }catch{
-        const hex=(code>>>0)>255?` (0x${(code>>>0).toString(16).toUpperCase()})`:"";
-        const reason=signal?`终止信号 ${signal}`:`退出码 ${code}${hex}`;
-        finish(new Error(`建模进程已退出（${reason}），未收到与目标匹配的快速建模回执。请用 via_workbench_status 核对记录，检查任务目录 modeling 下的批次日志和原生进程，勿重复启动`));
-      }
+      if(phase==="crash")return finish(new Error("AEDT 意外退出，未收到失败详情。"+check));
+      if(!overflow&&!pending.trim()&&code===0&&last?.ok===true&&last.validated===true&&last.id===id&&
+         Number.isSafeInteger(last.revision)&&last.revision>revision&&
+         typeof last.model==="string"&&last.model.toLowerCase().endsWith(".aedt"))return finish(null,last);
+      const hex=(code>>>0)>255?` (0x${(code>>>0).toString(16).toUpperCase()})`:"";
+      const reason=signal?`终止信号 ${signal}`:`退出码 ${code}${hex}`;
+      finish(new Error(`建模进程已退出（${reason}），未收到与目标匹配的快速建模回执。请用 via_workbench_status 核对记录，检查任务目录 modeling 下的批次日志和原生进程，勿重复启动`));
     }
     // A descendant can hold the pipe open long after Python exits. Allow queued bytes to arrive.
     child.once("exit",(code,signal)=>{
@@ -424,6 +464,8 @@ export function registerTools(ctx,local) {
         exec.signal?.throwIfAborted();
         // A cancelled chat must not interrupt native file writes after launch.
         const result=await local.build({id:prior.id,revision:prior.revision,modelInputHash:prior.buildHash,...auth});
+        if(result.ok===false)
+          return JSON.stringify({...result,warning:"请用 via_workbench_status 只读核对任务和建模占位，勿重复启动"});
         let after;
         try{after=await read(exec.agent,prior.caseId)}
         catch{return JSON.stringify({...result,warning:"工作台回读失败，请重新读取状态，勿重复启动"})}

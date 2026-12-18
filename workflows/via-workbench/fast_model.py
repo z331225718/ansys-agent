@@ -48,6 +48,8 @@ def plan(task, inputs):
     kind = values.get("component", {}).get("kind")
     if kind and kind not in ("bga", "bump"):
         return no("请在第 5 步选择 BGA 焊球或 Bump 凸点")
+    if task.get("stackupFile") and inputs and inputs.get("issues", {}).get("stackup"):
+        return no("；".join(inputs["issues"]["stackup"]))
     if not kind or not inputs or not inputs["ready"] or not task.get("modelInputHash") or not task.get("stackupFile"):
         return no("请补齐建模参数并上传叠层 XML")
     if values["copper"]["mode"] != "keep":
@@ -161,26 +163,41 @@ def build(t, out, mark):
     return supervise({k: t[k] for k in fields if k in t}, out, mark)
 
 
+def _import_stackup(app, stackup, expected_sha, watch):
+    watch.step("导入叠层", "stackup")
+    editor = app.modeler.oeditor
+    require(digest(stackup) == expected_sha, "预检后叠层文件发生变化，已停止导入")
+    # 取得编辑器也可能阻塞在 RPC 上。恢复时先确认本阶段仍有效。
+    watch.check_deadline()
+    require(editor.ImportStackupXML(str(stackup)) is not False, "叠层导入失败")
+    watch.step("核对叠层材料", "active")
+
+
 def native_build(t, out, watch):
     from board_jobs import prepare_native_runtime
     watch.step("初始化 PyAEDT", "prepare")
     runtime = prepare_native_runtime(out.parents[3], desktop=True)
     import fast_edb
+
+    watch.step("准备建模副本", "prepare")
+    source, xml = sources(t, out.parent.parent)
+    project = out / "Initial.aedt"
+    db = project.with_suffix(".aedb")
+    stackup = out / "stackup.xml"
+    db.mkdir()
+    for src, dst, sha in [(source / "edb.def", db / "edb.def", t["cut"]["aedbSha256"]),
+                          (xml, stackup, t["stackupFile"]["sha256"])]:
+        shutil.copyfile(src, dst)
+        require(digest(dst) == sha, "复制期间输入发生了变化")
+    watch.step("只读核对裁剪板与 XML 导体层数", "preflight")
+    preflight = fast_edb.preflight_stackup(db, stackup, t["design"], VERSION)
+    watch.step("载入器件与走线端口", "prepare")
     import fast_ports
     import fast_setup
     from ansys.aedt.core import Hfss3dLayout, settings
     from ansys.aedt.core import desktop as desktop_api
     settings.aedt_log_file = str((runtime or out) / "desktop.log")
 
-    watch.step("准备建模副本", "prepare")
-    source, xml = sources(t, out.parent.parent)
-    project = out / "Initial.aedt"
-    db = project.with_suffix(".aedb")
-    db.mkdir()
-    for src, dst, sha in [(source / "edb.def", db / "edb.def", t["cut"]["aedbSha256"]),
-                          (xml, out / "stackup.xml", t["stackupFile"]["sha256"])]:
-        shutil.copyfile(src, dst)
-        require(digest(dst) == sha, "复制期间输入发生了变化")
     watch.step("启动 AEDT " + VERSION, "startup")
     desktop = watch.launch(desktop_api, VERSION)
     pid = int(desktop.aedt_process_id)
@@ -208,9 +225,7 @@ def native_build(t, out, watch):
         app = Hfss3dLayout(project=str(db), version=VERSION, new_desktop=False,
                            non_graphical=True, aedt_process_id=pid)
         check(app)
-        watch.step("导入叠层", "active")
-        editor = app.modeler.oeditor
-        require(editor.ImportStackupXML(str(out / "stackup.xml")) is not False, "叠层导入失败")
+        _import_stackup(app, stackup, t["stackupFile"]["sha256"], watch)
         solder = app.oproject.GetDefinitionManager().GetManager("Material").GetData("solder")
         require(solder and "conductivity" in str(list(solder)).lower(), "未找到 solder 的电导率")
         watch.step("保存并关闭叠层工程", "active")
@@ -258,7 +273,7 @@ def native_build(t, out, watch):
     details = [saved["stackup"], saved["drill"], saved["copper"],
                saved["component"] + "。" + ports["component"], ports["trace"],
                saved["setupReadback"]["setup"] + f"。重开 Validate 通过，{len(messages)} 条提示，未求解"]
-    return dict(details=details, edb=saved, ports=ports, bundle=bundle, setup=setup,
+    return dict(details=details, edb=saved, ports=ports, bundle=bundle, setup=setup, stackupPreflight=preflight,
                 messages=messages, validated=True, solved=False)
 
 
@@ -364,7 +379,7 @@ def main():
         key = os.environ.pop("VIA_CASE_CLAIM_KEY", None)
         result = run(args.port, args.id, args.revision, args.hash, claim_key=key)
     except Exception as exc:
-        result = dict(ok=False, error=str(exc))
+        result = dict(ok=False, id=args.id, error=str(exc))
     print("VIA_RESULT " + json.dumps(result, ensure_ascii=True), flush=True)
     return 0 if result["ok"] else 1
 

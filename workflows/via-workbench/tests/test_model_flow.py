@@ -174,6 +174,32 @@ class ModelFlowTests(unittest.TestCase):
         return self.act("boardTarget", boardId="b1", name="板端", refdes=refdes, interface=interface,
                         p="TX_P", n="TX_N", pPin="A1", nPin="A2", bbox=[0, 0, 4, 4])
 
+    def test_stackup_uses_board_index_and_rejects_bad_replacement_atomically(self):
+        # 旧板记录只有带摘要的 index.json，板记录上未缓存 layers。
+        self.board_target()
+        raw = STACKUP.replace(b'L1', b'L01').replace(
+            b'</Layers>', b'<Layer Name="D" Type="dielectric"/><Layer Name="Edge" Type="outline"/></Layers>')
+        state = self.act("stackupUpload", **upload(raw))
+        plan = state["modelPlan"]
+        self.assertEqual(plan["boardSignalCount"], 1)
+        self.assertEqual(plan["stackupCounts"], dict(entries=3, signal=1, dielectric=1))
+        attachment = Path(state["task"]["stackupFile"]["path"])
+        config = Path(plan["xmlPath"])
+        original = (self.wb.file.read_bytes(), config.read_bytes(), set(attachment.parent.iterdir()))
+        wrong = raw.replace(b'Type="dielectric"', b'Type="signal"')
+        with self.assertRaisesRegex(ValueError, "导体层数不匹配"):
+            self.act("stackupUpload", **upload(wrong))
+        self.assertEqual((self.wb.file.read_bytes(), config.read_bytes(), set(attachment.parent.iterdir())), original)
+        self.assertEqual(attachment.read_bytes(), raw)
+
+    def test_board_with_unverifiable_index_cannot_skip_layer_check(self):
+        self.board_target()
+        index = self.project / "boards" / "b1" / "import1" / "index.json"
+        index.write_bytes(index.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "无法确认.*导体层数"):
+            self.act("stackupUpload", **upload())
+        self.assertFalse(self.wb.state()["task"].get("stackupFile"))
+
     def test_connector_target_keeps_identity_across_port_selection_and_handoff(self):
         initial = self.board_target(refdes="J13", interface="连接器")
         self.assertNotIn("component", initial["modelPlan"]["readyKeys"])

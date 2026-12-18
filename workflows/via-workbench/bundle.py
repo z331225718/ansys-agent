@@ -37,6 +37,8 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
+**1.7.4** [叠层导入预检](workflows/via-workbench/README.md#叠层导入预检)核对源板、裁剪副本与 XML 的导体层数。DSH 收到明确失败会立即返回。预检、导入或崩溃后等待超时，请先核对进程和工程锁。请完整升级桌面插件并重启 DSH。
+
 **1.7.3** [走线端口选边](workflows/via-workbench/README.md#走线端口选边)按裁剪边上的局部直段判断，支持板内转弯、倒角与焊盘圆弧。切口不合适时，先根据报错核对网络和图层，再调整裁剪框。
 
 **1.7.2** 快速建模独立监视 AEDT 启动、进程退出和回执，异常时报告阶段并保留诊断。旧版本卡住时可在本包运行[只读诊断](workflows/via-workbench/README.md#建模中断诊断)，无需先安装或重新建模。

@@ -23,7 +23,9 @@ class BuildFailure(RuntimeError):
 
 
 # PyAEDT 默认启动等待 120 秒。母进程另行限时，以防 DLL 阻塞或退出清理挂住。
-LIMITS = dict(prepare=120, startup=135, closing=45, finished=20)
+LIMITS = dict(prepare=120, preflight=60, startup=135, stackup=60, closing=45, finished=20)
+DESKTOP_PHASES = ("startup", "active", "stackup", "edb")
+STACKUP_PHASES = ("preflight", "stackup")
 STEP_SECONDS = 300
 TOTAL_SECONDS = 810  # 另有最长 300 秒排队，给宿主 20 分钟上限留出回读时间。
 EXIT_GRACE = 8
@@ -35,13 +37,22 @@ class NativeWatch:
     def __init__(self, root, key, send):
         self.root, self.key, self.send = root, key, send
         self.phase = "prepare"
+        self.changed = time.monotonic()
         self.pid = None
         self.process = None
 
-    def step(self, name, phase):
-        self.phase = phase
-        if phase in ("active", "edb") and self.process and self.process.poll() is not None:
+    def check_deadline(self):
+        if self.phase in STACKUP_PHASES and time.monotonic() - self.changed >= LIMITS[self.phase]:
+            # 即使原生调用在监督超时后恢复，也不能再启动 AEDT 或继续后面的建模步骤。
+            raise TimeoutError("叠层操作已超时，停止后续建模")
+        if self.phase in DESKTOP_PHASES and self.process and self.process.poll() is not None:
             raise RuntimeError(f"AEDT 进程 {self.pid} 已退出")
+
+    def step(self, name, phase):
+        if phase != "closing":
+            self.check_deadline()
+        self.phase = phase
+        self.changed = time.monotonic()
         try:
             self.send("step", [name, phase])
         except BrokenPipeError:
@@ -68,7 +79,7 @@ class NativeWatch:
             # 只有刚启动的 AEDT 确已退出且其客户端仍卡在启动或 RPC 时，
             # 才让这个一次性 Python 自行结束。绝不打断独立 EDB 写入或终止 AEDT。
             time.sleep(3)
-            if self.phase in ("startup", "active"):
+            if self.phase in ("startup", "active", "stackup"):
                 os._exit(71)
 
     def launch(self, api, version):
@@ -173,12 +184,12 @@ def _save(out, state):
         pass
 
 
-def _monitor(proc, events, out, mark):
+def _monitor(proc, events, out, mark, notify=None):
     start = changed = time.monotonic()
     state = dict(step="准备建模副本", phase="prepare")
     phase = "prepare"
     error = result = dead = ended = None
-    eof = mismatch = False
+    eof = mismatch = crashed = False
     _save(out, state)
     while True:
         try:
@@ -191,9 +202,12 @@ def _monitor(proc, events, out, mark):
         elif event == "desktop":
             state["desktopPid"] = data
         elif event == "step":
+            previous = phase
             name, phase = data
             changed = now
-            if phase in ("closing", "closed") and "exitCode" not in state:
+            if notify and not crashed and (phase in STACKUP_PHASES or previous in STACKUP_PHASES):
+                notify(phase if phase in STACKUP_PHASES else "active")
+            if phase in ("closing", "closed") and not crashed:
                 dead = None  # 已收到正常关机通知，最终独立回读无需存活的桌面进程。
             if phase == "closing":
                 state["lastOperation"] = state["step"]
@@ -202,7 +216,8 @@ def _monitor(proc, events, out, mark):
         elif event == "crash":
             state["exitCode"] = data
             state["desktopExitCode"] = data
-            dead = now
+            if dead is None:
+                dead = now
         elif event == "mismatch":
             mismatch = True
         elif event in ("result", "error"):
@@ -215,6 +230,15 @@ def _monitor(proc, events, out, mark):
             error, mismatch = "建模通信中断，" + data, True
         elif event == "eof":
             eof = True
+        pid = state.get("desktopPid")
+        if pid and dead is None and phase in DESKTOP_PHASES and _gone(pid):
+            dead = now
+        # 正常退出时可能还有排队的 closing 消息。只在明确收到崩溃事件，
+        # 或 PID 已消失且通道持续静默时，才给宿主发不可撤销的崩溃通知。
+        if not crashed and (event == "crash" or (not event and dead is not None and now - dead >= 1)):
+            crashed = True
+            if notify:
+                notify("crash")
         if event:
             _save(out, state)
         code = proc.poll()
@@ -222,27 +246,26 @@ def _monitor(proc, events, out, mark):
             ended = ended or now
             if eof or (not event and now - ended >= 1):
                 break
-        pid = state.get("desktopPid")
-        if pid and not dead and phase in ("startup", "active", "edb") and _gone(pid):
-            dead = now
-        if dead and now - dead >= EXIT_GRACE:
+        if dead is not None and now - dead >= EXIT_GRACE:
             error = f"AEDT {pid} 已意外退出，原生建模进程尚未收尾"
             break
         if now - changed >= LIMITS.get(phase, STEP_SECONDS) or now - start >= TOTAL_SECONDS:
             error = "原生进程收尾超时" if phase == "finished" else "原生调用等待超时"
+            if phase in STACKUP_PHASES:
+                error += f"（本阶段上限 {LIMITS[phase]} 秒），请核对源板和 XML 导体层数及原生进程，勿重复启动"
             break
 
     pid = state.get("desktopPid")
     worker_pid = state.get("workerPid")
     unknown = (mismatch or code is None or not eof or
                (worker_pid and not _gone(worker_pid)) or
-               (not pid and state["phase"] != "prepare") or
+               (not pid and state["phase"] not in ("prepare", "preflight")) or
                (pid and not _gone(pid)) or (out / "Initial.aedt.lock").exists())
     if code is not None:
         state["workerExitCode"] = code
     if "exitCode" in state:
         error = f"AEDT {pid} 意外退出，退出码 {_code(state['exitCode'])}"
-    elif state["phase"] in ("startup", "active", "edb") and pid and _gone(pid):
+    elif crashed or (state["phase"] in DESKTOP_PHASES and pid and _gone(pid)):
         error = f"AEDT {pid} 已意外退出" + (f"，{error}" if error else "")
     if not unknown and code == 0 and not error and state["phase"] == "closed" and isinstance(result, dict):
         _save(out, dict(state, phase="done"))
@@ -262,6 +285,10 @@ def _monitor(proc, events, out, mark):
 
 
 def supervise(task, out, mark):
+    def notify(phase):
+        # 仅监督进程输出固定的阶段与任务编号。原生标准输出始终留在 native.log。
+        print("VIA_STAGE " + json.dumps(dict(id=task["id"], phase=phase)), flush=True)
+
     request = json.dumps(dict(task=task, out=str(out), supervisor=os.getpid()), allow_nan=False).encode()
     env = os.environ.copy()
     for name in ("VIA_JOBQUEUE_TOKEN", "VIA_CASE_CLAIM_KEY", "PYAEDT_DESKTOP_PORT", "PYAEDT_DOC_GENERATION",
@@ -274,7 +301,7 @@ def supervise(task, out, mark):
     try:
         events = queue.Queue()
         threading.Thread(target=_exchange, args=(proc, request, events), daemon=True).start()
-        return _monitor(proc, events, out, mark)
+        return _monitor(proc, events, out, mark, notify)
     except (DesktopUnconfirmed, BuildFailure):
         raise
     except BaseException as exc:

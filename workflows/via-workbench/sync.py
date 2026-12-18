@@ -103,7 +103,8 @@ def summary(state):
     if state.get("modelPlan"):
         info.update({k: t.get(k) for k in ("modelInputs", "modelInputsSha256", "stackupFile", "modelInputHash")})
         info["modelPlan"] = {k: state["modelPlan"][k] for k in
-                             ("ready", "readyKeys", "nextKey", "issues", "xmlPath")}
+                             ("ready", "readyKeys", "nextKey", "issues", "xmlPath", "boardSignalCount", "stackupCounts")
+                             if k in state["modelPlan"]}
     info.update(_comparison(t))
     def same_cycle(entry):
         return entry.get("cycleId", 1) == t.get("cycleId", 1)

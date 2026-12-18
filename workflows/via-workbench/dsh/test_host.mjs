@@ -89,10 +89,14 @@ test("DSH tools share the active DAG and require a matching read in the same age
   assert.equal(after.dag.currentStep,"model.stackup");
   const ui = JSON.parse((await local.call("/api/state")).body);
   assert.equal(ui.dag.currentStep,after.dag.currentStep);
-  const attachment = await local.call("/api/action",Buffer.from(JSON.stringify({
+  const uploadStackup = layer=>local.call("/api/action",Buffer.from(JSON.stringify({
     action:"stackupUpload",id:after.id,revision:after.revision,filename:"layers.xml",
-    data:Buffer.from('<Stackup><Layers><Layer Name="L2"/></Layers></Stackup>').toString('base64')
+    data:Buffer.from(`<Stackup><Layers>${layer}</Layers></Stackup>`).toString('base64')
   })));
+  const incomplete = await uploadStackup('<Layer Name="L2"/>');
+  assert.equal(incomplete.status,400);
+  assert.match(incomplete.body.toString(),/Type/);
+  const attachment = await uploadStackup('<Layer Name="L2" Type="conductor"/>');
   assert.equal(attachment.status,200);
   const ready = await read();
   assert.equal(ready.modelInputs.stackup.file,"layers.xml");
@@ -165,6 +169,25 @@ test("build requires an up-to-date read and does not duplicate a native run", as
   assert.equal(calls,1);
 });
 
+test("明确的失败直接返回，不再阻塞于工作台回读",async ()=>{
+  const registry=new Map(),exec={agent:{}};
+  const args={id:"123456789abcde",revision:4,modelInputHash:"a".repeat(64)};
+  let reads=0;
+  registerTools({tools:{register(tool){registry.set(tool.name,tool)}}},{
+    async summary(){
+      reads++;
+      return {...args,mode:"active",dag:{current:"model"},nativePlan:{available:true}};
+    },
+    async build(){return {ok:false,error:"叠层导入失败"}}
+  });
+  await registry.get("via_workbench_status").execute({},exec);
+  const result=JSON.parse(await registry.get("via_workbench_build").execute(args,exec));
+  assert.equal(reads,2);
+  assert.equal(result.error,"叠层导入失败");
+  assert.match(result.warning,/via_workbench_status.*只读.*勿重复启动/);
+  await assert.rejects(registry.get("via_workbench_build").execute(args,exec),/先在同一会话/);
+});
+
 async function stubBuilder(t,script){
   const root=await mkdtemp(join(tmpdir(),"via test "));
   const dir=join(root,"workflows","via-workbench");
@@ -206,6 +229,92 @@ test("native subprocess uses the service port and only accepts the final matchin
   assert.equal((await run(2)).error,"原生校验失败");
   assert.equal((await run(6)).validated,true);
   for(const rev of [3,4,5,7,8])await assert.rejects(run(rev),/建模回执/);
+});
+
+test("叠层阶段和崩溃有独立等待上限，失败回执无需等 Python 退出，后台进程不被杀掉",async t=>{
+  const {local,dir}=await stubBuilder(t,`
+import json, sys, time
+from pathlib import Path
+args=dict(zip(sys.argv[1::2],sys.argv[2::2]))
+rev=int(args["--revision"])
+def stage(phase, ident=args["--id"]):
+    return "VIA_STAGE "+json.dumps(dict(id=ident,phase=phase))
+def split(line):
+    print(line[:6],end="",flush=True)
+    time.sleep(.02)
+    print(line[6:],flush=True)
+split(stage(["", "preflight", "stackup", "crash", "crash"][rev]))
+if rev==2:
+    print(stage("active","b"*14))
+    print(stage("stackup"))
+if rev==3:
+    print(stage("active"))
+    print(stage("stackup"))
+if rev==4:
+    split("VIA_RESULT "+json.dumps(dict(ok=False,error="叠层导入中断"),ensure_ascii=False))
+flag=Path(str(rev))
+deadline=time.monotonic()+4
+while not flag.exists() and time.monotonic()<deadline:
+    time.sleep(.02)
+flag.with_suffix(".done").write_text("released" if flag.exists() else "expired")
+`);
+  const timers=[],original=globalThis.setTimeout;
+  t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>{
+    if(ms===75000||ms===12000){timers.push(ms);ms=250}
+    return original(fn,ms,...args);
+  });
+  for(const revision of [1,2,3,4]){
+    const flag=join(dir,String(revision));
+    try{
+      const run=local.build({id:"123456789abcde",revision,modelInputHash:"9".repeat(64)});
+      if(revision===4)assert.equal((await run).error,"叠层导入中断");
+      else await assert.rejects(run,[null,/叠层预检.*75 秒.*只读.*勿重复启动/,
+        /叠层导入.*75 秒.*只读.*勿重复启动/,/AEDT 意外退出.*12 秒.*只读.*勿重复启动/][revision]);
+    }finally{
+      await writeFile(flag,"stop");
+      let state;
+      for(let i=0;i<100&&!state;i++){
+        await sleep(30);
+        state=await readFile(flag+".done","utf8").catch(()=>"");
+      }
+      assert.equal(state,"released","必须先返回工具结果并让原生进程自行结束");
+    }
+  }
+  assert.deepEqual(timers,[75000,75000,12000,12000]);
+});
+
+test("只处理本任务的完整阶段行，恢复普通阶段可长时间执行，崩溃后不得报成功",async t=>{
+  const {local}=await stubBuilder(t,`
+import json, sys, time
+args=dict(zip(sys.argv[1::2],sys.argv[2::2]))
+rev=int(args["--revision"])
+def stage(phase, ident=args["--id"]):
+    return "VIA_STAGE "+json.dumps(dict(id=ident,phase=phase))
+success="VIA_RESULT "+json.dumps(dict(ok=True,id=args["--id"],revision=rev+1,validated=True,model="ok.aedt"))
+if rev==1:
+    print("\\n".join([stage("preflight"),stage("active"),stage("stackup"),stage("active")]))
+    print(stage("crash","b"*14))
+    print("x"*70000+stage("crash"))
+    print("VIA_RESULT "+json.dumps(dict(ok=False,id="b"*14,error="other")))
+    print("VIA_RESULT "+json.dumps(dict(ok=False,error="incomplete")),end="",flush=True)
+    time.sleep(.04)
+    print("invalid")
+    time.sleep(.25)
+elif rev==2:
+    print(stage("crash"))
+    print(stage("active"))
+print(success,flush=True)
+if rev==3:
+    time.sleep(.1)
+    sys.exit(9)
+`);
+  const original=globalThis.setTimeout;
+  t.mock.method(globalThis,"setTimeout",(fn,ms,...args)=>
+    original(fn,ms===75000||ms===12000?140:ms,...args));
+  const run=revision=>local.build({id:"123456789abcde",revision,modelInputHash:"9".repeat(64)});
+  assert.equal((await run(1)).validated,true);
+  await assert.rejects(run(2),/AEDT 意外退出.*勿重复启动/);
+  await assert.rejects(run(3),/退出码 9/);
 });
 
 test("建模进程退出后即使后代持有 stdout 也能返回异常或校验完整回执",async t=>{

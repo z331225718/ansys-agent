@@ -101,9 +101,12 @@ const modelInputs=(()=>{
       <div role="group" aria-label="查看各步参数">${items}</div></div>`
   }
   function stackup(active){
-    const f=t.stackupFile;
+    const f=t.stackupFile, {boardSignalCount:board,stackupCounts:xml}=db.modelPlan;
+    const counts=[board?`源板导体 ${esc(board)} 层`:'',
+      xml?`XML 导体 ${esc(xml.signal)} 层 · 介质 ${esc(xml.dielectric)} 层`:''].filter(Boolean);
     return `<section class="mi-upload">${active?btn('mi-stackup','导入叠层 XML','upload','primary'):''}
-      <p>${f?'已上传 '+esc(f.name)+(f.layerCount?' · '+esc(f.layerCount)+' 层':''):'请选择叠层文件。建模配置只保存文件名。'}</p>
+      <p>${f?'已上传 '+esc(f.name):'请选择叠层文件。建模配置只保存文件名。'}</p>
+      ${counts.length?`<p>${counts.join(' · ')}</p>`:''}
       ${f?`<details><summary>文件摘要与位置</summary>${pair('SHA-256',f.sha256)+pair('任务副本',f.path)}</details>`:''}</section>`
   }
   function pager(active){

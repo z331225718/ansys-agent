@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**1.7.3 · 走线端口选边**　[下载离线包](downloads/HFSS-Via-Workbench-1.7.3.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**1.7.4 · 叠层导入预检**　[下载离线包](downloads/HFSS-Via-Workbench-1.7.4.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+上传 XML 时按任务所属板次比对导体层数，快速建模还会在启动 AEDT 前只读检查裁剪副本。旧附件自动复核。导入无响应和 AEDT 意外退出均有独立等待上限。详见[叠层导入预检](workflows/via-workbench/README.md#叠层导入预检)。
+
+**1.7.3 · 走线端口选边**
 
 旧版提示「出线轮廓复杂」时，先检查[裁剪边上的 P/N 出口](workflows/via-workbench/README.md#走线端口选边)。只要切口符合要求，走线在板内转弯、倒角或接入圆弧焊盘时也可沿用原裁剪。
 

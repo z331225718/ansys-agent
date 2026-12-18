@@ -22,11 +22,13 @@ from project_paths import storage_root
 STEPS = frozenset((
     "初始化 PyAEDT", "连接 AEDT", "载入器件与走线端口",
     "等待本机建模资源，请在任务总控查看容量", "准备建模副本", "启动 AEDT 2026.1", "打开局部副本",
-    "导入叠层", "保存并关闭叠层工程", "写入并复核深孔、背钻和焊球", "重开工程设置端口",
+    "只读核对裁剪板与 XML 导体层数", "导入叠层", "核对叠层材料", "保存并关闭叠层工程",
+    "写入并复核深孔、背钻和焊球", "重开工程设置端口",
     "设置器件端、双 Edge 走线端和差分对", "应用求解设置", "保存端口与求解设置",
     "重开复核端口、求解设置并执行 Validate", "关闭 AEDT", "独立回读最终 AEDB", "完成重开检查",
 ))
-PHASES = frozenset(("prepare", "startup", "active", "edb", "closing", "closed", "done", "failed", "unknown"))
+PHASES = frozenset(("prepare", "preflight", "startup", "active", "stackup", "edb", "closing", "closed",
+                    "done", "failed", "unknown"))
 BATCH = re.compile("[a-f0-9]{12}")
 
 

@@ -262,6 +262,29 @@ class ModelInputs(unittest.TestCase):
         self.assertIn("stackup", self.plan()["readyKeys"])
         self.reject(upload(stack.replace(b'xmlns=""', b'xmlns="urn:unrelated"'), "stackupUpload"))
 
+    def test_stackup_counts_only_conductors_against_board(self):
+        entries = ['<Layer Name="Mask" Type="dielectric"/>']
+        for i in range(1, 35):
+            kind = "Conductor" if i % 2 else "SIGNAL"
+            entries += [f'<Layer Name="L{i:02}" Type="{kind}"/>', f'<Layer Name="D{i}" Type="Dielectric"/>']
+        entries.append('<Layer Name="Outline" Type="outline"/>')
+        for namespace in ("", ' xmlns=""'):
+            root = ET.fromstring(f'<Control xmlns="http://www.ansys.com/control"><Stackup{namespace}>'
+                                 f'<Layers>{"".join(entries)}</Layers></Stackup></Control>')
+            with self.subTest(namespace=namespace):
+                for expected in (34, None):
+                    self.assertEqual(mi.stackup_counts(root, expected), dict(entries=70, signal=34, dielectric=35))
+                for expected in (33, 35, 70):
+                    with self.assertRaisesRegex(ValueError, "导体层数不匹配"):
+                        mi.stackup_counts(root, expected)
+
+    def test_stackup_invalid_layer_map_cannot_be_uploaded(self):
+        conductor = '<Layer Name="L1" Type="conductor"/>'
+        for layers in ('<Layer Name="L1"/>', '<Layer Name="D" Type="dielectric"/>',
+                       conductor * 2, conductor + '</Layers><Layers><Layer Name="L2" Type="signal"/>'):
+            with self.subTest(layers=layers):
+                self.reject(upload(f'<Stackup><Layers>{layers}</Layers></Stackup>', "stackupUpload"))
+
     def test_stackup_cannot_be_forged_or_redirected(self):
         self.save("stackup", file="expected.xml")
         self.reject(upload(STACK, "stackupUpload"))

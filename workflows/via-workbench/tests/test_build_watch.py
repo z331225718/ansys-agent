@@ -1,4 +1,6 @@
 """在独立进程复现 gRPC 等待、异常退出和正常收尾，不加载 Ansys。"""
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -31,6 +33,9 @@ def simulate(t, out, watch):
     mode = t['design']
     if mode == 'python':
         os._exit(29)
+    if mode == 'preflight':
+        watch.step('只读核对裁剪板与 XML 导体层数','preflight')
+        raise ValueError('导体层数不匹配，裁剪 AEDB 4 层，XML 6 层')
     watch.step('启动 AEDT 2026.1','startup')
     if mode == 'unknown':
         raise RuntimeError("启动状态未知")
@@ -57,6 +62,9 @@ def simulate(t, out, watch):
         watch.step('独立回读最终 AEDB','closed')
         return dict(validated=True, solved=False, sample='长回读'*60000)
     if mode == 'locked':
+        (out/'Initial.aedt.lock').touch()
+    if mode == 'stackup':
+        watch.step('导入叠层','stackup')
         (out/'Initial.aedt.lock').touch()
     if mode == 'edb':
         watch.step('写入并复核深孔、背钻和焊球','edb')
@@ -119,6 +127,86 @@ class BuildWatchTests(unittest.TestCase):
         self.assertEqual(row["desktopPid"], state["desktopPid"])
         self.assertTrue((self.out / "Initial.aedt.lock").exists())
         self.assertTrue((self.out.parent / "build.lock").exists())
+
+    def test_stackup_crash_unblocks_host_during_hung_rpc_and_keeps_lock(self):
+        start = time.monotonic()
+        log = StringIO()
+        with redirect_stdout(log), self.assertRaisesRegex(watch.DesktopUnconfirmed, "导入叠层.*退出码 23"):
+            self.simulate("stackup")
+        self.assertLess(time.monotonic() - start, 11)
+        messages = [json.loads(line.removeprefix("VIA_STAGE ")) for line in log.getvalue().splitlines()]
+        self.assertEqual(messages, [dict(id="abcd", phase=p) for p in ("stackup", "crash")])
+        state = self.report()
+        self.assertEqual((state["phase"], state["step"], state["desktopExitCode"]), ("unknown", "导入叠层", 23))
+        self.assertEqual(capacity.snapshot(self.root)["used"]["build"], 1)
+        self.assertTrue((self.out.parent / "build.lock").exists())
+
+    def test_preflight_error_without_desktop_releases_only_this_batch(self):
+        with self.assertRaisesRegex(watch.BuildFailure, "导体层数不匹配"):
+            self.simulate("preflight")
+        self.assertNotIn("desktopPid", self.report())
+        self.assertFalse((self.out.parent / "build.lock").exists())
+        self.assertEqual(capacity.snapshot(self.root)["entries"], [])
+
+    def test_stackup_timeout_preserves_live_process_and_stops_late_continuation(self):
+        for phase, step in (("preflight", "只读预检"), ("stackup", "导入叠层")):
+            with self.subTest(phase=phase):
+                proc, events, notified = Mock(), queue.Queue(), []
+                proc.poll.return_value = None
+                if phase == "stackup":
+                    events.put(("desktop", os.getpid()))
+                events.put(("step", [step, phase]))
+                self.assertEqual(watch.LIMITS[phase], 60)
+                with patch.dict(watch.LIMITS, {phase: 0}), self.assertRaisesRegex(
+                        watch.DesktopUnconfirmed, step + ".*等待超时"):
+                    watch._monitor(proc, events, self.folder, self.steps.append, notified.append)
+                self.assertEqual(notified, [phase])
+                proc.terminate.assert_not_called()
+                proc.kill.assert_not_called()
+                native = watch.NativeWatch(self.root, "unused", Mock())
+                with patch.object(watch.time, "monotonic", side_effect=[1, 62, 63]):
+                    native.step(step, phase)
+                    with self.assertRaisesRegex(TimeoutError, "停止后续建模"):
+                        native.step("下一步", "active")
+                    native.step("关闭 AEDT", "closing")
+
+    def test_late_editor_or_replaced_xml_never_reaches_import(self):
+        xml = self.folder / "stackup.xml"
+        xml.write_bytes(b"fixture")
+        expected = fast.digest(xml)
+        for problem in ("late", "changed", "dead", "healthy"):
+            with self.subTest(problem=problem):
+                app = Mock()
+                native = watch.NativeWatch(self.root, "unused", Mock())
+                native.process = Mock()
+                native.process.poll.return_value = 23 if problem == "dead" else None
+                call = app.modeler.oeditor.ImportStackupXML
+                if problem == "healthy":
+                    fast._import_stackup(app, xml, expected, native)
+                    call.assert_called_once_with(str(xml))
+                    self.assertEqual(native.phase, "active")
+                    continue
+                with patch.object(watch.time, "monotonic", side_effect=[0, 61 if problem == "late" else 2]):
+                    with self.assertRaises({"late": TimeoutError, "changed": ValueError, "dead": RuntimeError}[problem]):
+                        fast._import_stackup(app, xml, "changed" if problem == "changed" else expected, native)
+                call.assert_not_called()
+
+    def test_healthy_stackup_resets_host_deadline_and_progress_does_not_extend_crash(self):
+        proc, events, notified = Mock(), queue.Queue(), []
+        proc.poll.return_value = 0
+        events.put(("step", ["预检", "preflight"]))
+        events.put(("step", ["启动", "startup"]))
+        events.put(("desktop", 127))
+        events.put(("step", ["导入叠层", "stackup"]))
+        events.put(("step", ["核对叠层材料", "active"]))
+        events.put(("crash", 23))
+        events.put(("step", ["关闭 AEDT", "closing"]))
+        events.put(("step", ["回读", "closed"]))
+        events.put(("result", {"validated": True}))
+        events.put(("eof", None))
+        with patch.object(watch, "_gone", return_value=True), self.assertRaisesRegex(watch.BuildFailure, "退出码 23"):
+            watch._monitor(proc, events, self.folder, self.steps.append, notified.append)
+        self.assertEqual(notified, ["preflight", "active", "stackup", "active", "crash"])
 
     def test_never_interrupt_independent_edb_writes(self):
         with self.assertRaisesRegex(watch.BuildFailure, "退出码 23"):

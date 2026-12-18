@@ -92,21 +92,29 @@ def _upload(body):
             "请选择非空且不超过 4 MiB 的 XML")
     try:
         raw = base64.b64decode(data, validate=True)
-        content = raw.decode("utf-8-sig")
     except ValueError as exc:
         raise ValueError("请上传 Base64 编码的 UTF-8 XML 文件") from exc
+    return name, raw, parse_xml(raw)
+
+
+def parse_xml(raw):
     require(raw and len(raw) <= MAX_BYTES, "XML 文件不能超过 4 MiB")
+    try:
+        content = raw.decode("utf-8-sig")
+    except UnicodeError as exc:
+        raise ValueError("请使用 UTF-8 XML 文件") from exc
     require("\0" not in content and not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", content, re.I),
             "XML 不允许 DTD、实体声明或空字符")
     encoding = re.match(r"""<\?xml\b[^>]*\bencoding\s*=\s*['"]([^'"]+)""", content, re.I)
     require(not encoding or encoding[1].lower() in ("utf-8", "utf8"), "请使用 UTF-8 XML 文件")
     try:
-        return name, raw, ET.fromstring(content)
+        return ET.fromstring(content)
     except ET.ParseError as exc:
         raise ValueError(f"XML 格式错误，{exc}") from exc
 
 
-def _stackup(root):
+def stackup_counts(root, expected=None, *, source="BRD"):
+    """BRD 索引的 signal_layers 包含信号及电源地导体。介质和图形层单独计数。"""
     require(not any(el.tag.startswith("{http://www.w3.org/2001/XInclude}") for el in root.iter()),
             "叠层 XML 不能引用外部文件")
     # Ansys Control can set its own namespace, then reset it with xmlns="" on Stackup.
@@ -117,9 +125,25 @@ def _stackup(root):
         require(len(root) == 1 and named(root[0], "Stackup"), "请上传仅含叠层的 Ansys XML")
         root = root[0]
     require(named(root, "Stackup"), "请上传含 Stackup 的叠层 XML")
-    layers = [layer for group in root if named(group, "Layers") for layer in group if named(layer, "Layer")]
+    groups = [group for group in root if named(group, "Layers")]
+    require(len(groups) == 1, "叠层 XML 需要唯一的 Layers 层表")
+    layers = list(groups[0])
+    require(all(named(layer, "Layer") for layer in layers), "叠层 XML 的 Layers 含无法识别的层条目")
     require(layers and all(el.get("Name", "").strip() for el in layers), "叠层 XML 需要包含有名称的 Layer")
-    return len(layers)
+    types = [el.get("Type", "").strip().casefold() for el in layers]
+    require(all(types), "叠层 XML 存在未声明 Type 的层，无法核对导体层数")
+    names = [el.get("Name").strip().casefold() for el, kind in zip(layers, types)
+             if kind in ("conductor", "signal", "dielectric")]
+    require(len(names) == len(set(names)), "叠层 XML 的物理层名称重复，请核对层表")
+    signal = types.count("conductor") + types.count("signal")
+    dielectric = types.count("dielectric")
+    require(signal, "叠层 XML 未找到导体层，请核对 Layer 的 Type（conductor 或 signal）")
+    if expected is not None:
+        require(type(expected) is int and expected > 0, f"无法确认{source}导体层数，请核对源板版次和索引")
+        require(signal == expected,
+                f"导体层数不匹配，{source} {expected} 层，XML {signal} 层（另有 {dielectric} 层介质）。"
+                "请更换与此板次匹配的叠层 XML，未调用 Ansys 叠层导入")
+    return dict(entries=len(layers), signal=signal, dielectric=dielectric)
 
 
 def setup_defaults(values):
@@ -284,7 +308,7 @@ def _check_config(task, path, incoming=None):
         require(incoming is not None, f"建模配置文件缺失，请重新导入配置，原位置为 {path}")
 
 
-def _check_stackup(task, folder, expected):
+def _check_stackup(task, folder, expected, board_count):
     info = task.get("stackupFile")
     require(info, f"请上传叠层 XML 文件 {expected}".strip())
     require(expected == info.get("name"), "请上传与预期文件名一致的叠层 XML")
@@ -295,6 +319,8 @@ def _check_stackup(task, folder, expected):
     raw = _read(path)
     require(len(raw) == info.get("size") and sha256(raw).hexdigest() == digest,
             "叠层文件摘要已变化，请重新上传叠层 XML")
+    # 旧附件只保存了条目总数，始终从已核对摘要的文件重算，不回写历史记录。
+    return stackup_counts(parse_xml(raw), board_count)
 
 
 def _validate_group(key, values):
@@ -307,11 +333,12 @@ def _validate_group(key, values):
     return issues
 
 
-def plan(task, folder):
+def plan(task, folder, board_count=None):
     """只读预检。最新的原盘内容只用于核对摘要，用户手改的 XML 需显式导入。"""
     board = bool(task.get("boardId"))
     groups = _groups(task)
     issues = {key: [] for key in KEYS}
+    counts = None
     path = folder / FILENAME if folder is not None else None
     pending = [key for key in KEYS if not _locked(task, key)]
     for key in pending:
@@ -319,7 +346,7 @@ def plan(task, folder):
             values = _values(key, groups.get(key, {}))
             issues[key] = _validate_group(key, values)
             if key == "stackup" and folder is not None:
-                _check_stackup(task, folder, values.get("file", ""))
+                counts = _check_stackup(task, folder, values.get("file", ""), board_count)
         except (ValueError, OSError, RuntimeError) as exc:
             issues[key].append(f"叠层文件不可用，请重新上传，{exc}" if isinstance(exc, OSError) else str(exc))
     try:
@@ -330,11 +357,12 @@ def plan(task, folder):
             issues[key].insert(0, str(exc))
     ready = [key for key in KEYS if not issues[key]]
     return dict(issues=issues, readyKeys=ready, ready=len(ready) == len(KEYS),
+                boardSignalCount=board_count, stackupCounts=counts,
                 nextKey=next((k for k in KEYS if issues[k]), ""),
                 xml=_task_xml(task, groups), template=_xml({}, board, template=True), xmlPath=str(path or ""))
 
 
-def apply(task, folder, body):
+def apply(task, folder, body, board_count=None):
     """调用方持有工作台锁。先完整校验候选值，再发布 XML，最后更新任务记录。"""
     require(task.get("phase") == 0 and task.get("mode", "active") == "active", "仅可在建模阶段编辑输入")
     require(folder is not None and len(task["steps"]) < len(KEYS), "任务目录不可用或建模已完成")
@@ -359,15 +387,15 @@ def apply(task, folder, body):
     elif op == "stackupUpload":
         require(not _locked(task, "stackup"), "叠层步骤已完成，不可替换附件")
         name, raw, root = _upload(body)
-        count = _stackup(root)
+        counts = stackup_counts(root, board_count)
         expected = groups.get("stackup", {}).get("file")
         require(not expected or expected == name or body.get("replaceExpected") == expected,
                 f"请选择预期的叠层文件 {expected}，或确认更换文件")
         digest = sha256(raw).hexdigest()
         target = folder / "stackup" / (digest + ".xml")
         groups["stackup"] = dict(file=name)
-        attachment = dict(name=name, path=str(target), sha256=digest, size=len(raw), layerCount=count)
-        message = f"已保存叠层文件 {name}，识别到 {count} 个层条目"
+        attachment = dict(name=name, path=str(target), sha256=digest, size=len(raw), layerCount=counts["entries"])
+        message = f"已保存叠层文件 {name}，导体 {counts['signal']} 层，介质 {counts['dielectric']} 层"
     else:
         raise ValueError("未知建模输入操作")
     path = folder / FILENAME

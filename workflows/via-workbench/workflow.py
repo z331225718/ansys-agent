@@ -475,6 +475,21 @@ class Workbench:
         db["tasks"][task["id"]] = task
         db["current"] = task["id"]
 
+    def board_signal_count(self, db, task):
+        """按任务绑定的板次核对，不能用工作台当前打开的其他板。0 表示板次未核实。"""
+        if not task.get("boardId") or task["phase"] != 0:
+            return None
+        try:
+            board = db["boards"][task["boardId"]]
+            boards.check_binding(task, board)
+            layers = board.get("layers") or board_jobs.load_index(self.root, board)["layers"]
+            if (isinstance(layers, list) and all(isinstance(name, str) and name.strip() for name in layers)
+                    and len(set(layers)) == len(layers)):
+                return len(layers)
+        except (KeyError, ValueError, TypeError, OSError, RuntimeError):
+            pass
+        return 0
+
     def case_rows(self, db):
         rows = []
         for ident, t in db["tasks"].items():
@@ -489,7 +504,8 @@ class Workbench:
                 if progress == fast_model.INTERRUPTED:
                     error = progress
                 if t["phase"] == 0 and t.get("modelInputHash") and not running:
-                    ready = fast_model.plan(t, model_inputs.plan(t, folder))["available"]
+                    plan = model_inputs.plan(t, folder, self.board_signal_count(db, t))
+                    ready = fast_model.plan(t, plan)["available"]
             except (ValueError, OSError, RuntimeError):
                 error = "任务目录或建模输入不可用"
             row = {k: t.get(k, "") for k in ("id", "project", "name", "refdes", "p", "n", "interface",
@@ -524,7 +540,7 @@ class Workbench:
                 task["directory"] = str(folder)
                 task["projectConfigAllowed"] = model is not None
                 if task["phase"] == 0:
-                    plan = model_inputs.plan(task, folder)
+                    plan = model_inputs.plan(task, folder, self.board_signal_count(db, task))
             task["stale"] = bool(task["frozen"] and (not c["ready"] or c["snapshot"] != task["frozen"]))
         dag = project(task, c, PHASES, MODELING, TRIAL) if task else board_progress(board)
         if (plan and task.get("modelInputHash") and task["mode"] == "active"
@@ -624,7 +640,7 @@ class Workbench:
                     folder, _ = self.locations(task)
                     require(model.is_absolute() and model.resolve().is_relative_to(folder)
                             and model.is_file(), "多任务送审请使用本任务目录内已保存的工程")
-            self.change(task, body, op)
+            self.change(task, body, op, self.board_signal_count(db, task))
             if op in cases.CONTROL:
                 db.get("claims", {}).pop(ident, None)
         db["revision"] += 1
@@ -733,7 +749,7 @@ class Workbench:
                     raise
                 warning = task_removal.finish(ticket) if ticket else None
                 return dict(self.state(), removalWarning=warning)
-            self.change(task, body, op)
+            self.change(task, body, op, self.board_signal_count(db, task))
         db["revision"] += 1
         self.write(db)
         return self.state()
@@ -815,7 +831,7 @@ class Workbench:
             task.update(steps=[], model="", bbox=bbox)
             log(task, "调整裁剪框", f"{bbox} mm")
 
-    def change(self,t,b,op):
+    def change(self, t, b, op, board_count=None):
         phase = t["phase"]
         require(phase != 5, "任务已归档，可导出历史记录")
         if op == "note":
@@ -863,20 +879,20 @@ class Workbench:
                 log(t, "返回试调", "重新核对" + TRIAL[len(t["trial"])] + "，原模型和已用预算保持不变")
                 return
         if op in ("modelInputs", "modelImport", "stackupUpload"):
-            detail = model_inputs.apply(t, folder, b)
+            detail = model_inputs.apply(t, folder, b, board_count)
             log(t, "保存建模参数", detail)
             return
         if op == "direction":
             t["direction"] = text(b,"detail","调整方向")
             log(t,"调整方向",t["direction"])
         elif op == "builtModel" and phase == 0:
-            eligibility = fast_model.plan(t, model_inputs.plan(t, folder))
+            eligibility = fast_model.plan(t, model_inputs.plan(t, folder, board_count))
             require(eligibility["available"], eligibility["reason"])
             result, report = fast_model.report_for(t, folder, b)
             for detail in result["details"]:
                 self.change(t, dict(detail=detail, modelInputHash=b["modelInputHash"],
                                     model=str(report.parent / "Initial.aedt"), version="Build-" + b["run"],
-                                    validated=result["validated"]), "step")
+                                    validated=result["validated"]), "step", board_count)
             t.update(verification="native", local=True, sha256=result["sha256"],
                      checks=[dict(label="建模回读", value=str(report))])
             log(t, "快速建模回读", str(report))
@@ -891,7 +907,7 @@ class Workbench:
                 require(b.get("modelInputHash") == t["modelInputHash"] == _input_hash(t),
                         "建模参数或任务版本有变化，请重新读取并按当前参数核对")
                 key = STEP_IDS[0][i]
-                issues = model_inputs.plan(t, folder)["issues"][key]
+                issues = model_inputs.plan(t, folder, board_count)["issues"][key]
                 require(not issues, "请先补齐当前建模参数。" + "；".join(issues))
                 if i == 0:
                     local = t["modelInputs"].get("cut", {})

@@ -1,4 +1,5 @@
 """快速建模事务，在临时板次上替换原生进程，不依赖 AEDT。"""
+from hashlib import sha256
 from pathlib import Path
 import json
 import sys
@@ -58,6 +59,75 @@ class FastModelTests(unittest.TestCase):
         self.assertTrue(state["nativePlan"]["running"])
         self.assertIn("写入叠层", state["dag"]["headline"])
         return dict(details=list(fast.FIELDS), validated=True, solved=False)
+
+    def test_case_dispatch_uses_own_board_even_when_another_board_is_open(self):
+        ident = self.task["id"]
+        db = self.wb.read()
+        db["boards"]["b1"]["layers"] = ["L1"]
+        db["boards"]["b2"] = dict(db["boards"]["b1"], id="b2", sha256="c" * 64, layers=["TOP", "BOT"])
+        self.wb.write(db)
+        self.act("boardOpen", boardId="b2")
+        state = self.wb.act(dict(action="caseState", id=ident))
+        self.assertEqual(state["modelPlan"]["boardSignalCount"], 1)
+        self.assertTrue(state["nativePlan"]["available"])
+        rows = self.wb.act(dict(action="caseList"))["cases"]
+        self.assertTrue(next(x for x in rows if x["id"] == ident)["readyToBuild"])
+
+    def test_legacy_wrong_stackup_blocks_status_dispatch_and_build_before_reserving(self):
+        # 模拟升级前已保存、附件摘要正确但与源板不匹配的任务。必须重读 XML，不信旧层数。
+        db = self.wb.read()
+        ident = self.task["id"]
+        db["boards"]["b1"]["layers"] = ["L1"]
+        raw = flow.STACKUP.replace(b'</Layers>', b'<Layer Name="L2" Type="signal"/></Layers>')
+        digest = sha256(raw).hexdigest()
+        path = self.folder / "stackup" / (digest + ".xml")
+        path.write_bytes(raw)
+        db["tasks"][ident]["stackupFile"] = dict(name="layers.xml", size=len(raw), path=str(path),
+                                                  sha256=digest, layerCount=1)
+        self.wb.write(db)
+        before = self.wb.file.read_bytes()
+        state = self.wb.state()
+        for info in (fast.sync.summary(state), self.wb.act(dict(action="caseSummary", id=ident))):
+            self.assertIn("导体层数不匹配", " ".join(info["modelPlan"]["issues"]["stackup"]))
+            self.assertFalse(info["nativePlan"]["available"])
+            self.assertIn("导体层数不匹配", info["nativePlan"]["reason"])
+        row = next(x for x in state["cases"] if x["id"] == ident)
+        self.assertFalse(row["readyToBuild"])
+        with self.assertRaisesRegex(ValueError, "导体层数不匹配"):
+            self.act("step", detail="旧版叠层回读", modelInputHash=state["task"]["modelInputHash"])
+        with patch.object(fast.sync, "call", self.api), patch.object(fast, "_admitted_build") as admitted:
+            with self.assertRaisesRegex(ValueError, "导体层数不匹配"):
+                fast.run(8770, ident, state["revision"], state["task"]["modelInputHash"])
+            admitted.assert_not_called()
+        self.assertEqual(self.wb.file.read_bytes(), before)
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertTrue(self.act("stackupUpload", **flow.upload())["nativePlan"]["available"])
+
+    def test_native_preflight_rejects_actual_cut_before_aedt_even_when_board_index_matches(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        with patch.object(sys, "path", [str(HERE), *sys.path]):
+            import fast_edb
+            import board_jobs
+            db, watch = Mock(), Mock()
+            db.active_cell.GetName.return_value = self.task["design"]
+            db.stackup.signal_layers = ["TOP", "BOTTOM"]
+            watch.launch.side_effect = AssertionError("禁止启动 AEDT")
+            with fast.workspace(self.folder) as out, patch.object(board_jobs, "prepare_native_runtime"), \
+                    patch.object(fast_edb, "_open", return_value=nullcontext(db)) as opened:
+                with self.assertRaisesRegex(ValueError, "导体层数不匹配.*裁剪 AEDB 2 层.*XML 1 层"):
+                    fast.native_build(self.task, out, watch)
+                opened.assert_called_once_with(out / "Initial.aedb", fast.VERSION, readonly=True)
+                watch.launch.assert_not_called()
+                db.save.assert_not_called()
+                self.assertEqual(self.cut.read_bytes(), b"source")
+                self.assertFalse((out / "Initial.aedt").exists())
+                db.stackup.signal_layers = ["TOP"]
+                check = fast_edb.preflight_stackup(out / "Initial.aedb", out / "stackup.xml",
+                                                   self.task["design"], fast.VERSION)
+                self.assertEqual(check["aedbSignalCount"], check["xml"]["signal"])
+                with self.assertRaisesRegex(ValueError, "设计与裁剪记录不符"):
+                    fast_edb.preflight_stackup(out / "Initial.aedb", out / "stackup.xml", "other", fast.VERSION)
 
     def test_custom_override_remains_available_and_invalidates_preset_receipt(self):
         custom = dict(mode="custom", setupName="S", sweepName="F", startGHz="0", stopGHz="20",
