@@ -233,7 +233,7 @@ const optimizationDesk=(()=>{
     </details>`
   }
   function delivery(x){
-    const dbValue=v=>v==null?'—':esc(v)+' dB';
+    const dbValue=v=>Number.isFinite(v)?Number(v.toFixed(3))+' dB':'—';
     return `<div class="opt-delivery">
       <p>执行方式 · ${execution(x.execution)}　计划 <code>${esc(x.runId)}</code></p>
       <p>根会话 <code>${esc(x.rootId||'—')}</code>　执行会话 <code>${esc(x.ownerId||'—')}</code></p>

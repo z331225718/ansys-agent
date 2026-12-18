@@ -130,6 +130,22 @@ class OptimizerTests(unittest.TestCase):
             self.request(dict(body, rootId="other", ownerId="other"))
         self.assertFalse(self.client.jobs)
 
+    def test_selected_mock_case_dashboard_survives_every_candidate_transition(self):
+        self.start_candidate()
+        for stage in ("prepared", "submitted", "finished"):
+            if stage == "submitted":
+                self.tick()
+            if stage == "finished":
+                self.client.jobs[2]["status"] = "SUCCEEDED"
+                self.tick()
+            with self.subTest(stage=stage):
+                view = self.wb.state()
+                self.assertIsNone(view["task"]["best"])
+                self.assertFalse(view["task"]["rounds"])
+                self.assertTrue(view["dag"]["headline"])
+                self.assertEqual(view["optimizations"][0]["best"], "R2" if stage == "finished" else "R1")
+                self.assertTrue(self.wb.state(self.ident)["dag"]["detail"])
+
     def test_serial_block_until_settled_and_mock_scores_stay_separate(self):
         first, second = self.grant(), self.grant("B")
         self.request(first)

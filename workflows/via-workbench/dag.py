@@ -62,6 +62,9 @@ def _trial_position(task, trial):
     limit = task.get("frozenValues", {}).get("最大试调轮数")
     exhausted = limit is not None and used >= limit and not charged
     number = used if charged or exhausted else used + 1
+    # A mock run has its own delivery ledger and never creates an engineering baseline.
+    if not task.get("best") or not task.get("rounds"):
+        return number, step, "waiting", "暂无正式评分基线。模拟计划请在任务总控查看，不可用于工程签收。"
     best = task["best"]["version"]
     if exhausted:
         return number, 0, "blocked", f"已用 {used} 轮，试调预算已用尽。请核对保留版 {best} 后归档或调整预算。"
