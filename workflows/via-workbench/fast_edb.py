@@ -86,17 +86,22 @@ def _stackup(db, info):
     fields = {"Permittivity": "permittivity", "Permeability": "permeability",
               "Conductivity": "conductivity", "DielectricLossTangent": "dielectric_loss_tangent",
               "MagneticLossTangent": "magnetic_loss_tangent"}
-    materials = db.materials.materials
+    materials = {}
+    for native_name, material in db.materials.materials.items():
+        materials.setdefault(native_name.casefold(), []).append(material)
     checked = {}
     for element in xml.findall("Materials/Material"):
         name = element.get("Name")
-        _check(name in materials and name not in checked, f"材料 {name} 缺失或存在重复声明")
+        # 仅消费本地索引，拒绝库中同名歧义和 XML 中大小写不同的重复声明。
+        matches = materials.pop(name.casefold(), ()) if name else ()
+        _check(len(matches) == 1, f"材料 {name} 缺失或存在重复声明")
+        material = matches[0]
         props = {}
         for field in element:
             if field.tag not in fields:
                 continue
             value = field.findtext("Double", field.text or "").strip()
-            actual = float(getattr(materials[name], fields[field.tag]))
+            actual = float(getattr(material, fields[field.tag]))
             _check(value and isfinite(actual) and isclose(float(value), actual, rel_tol=1e-6, abs_tol=1e-12),
                    f"{name} 的 {field.tag} 回读不符，实际 {actual:g}")
             props[field.tag] = actual

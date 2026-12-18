@@ -123,3 +123,29 @@ class FastEdbTests(unittest.TestCase):
                                          (self.db.materials.materials["FR"], "permittivity", 4.5)]:
                 with self.subTest(field=field), patch.object(obj, field, mismatch), self.assertRaises(ValueError):
                     edb._stackup(self.db, info)
+
+    def test_stackup_material_lookup_ignores_case_but_requires_a_unique_match(self):
+        xml = """<Stackup><Materials>
+            <Material Name="Fr4"><Permittivity>3.4</Permittivity></Material>
+            </Materials><Layers>
+              <Layer Name="core" Type="dielectric" Thickness="0.1mm" Material="Fr4"/>
+            </Layers></Stackup>"""
+        self.db.edb_value = lambda value: Obj(ToDouble=lambda: 1e-4)
+        self.db.stackup.layers = {"core": Obj(type="dielectric", material="Fr4", thickness=1e-4)}
+        material = Obj(permittivity=3.4)
+        self.db.materials = Obj(materials={"fR4": material})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test.xml"
+            path.write_text(xml, encoding="utf-8")
+            info = dict(path=str(path))
+            readback = edb._stackup(self.db, info)["stackupReadback"]
+            self.assertEqual(readback["materials"], {"Fr4": {"Permittivity": 3.4}})
+            with patch.object(material, "permittivity", 4.5), self.assertRaisesRegex(ValueError, "Permittivity"):
+                edb._stackup(self.db, info)
+            for library in ({}, {"Fr4": material, "FR4": material}):
+                with self.subTest(keys=list(library)), patch.object(self.db.materials, "materials", library), \
+                        self.assertRaisesRegex(ValueError, "材料 Fr4"):
+                    edb._stackup(self.db, info)
+            path.write_text(xml.replace("</Materials>", '<Material Name="fr4"/></Materials>'), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "重复"):
+                edb._stackup(self.db, info)
