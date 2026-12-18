@@ -2,9 +2,13 @@
 
 本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已审模型可直接继续。
 
-**1.3.0**　点顶栏的[任务总控](workflows/via-workbench/README.md#任务总控)，勾选建模任务，复制分派指令给 DSH 总控。每个子 Agent 按 ID 认领一项，不同 case 能在各自副本上并行建模到 Validate。人工审模和求解仍分别授权。
+**1.4.0 · DSH 原生团队建模**　在 DSH 根会话开启「智能体团队协作」。打开[任务总控](workflows/via-workbench/README.md#任务总控)，勾选 1–3 个可分派的目标，点「交给 DSH 团队」。核对全部 ID、版本和草稿后自行发送。每个子会话只在一个副本上建模到 Validate，随后交工程师审模。也可选「手动分派」。
 
-[详细计划](workflows/via-workbench/PLAN-MULTI-CASE.md) · [DSH 分工方法](workflows/via-workbench/dsh/README.md#多任务分工) · [验收结果与限制](workflows/via-workbench/MULTI-CASE-VERIFICATION.md)
+重启后回到原根会话，按原任务清单[逐项核对结果](workflows/via-workbench/dsh/README.md#多任务分工)。发现缺项、超时或回执不明时，先查工作台和本机作业，勿重复发送。团队分派不授权签收或求解。
+
+[桌面 DSH 实测记录](workflows/via-workbench/TEAM-VERIFICATION.md)包含两案并行、重启续派和三份工程的回读结果。
+
+[1.4 实施计划](workflows/via-workbench/PLAN-1.4.md) · [多任务路线](workflows/via-workbench/PLAN-MULTI-CASE.md) · [1.3 验收结果与限制](workflows/via-workbench/MULTI-CASE-VERIFICATION.md)
 
 导入或建模遇到本机目录只读时，可按项目配置 [Windows 原生作业目录](workflows/via-workbench/README.md#windows-原生作业目录)。
 
@@ -33,7 +37,7 @@
 
 ## 在 DeepSeek Harness 中使用
 
-本机验证版本为 DSH `0.3.0-rc.3`。任务顶部的 DAG 标出当前阶段、轮次、子步骤和待处理项。左栏可打开完整工作台，也可在会话右侧查看进度、将指令追加到草稿。
+此前的工作台界面在 DSH `0.3.0-rc.3` 上验证。团队建模还需要原生任务板与独立子会话服务。任务顶部的 DAG 标出当前阶段、轮次、子步骤和待处理项。左栏可打开完整工作台，也可在会话右侧查看进度、将指令追加到草稿。
 
 启动过一次 DSH 桌面版后完全退出。在仓库根目录执行以下命令，再启动 DSH 并打开「过孔优化」。需要 Python 3.10 或更新版本。请保留安装目录。
 

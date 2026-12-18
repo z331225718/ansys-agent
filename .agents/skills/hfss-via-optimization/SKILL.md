@@ -7,6 +7,12 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 一次处理已确认的一对 P/N、一个器件端和一个局部模型。**TDR 指导下一步，分段回损决定保留版，插损用于查异常。** 用中文报告。先读[工作流](WORKFLOW.md)，从有证据的最近一步继续。
 
+## 1.4.0 · DSH 团队交接
+
+「交给 DSH 团队」只做初始建模。用户从根会话开启「智能体团队协作」，在「任务总控」勾选 1–3 项，核对 ID、版本和草稿后自行发送。按 `$hfss-via-opt-initial-modeling` 处理，根会话仅按选定清单调用一次 `via_workbench_team({action:"dispatch",cases})`，指定子会话仅调用一次 `via_workbench_worker({})`，建模到 Validate 即停。
+
+分派后或重启后，回到原根会话用原 `cases` 调用 `via_workbench_team({action:"status",cases})`。逐项核对，只有 `confirmed=true`、原生回执有效且已交还的目标才报待人工审模。缺项、超时或作业未明时只查状态并回报，不重派。原生团队不可用时保留「手动分派」。两种分派都不授权签收、确认配置或启动求解。仅在工程师审模并另行授权后进入对应优化步骤。
+
 ## 先看用户要做到哪一步
 
 - 只讨论、检查 XML 配置、计算几何上限或分析已有结果时，按要求交付并停止。没有实际结果时只给待验证的判断。
@@ -25,7 +31,7 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 ## 接口与工作台交接
 
-**多任务分派。** 每个子 Agent 在 `via_workbench_cases({action:"list"})` 中核对分配的任务 ID 和版本，使用 `via_workbench_cases({action:"claim",id,revision,owner})` 认领一项。之后每次调用 `via_workbench_status({id})` 都显式传 ID，核对 `ownsClaim`、本任务版本、授权和在途回执。手工登记 step 时附执行时的 `stepId=dag.currentStep`。只在本任务副本操作，各案分别核对预算和配置。确认已完成交接后按最新版本调用 `via_workbench_cases({action:"release",id,revision})`。分派不代表审模、配置或求解授权。对状态未明的外部作业停止推进并回报。
+**手动分派**　每个子 Agent 在 `via_workbench_cases({action:"list"})` 中核对分配的任务 ID 和版本，使用 `via_workbench_cases({action:"claim",id,revision,owner})` 认领一项。之后每次调用 `via_workbench_status({id})` 都显式传 ID，核对 `ownsClaim`、本任务版本、授权和在途回执。手工登记 step 时附执行时的 `stepId=dag.currentStep`。只在本任务副本操作，各案分别核对预算和配置。确认已完成交接后按最新版本调用 `via_workbench_cases({action:"release",id,revision})`。分派不代表审模、配置或求解授权。对状态未明的外部作业停止推进并回报。
 
 首次登记已审模型时，先指定项目名和本机绝对项目目录 `projectPath`，同一项目复用该路径。按当前任务记录的实际目录查配置和保存副本，新任务位于项目下的 `tasks/<id>/`。旧任务沿用原位置，避免在 `.dsh` 里新建 AEDT 工程。
 

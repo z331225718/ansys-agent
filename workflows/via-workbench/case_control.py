@@ -9,7 +9,7 @@ from evidence import require, text
 
 CONTROL = frozenset({"pause", "manual", "resume"})
 EVENTS = frozenset({"note", "step", "prepare", "submit", "record", "abort", "builtModel"})
-READ = frozenset({"caseState", "caseSummary", "caseList"})
+READ = frozenset({"caseState", "caseSummary", "caseList", "teamStatus"})
 
 
 def version(db, ident):
@@ -49,6 +49,21 @@ def lookup(db, body):
     ident = text(body, "id", "任务编号")
     require(ident == body.get("id") and ident in db["tasks"], "找不到这个任务，请重新查看任务列表")
     return db["tasks"][ident]
+
+
+def team_tasks(db, body):
+    """重启后允许用原分派版本查询，仍然只查指定任务，按请求顺序返回。"""
+    refs = body.get("cases")
+    require(isinstance(refs, list) and 1 <= len(refs) <= 3, "请选择 1 至 3 个任务")
+    selected = {}
+    for ref in refs:
+        require(isinstance(ref, dict) and set(ref) == {"id", "revision"}
+                and type(ref["revision"]) is int and ref["revision"] >= 0, "请核对任务编号和版本")
+        task = lookup(db, ref)
+        ident = ref["id"]
+        require(ident not in selected, "不能重复指定任务")
+        selected[ident] = task
+    return selected
 
 
 def authorize(db, body):

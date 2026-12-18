@@ -7,6 +7,16 @@ description: 在 HFSS 3D Layout 中为高速差分过孔优化建立初始模型
 
 本阶段交付一份供后续过孔优化使用的初始模型。记录原始几何尺寸、端口方向、参考层和求解设置，便于后续比较。模型经 Validate 和人工审模后，仍需另行授权求解才能得到第 0 轮基线。用中文协作。把本次输入、实际改动及未完成项写进同一份[工作记录](记录模板.md)。工程师可以随时调整范围或接手。若仅要求整理资料或评审方案，停止在文档阶段。
 
+## 1.4.0 · DSH 原生团队建模
+
+用户在 DSH 根会话开启「智能体团队协作」，从「任务总控」勾选 1–3 项，点「交给 DSH 团队」，核对全部 ID 和任务版本后自行发送。收到团队指令时按以下角色处理。
+
+- **根会话**　只对本次明确选定的 `cases=[{id,revision},…]` 调用一次 `via_workbench_team({action:"dispatch",cases})`。不得按页面当前任务替换目标。缺少团队服务时停止并说明，可由用户另选「手动分派」。
+- **指定子会话**　只调用一次 `via_workbench_worker({})`。插件绑定唯一目标，处理认领、副本建模、重开回读、Validate 和交还。简报回执后停止，不再调用单案工具，不重试。
+- **核对与恢复**　分派后及重启后都在原根会话用原清单调用 `via_workbench_team({action:"status",cases})`。逐项核对 ID、Team 分工与工作台原生回执。仅当 `confirmed=true`、`nativeValidated=true` 且已交还，才报告待人工审模。缺项、冲突、超时或回执不明时只查状态，报告需核查的工程与作业，不自动重派。
+
+团队任务到此停止。不得代签收、提交求解或继续优化。以下单案和手动流程仅在对应授权下使用。
+
 ## 先确定从哪一层开始
 
 工作台首次导入源板或登记局部、已审模型时，先确认项目名称和本机绝对项目目录 `projectPath`。同一项目复用已绑定的路径。保留原始板图和裁剪结果，建议在项目的 `tasks/<id>/modeling/` 中建立 AEDT 工作副本，不在 `.dsh` 里建模。旧任务按记录中的实际目录继续。
@@ -55,7 +65,7 @@ description: 在 HFSS 3D Layout 中为高速差分过孔优化建立初始模型
 
 ## 接口与工作台交接
 
-**多任务分派。** 总控用 `via_workbench_cases({action:"list"})` 按用户选定的 ID 和版本分工。每个子 Agent 只处理自己的目标。用 list 核对版本和状态，调用 `via_workbench_cases({action:"claim",id,revision,owner})` 认领，随即调用 `via_workbench_status({id})`。仅当 `ownsClaim` 为真时使用这次返回的本案版本和参数摘要操作。此后每次读取都传同一 id，不能依赖页面选择。多任务手工 step 附执行时的 `stepId=dag.currentStep`，送审文件保存在本任务目录。确认工程重开、Validate 和回执后，按最新本案版本调用 `via_workbench_cases({action:"release",id,revision})`。遇到暂停、接手、版本变化或外部作业状态不清先停止并回报，不重派、不代审、不求解。
+**手动分派**　总控用 `via_workbench_cases({action:"list"})` 按用户选定的 ID 和版本分工。每个子 Agent 只处理自己的目标。用 list 核对版本和状态，调用 `via_workbench_cases({action:"claim",id,revision,owner})` 认领，随即调用 `via_workbench_status({id})`。仅当 `ownsClaim` 为真时使用这次返回的本案版本和参数摘要操作。此后每次读取都传同一 id，不能依赖页面选择。多任务手工 step 附执行时的 `stepId=dag.currentStep`，送审文件保存在本任务目录。确认工程重开、Validate 和回执后，按最新本案版本调用 `via_workbench_cases({action:"release",id,revision})`。遇到暂停、接手、版本变化或外部作业状态不清先停止并回报，不重派、不代审、不求解。
 
 动手前按需查看[建模接口](references/建模接口.md)，区分历史回读和只核对过 SDK 的调用示例。使用 DSH 工作台时，先调用 `via_workbench_status` 核对当前任务、版本、DAG 节点、暂停状态和授权。工程师接手或暂停时停止推进。
 

@@ -1,5 +1,5 @@
 // DSH host. Only the installation manifest selects Python, the project and data directory.
-import {createHash, randomBytes} from "node:crypto";
+import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {spawn} from "node:child_process";
 import {readFileSync} from "node:fs";
 import {request} from "node:http";
@@ -203,6 +203,17 @@ export function handler(local) {
 const output = {schema:{type:"string"}, render:(_args,value)=>[{type:"text",text:value}]};
 
 export function registerTools(ctx,local) {
+  const operations = new Map();
+  const isWorker = registerTeam(ctx, post, async (name,args,exec) =>
+    JSON.parse(await operations.get("via_workbench_"+name)(args,exec)));
+  // Team workers use the same case checks internally, never unrestricted model arguments.
+  function register(tool) {
+    operations.set(tool.name,tool.execute);
+    ctx.tools.register({...tool,execute:async (args,exec)=>{
+      if(isWorker(exec.agent))throw new Error("团队子会话仅可使用 via_workbench_worker 处理指定任务");
+      return tool.execute(args,exec);
+    }});
+  }
   const seen = new WeakMap();
   const claims = new WeakMap(), scoped = new WeakSet(), changing = new WeakSet();
   const building = new Set();
@@ -246,7 +257,7 @@ export function registerTools(ctx,local) {
       claim:s.ownsClaim===true ? claims.get(exec.agent) : undefined});
     return JSON.stringify(s);
   }
-  ctx.tools.register({
+  register({
     name:"via_workbench_cases",
     description:"总控用 list 查看任务简表。每个子 Agent 只认领分配给自己的一个 ID。claim 传 id、该行 revision 和负责人 owner，成功后用 via_workbench_status({id}) 重读才能写入。退出前核对作业和回执，用 release 传 id 和最新任务 revision 交还。冲突时重新列出并报告，禁止代其他会话登记。",
     parameters:{type:"object",properties:{action:{type:"string",enum:["list","claim","release"]},
@@ -297,7 +308,7 @@ export function registerTools(ctx,local) {
       }
     }
   });
-  ctx.tools.register({
+  register({
     name:"via_workbench_status",description:"多任务传 id 读取指定任务及其版本，写入前须在同一 Agent 认领再重读。旧单任务省略 id 时读取界面当前选择和全局版本。仅在用户要求跟进 HFSS 过孔工作台时读取源板、目标、裁剪状态、DAG、可比轮次、出发版、派发记录 intent、在途提交 submission 和配置。建模用 modelInputs、stackupFile 和 modelPlan，nativePlan.available 为真时可用 via_workbench_build 一次生成初始模型。config 仅供后续优化，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
     parameters:{type:"object",properties:{id:caseId},additionalProperties:false},output,
     isConcurrencySafe:()=>true,
@@ -307,7 +318,7 @@ export function registerTools(ctx,local) {
       return acknowledge(exec,await read(exec.agent,id,exec.signal),true);
     }
   });
-  ctx.tools.register({
+  register({
     name:"via_workbench_build",
     description:"仅在用户要求建立过孔初始模型时使用。多任务先认领，用 via_workbench_status({id}) 核对目标和 nativePlan.available，按读到的 id、revision、modelInputHash 调用一次。新任务默认内置 112G SerDes 设置，无需另要脚本或扫频参数。仅生成副本并 Validate，不求解，不代替审模。自动登记回读，结束后核对状态，异常时禁止重复启动。",
     parameters:{type:"object",properties:{
@@ -344,7 +355,7 @@ export function registerTools(ctx,local) {
       }finally{building.delete(prior.id)}
     }
   });
-  ctx.tools.register({
+  register({
     name:"via_workbench_update",
     description:"在用户授权的过孔任务登记真实证据，不操作 AEDT。先用 via_workbench_status 核对。event 为 JSON 字符串，包含 id、revision、action。仅支持 note、step、prepare、submit、abort、record。建模 step 必须核对 modelPlan 当前步骤，带回当前 modelInputHash（如有）和真实回读 detail，提交设置后禁止自动求解。裁剪自动回读，模型副本保存在本任务 directory 下的 modeling 目录。第七步须提交 .aedt 文件位置及版本、Validate 证据。最后审模和配置确认由工程师完成。试调回读 step 除 detail 外要求 kind（antiPad 或 nfp）、layer、beforeMil、afterMil、limitMil、gapMil、netChanged、validated、readback。同半径跑道加桥用 bridge=true。授权后派发前先 prepare(version,detail)，核实外部状态，禁止重派。实际提交后用 submit(intentId,version,jobId,detail) 绑定回执。基线不扣预算。无派发回执时只有核实未发出才能 abort(notSubmitted=true,detail)。已有基线可直接 record。",
     parameters:{type:"object",properties:{event:{type:"string",description:"工作台事件 JSON 字符串，不能含命令。多任务手动 step 须附本次实际执行时的 stepId（dag.currentStep），送审工程须在本任务目录。"}},required:["event"],additionalProperties:false},
@@ -372,6 +383,204 @@ export function registerTools(ctx,local) {
       return acknowledge(exec,after);
     }
   });
+}
+
+// The Team board persists assignments. A live binding, never an ID supplied by
+// the model, is the authority to use the worker tool for one specific case.
+function registerTeam(ctx,post,invoke) {
+  const active=new Map(), reserved=new Set(), workers=new Set();
+  const services=()=>({team:ctx.get?.("agentTeams"), agents:ctx.get?.("subagents")});
+  const prefix=id=>"HFSS Validate "+id+" / ";
+  function isWorker(agent) {
+    if(!agent?.id)return false;
+    if(workers.has(agent.id))return true;
+    if(agent.session?.header?.origin!=="subagent")return false;
+    const {team}=services();
+    return !!team?.isEnabled(agent) && team.listTasks(agent).some(q=>
+      q.ownerId===agent.id && /^HFSS Validate [0-9a-f]{14} \/ v\d+$/.test(q.subject));
+  }
+  function check(cases) {
+    if(!Array.isArray(cases)||!cases.length||cases.length>3||
+      cases.some(c=>!c||typeof c.id!=="string"||!/^[0-9a-f]{14}$/.test(c.id)||
+        !Number.isSafeInteger(c.revision)||c.revision<0||Object.keys(c).length!==2)||
+      new Set(cases.map(c=>c.id)).size!==cases.length)
+      throw new Error("请明确提供 1 至 3 个不同的任务 ID 和本案版本");
+    return cases.map(({id,revision})=>({id,revision}));
+  }
+  async function snapshot(cases,signal) {
+    const r=await post({action:"teamStatus",cases},signal);
+    if(r.cases?.length!==cases.length)throw new Error("工作台未返回全部任务");
+    return cases.map(({id},i)=>{
+      const row=r.cases[i];
+      if(row?.id!==id||!Number.isSafeInteger(row.revision)||
+        !["owned","readyToBuild","running","nativeValidated"].every(k=>typeof row[k]==="boolean"))
+        throw new Error("任务回读不一致，请核对工作台");
+      const {revision,owned,readyToBuild,running,mode,nativeValidated}=row;
+      return {id,revision,owned,readyToBuild,running,mode,nativeValidated};
+    });
+  }
+  const done=row=>row.nativeValidated && !row.owned && !row.running && row.mode==="active";
+  const worker={
+    name:"via_workbench_worker",
+    description:"仅限工作台总控直接指派的子会话，使用空参数调用一次。自动领取唯一指定的 Team 任务和本机副本，建模到 Validate，核对并交还。严禁重试。",
+    parameters:{type:"object",properties:{},additionalProperties:false},
+    output,isConcurrencySafe:()=>false,
+    async execute(args,exec){
+      const {agent,signal}=exec, job=active.get(agent?.id);
+      const {team,agents}=services();
+      if(!job||job.started||Object.keys(args??{}).length||agent.session?.id!==agent.id||
+         agent.session.header?.origin!=="subagent"||agent.session.header?.parentSession!==job.root.id||
+         agents.rootOf(agent)!==job.root||!team.isEnabled(agent))
+        throw new Error("需要总控分配的原始子会话，每项只能执行一次");
+      job.started=true;
+      const {id,revision}=job.item;
+      try {
+        signal?.throwIfAborted();
+        job.stage="领取 Team 任务";
+        const task=await team.updateTask(agent,{taskId:job.task.id,expectedRevision:job.task.revision,
+          action:"claim"},signal);
+        if(task.ownerId!==agent.id||task.status!=="in_progress")throw new Error();
+        job.stage="认领工作台任务";
+        const claim=await invoke("cases",{action:"claim",id,revision,owner:"DSH "+task.id+" "+agent.id.slice(0,8)},exec);
+        job.stage="核对输入";
+        const state=await invoke("status",{id},exec);
+        if(!state.ownsClaim||state.revision!==claim.revision||!state.nativePlan?.available)throw new Error();
+        job.stage="原生建模与回读";
+        const result=await invoke("build",{id,revision:claim.revision,modelInputHash:state.modelInputHash},exec);
+        if(!result.ok||result.warning||result.id!==id||result.revision!==revision+2)throw new Error();
+        // Once a native write has started, finish reconciling it even on chat cancellation.
+        job.stage="交还任务";
+        await invoke("cases",{action:"release",id,revision:result.revision},{agent});
+        job.stage="核对原生证据";
+        const [row]=await snapshot([job.item]);
+        if(!done(row)||row.revision!==revision+3)throw new Error();
+        job.stage="登记 Team 完成";
+        const finished=await team.updateTask(agent,{taskId:task.id,expectedRevision:task.revision,action:"complete"});
+        if(finished.status!=="completed"||finished.ownerId!==agent.id)throw new Error();
+        job.stage="已交还，待人工审模";
+        job.confirmed=true;
+      } catch {
+        // No speculative release. A lost receipt can mean the native process is still writing.
+        job.stage+="未确认，请人工核对，禁止重派";
+      }
+      return JSON.stringify({id,taskId:job.task.id,confirmed:!!job.confirmed,message:job.stage});
+    }
+  };
+  ctx.tools.register(worker);
+  const masks=new Map();
+  ctx.on?.("agent/created",({agent})=>{
+    const job=active.get(agent.id);
+    if(job&&agent.session.header.parentSession===job.root.id){
+      if(!agent.ctx?.tools?.restrict)throw new Error("当前 DSH 无法限制子会话工具，请使用手动分派");
+      masks.set(agent,agent.ctx.tools.restrict({allow:[worker.name]}));
+    }
+  },{global:true});
+  ctx.on?.("agent/disposed",({agent})=>{
+    const dispose=masks.get(agent);
+    masks.delete(agent);
+    dispose?.();
+  },{global:true});
+  ctx.effect?.(()=>()=>{for(const dispose of masks.values())dispose?.();masks.clear()});
+
+  // Keep the intended owner in the persistent board even across DSH restarts.
+  const assignment=id=>"指定子会话 "+id+"\n只领取指定副本并建模至 Validate，交还后等待人工审模。禁止求解、签收或重复执行。";
+  const pendingStart="启动未确认，核实无认领和原生作业后，须由工程师明确要求续派。";
+  const resumable=q=>q?.status==="pending"&&!q.ownerId&&q.description===pendingStart;
+  async function launch(item,root,signal,team,agents,previous) {
+    const childId=randomUUID(), job={root,item,stage:"创建 Team 任务"};
+    try {
+      signal?.throwIfAborted();
+      const description=assignment(childId);
+      job.task=previous
+        ? await team.updateTask(root,{taskId:previous.id,expectedRevision:previous.revision,action:"edit",description},signal)
+        : await team.createTask(root,{subject:prefix(item.id)+"v"+item.revision,description},signal);
+      job.stage="启动子会话";
+      active.set(childId,job);
+      workers.add(childId);
+      const a=await agents.startActivation({provider:"spawn",parent:root,childId,
+        label:"HFSS "+item.id,prompt:[{type:"text",text:"你是任务 "+job.task.id+" 的 HFSS 建模子智能体。立即且仅调用一次 via_workbench_worker({})。插件已绑定目标，自动领取、建模至 Validate 并交还。不要调用其他工具，不要重试。用一句中文汇报其回执。"}],
+        maxDepth:agents.resolveMaxDepth(undefined),signal,delivery:"caller"});
+      try {
+        if(a.childId!==childId)throw new Error();
+        if(!job.started)job.stage="等待子会话调用工具";
+        const result=await a.result;
+        job.stop=result.stopReason;
+      } finally {a.dispose()}
+    } catch {job.stop="error"}
+    finally {
+      active.delete(childId);
+      reserved.delete(item.id);
+    }
+    if(!job.confirmed&&job.task) {
+      try {
+        const q=team.getTask(root,job.task.id);
+        if(q.status!=="completed"&&q.description===assignment(childId)&&(!q.ownerId||q.ownerId===childId))
+          await team.updateTask(root,{taskId:q.id,expectedRevision:q.revision,action:"edit",
+            description:!job.started&&job.stage==="启动子会话" ? pendingStart :
+              "待核对 · "+job.stage+"。先查工作台和原生进程，禁止自动重派。"});
+      } catch { /* keep the original task if the board was changed or disconnected */ }
+    }
+    return {childId,stop:job.stop,confirmed:!!job.confirmed,message:job.stage};
+  }
+  ctx.tools.register({
+    name:"via_workbench_team",
+    description:"仅供 DSH 根会话。用户选定 1 至 3 项后，开启智能体团队协作，用 dispatch 一次创建原生 Team 任务，分别启动独立子会话建模到 Validate 并等待。随后用原 cases 和 status 逐项查证。仅在 resumeAvailable 为真且工程师已核实未启动、明确要求续派时用 resume。禁止自动重派。确认原生回读和交还才可报待审模，禁止签收或求解。",
+    parameters:{type:"object",properties:{action:{type:"string",enum:["dispatch","status","resume"]},
+      cases:{type:"array",minItems:1,maxItems:3,items:{type:"object",properties:{
+        id:{type:"string",pattern:"^[0-9a-f]{14}$"},revision:{type:"integer",minimum:0}},
+        required:["id","revision"],additionalProperties:false}}},
+      required:["action","cases"],additionalProperties:false},
+    output,isConcurrencySafe:args=>args?.action==="status",
+    async execute(args,{agent,signal}){
+      const {agents,team}=services();
+      const cases=check(args?.cases);
+      if(!["dispatch","status","resume"].includes(args?.action)||!agent?.id||agent.session?.id!==agent.id||
+        agent.session.header?.parentSession||!agents?.rootOf||agents.rootOf(agent)!==agent)
+        throw new Error("请从支持原生子智能体的 DSH 根会话执行团队任务");
+      if(!team?.isEnabled?.(agent)||typeof team.listTasks!=="function")
+        throw new Error("请在该 DSH 根会话打开「智能体团队协作」并确认 Team 任务板可用");
+      signal?.throwIfAborted();
+      const taskFor=({id,revision})=>team.listTasks(agent).find(q=>q.subject===prefix(id)+"v"+revision);
+      const results=new Map();
+      if(args.action!=="status"){
+        if(!agents.getProvider?.("spawn")||
+          !["capacityOf","resolveMaxDepth","startActivation"].every(k=>typeof agents[k]==="function")||
+          !["createTask","getTask","updateTask"].every(k=>typeof team[k]==="function"))
+          throw new Error("当前 DSH 没有完整的独立子会话和 Team 服务，请使用手动分派");
+        const rows=await snapshot(cases,signal);
+        const {running,limit}=agents.capacityOf(agent);
+        let slots=limit-running;
+        const launches=[];
+        for(const [i,item] of cases.entries()){
+          const row=rows[i], prev=taskFor(item);
+          let message;
+          if(done(row))message="原生回执已登记，跳过";
+          else if(row.revision!==item.revision)message="版本变化，请重新核对";
+          else if(!row.readyToBuild||row.owned||row.running||row.mode!=="active")message="未就绪或尚未交还";
+          else if(args.action==="resume"&&!resumable(prev))message="没有可续派的未启动任务";
+          else if(reserved.has(item.id)||(prev&&args.action!=="resume"))
+            message="该版本已分派，请先核对";
+          else if(!(slots>0))message="子会话容量不足，未分派";
+          if(message){results.set(item.id,{message});continue}
+          --slots;
+          reserved.add(item.id);
+          launches.push(launch(item,agent,signal,team,agents,prev).then(r=>results.set(item.id,r)));
+        }
+        await Promise.all(launches);
+      }
+      const rows=await snapshot(cases,signal);
+      return JSON.stringify({cases:rows.map((row,i)=>{
+        const task=taskFor(cases[i]), run=results.get(row.id);
+        return {...row,taskId:task?.id,taskStatus:task?.status,ownerId:task?.ownerId,
+          resumeAvailable:resumable(task)&&!reserved.has(row.id)&&row.revision===cases[i].revision&&
+            row.readyToBuild&&!row.owned&&!row.running&&row.mode==="active",
+          ...run,confirmed:done(row)&&task?.status==="completed"&&!!task.ownerId&&
+            task.description===assignment(task.ownerId)&&(!run?.childId||run.confirmed&&run.childId===task.ownerId)&&
+            cases[i].revision+3===row.revision};
+      })});
+    }
+  });
+  return isWorker;
 }
 
 export function apply(ctx) {

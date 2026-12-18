@@ -51,10 +51,12 @@ vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
 setImmediate(async()=>{
   const click=context.click,modal=element('#modal'),list=element('#case-list'),query=element('#case-query');
   const dispatch=element('[data-action="cases-dispatch"]');
+  const team=element('[data-action="cases-team"]');
   const item=id=>({closest:()=>({dataset:{case:id},classList:{toggle(){}}}),checked:true});
   const check=id=>list.onchange({target:item(id)});
   click('cases-toggle');
   assert.equal(dispatch.disabled,true);
+  assert.equal(team.disabled,true);
   assert.match(list.innerHTML,/&lt;same&gt;/);
   assert.match(list.innerHTML,/&lt;worker&gt;/);
   check('case-C');
@@ -63,6 +65,20 @@ setImmediate(async()=>{
   query.value='tx1_p';query.oninput();
   assert.doesNotMatch(list.innerHTML,/case-A/);
   check('case-B');
+  assert.equal(team.disabled,false);
+  click('cases-team');
+  const draft=modal.innerHTML.match(/<textarea id="handoff"[^>]*>([^]*?)<\/textarea>/)[1].replaceAll('&quot;','"');
+  assert.doesNotMatch(draft,/case-C|same|TX0_P|TX1_P|U21|via_workbench_cases|via_workbench_build/);
+  const targets=JSON.stringify([{id:'case-A',revision:3},{id:'case-B',revision:8}]);
+  assert.deepEqual(draft.match(/via_workbench_team\(.*?\)/g),[
+    `via_workbench_team({action:"dispatch",cases:${targets}})`,
+    `via_workbench_team({action:"status",cases:${targets}})`
+  ]);
+  assert.match(draft,/Validate[^]*禁止求解、签收[^]*禁止重派/);
+  assert.match(modal.innerHTML,/复制给 DSH/);
+  assert.doesNotMatch(modal.innerHTML,/追加到草稿/);
+  assert.deepEqual(requests,[]);
+  modal.close();
   a.running=true;
   await context.watch(); // same global and case revisions
   assert.equal(query.value,'tx1_p');
@@ -76,7 +92,21 @@ setImmediate(async()=>{
   b.revision++;state.revision++;
   await context.watch();
   assert.equal(dispatch.disabled,true);
+  assert.equal(team.disabled,true);
   query.value='';query.oninput();
+  state.cases.push(...['D','E','F'].map(id=>({...task,id:'case-'+id,revision:5})));
+  await context.watch();
+  for(const id of ['B','D','E'])check('case-'+id);
+  assert.equal(team.disabled,false);
+  check('case-F');
+  assert.equal(team.disabled,true);
+  assert.equal(dispatch.disabled,false);
+  click('cases-team');
+  assert.equal(modal.open,false);
+  click('cases-dispatch');
+  assert.match(modal.innerHTML,/case-B[^]*case-D[^]*case-E[^]*case-F/);
+  modal.close();
+  click('cases-clear');
   click('cases-filter',{dataset:{filter:'busy'}});
   assert.match(list.innerHTML,/建模中/);
   assert.doesNotMatch(list.innerHTML,/case-B/);

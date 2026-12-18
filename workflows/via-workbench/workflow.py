@@ -5,6 +5,7 @@ import argparse
 import base64
 from datetime import datetime
 from fractions import Fraction
+from functools import lru_cache
 import hashlib
 import json
 import re
@@ -300,6 +301,52 @@ def _input_hash(task):
     return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def _file_stamp(path):
+    require(path.resolve() == path and path.is_file(), "原生工程文件不可用")
+    stat = path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+@lru_cache(maxsize=32)
+def _artifact_sha(path, stamp):
+    """1.3 的旧回执没有文件标识。仅在首次读取或文件变化时重新计算摘要。"""
+    return sha(path)
+
+
+def _native_validated(task, folder):
+    """只读核查当前待审工程，人工签收仍由 check_source 独立全量校验。"""
+    if (task["phase"] != 1 or task.get("signed") or task.get("verification") != "native"
+            or not task.get("local") or not re.fullmatch(r"Build-[0-9a-f]{12}", task["version"])):
+        return False
+    out = folder / "modeling" / task["version"][6:]
+    report = out / "readback.json"
+    if (task["model"] != str(out / "Initial.aedt")
+            or task["checks"] != [dict(label="建模回读", value=str(report))]
+            or report.resolve() != report or not report.is_file() or report.stat().st_size > 4 * 1024 * 1024):
+        return False
+    event = next((h for h in reversed(task["history"]) if h["title"] == "快速建模回读"), None)
+    if not event or event["detail"] != str(report) or event["cycleId"] != task["cycleId"]:
+        return False
+    raw = report.read_bytes()
+    if "reportSha256" in event and hashlib.sha256(raw).hexdigest() != event["reportSha256"]:
+        return False
+    data = json.loads(raw)
+    files = ("Initial.aedt", "Initial.aedb/edb.def")
+    if not (isinstance(data, dict) and data["validated"] is True and data["solved"] is False
+            and data["id"] == task["id"] and data["modelInputHash"] == task["modelInputHash"] == _input_hash(task)
+            and data["cutSha256"] == task["cut"]["aedbSha256"] and data["xmlSha256"] == task["stackupFile"]["sha256"]
+            and len(task["steps"]) == len(MODELING) and data["details"] == task["steps"][1:]
+            and data["sha256"] == task["sha256"] and set(task["sha256"]) == set(files)):
+        return False
+    for name in files:
+        path = out / name
+        stamp = _file_stamp(path)
+        if (list(stamp) != event.get("fileStamps", {}).get(name)
+                and _artifact_sha(path, stamp) != task["sha256"][name]):
+            return False
+    return True
+
+
 class Workbench:
     def __init__(self, root: Path, context: Path | None = None, *, project_root: Path | None = None):
         self.project_root = project_root.resolve() if project_root else None
@@ -470,6 +517,23 @@ class Workbench:
 
     def case_action(self, body):
         op = body["action"]
+        if op == "teamStatus":
+            db = self.read()
+            selected = cases.team_tasks(db, body)
+            rows = []
+            for row in self.case_rows(dict(db, tasks=selected)):
+                task = selected[row["id"]]
+                validated = False
+                if task["phase"] == 1 and not row["error"]:
+                    try:
+                        folder, _ = self.locations(task)
+                        validated = _native_validated(task, folder)
+                    except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError):
+                        pass  # 回执已损坏或项目不可用，不泄露本地路径。
+                rows.append(dict(id=row["id"], revision=row["revision"], readyToBuild=row["readyToBuild"],
+                                 owned=bool(row["owner"]), running=row["running"], mode=row["mode"],
+                                 nativeValidated=validated))
+            return dict(cases=rows)
         if op == "caseList":
             db = self.refreshed()
             return dict(revision=db["revision"], cases=self.case_rows(db))
@@ -682,6 +746,9 @@ class Workbench:
             t.update(verification="native", local=True, sha256=result["sha256"],
                      checks=[dict(label="建模回读", value=str(report))])
             log(t, "快速建模回读", str(report))
+            # report_for 刚核过这两份文件的完整摘要，团队轮询只需比对文件标识。
+            t["history"][-1].update(reportSha256=b["reportSha256"], fileStamps={
+                name: list(_file_stamp(report.parent / name)) for name in result["sha256"]})
         elif op == "step" and phase==0:
             i = len(t["steps"])
             detail = evidence(b,"detail","实际结果与证据")

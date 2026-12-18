@@ -156,6 +156,7 @@ async function copyVersion(){
 // Pin the checked revision so an edited case has to be checked again.
 const caseDesk=(()=>{
   let active=false,filter='all';
+  const teamLimit=3;
   const picks=new Map();
   const eligible=x=>x.phase===0&&x.mode==='active'&&x.readyToBuild===true&&
     !x.owner&&!x.pending&&!x.running&&!x.error;
@@ -169,8 +170,8 @@ const caseDesk=(()=>{
     .some(s=>String(s??'').toLowerCase().includes(query));
   function page(){
     return `<main id="case-center">
-      <div class="case-heading"><div><h1>任务总控</h1><p>勾选可分派的建模任务，每个子 Agent 只认领一个 ID。</p></div>
-        <div class="actions">${btn('reload','刷新','sync','plain')}${btn('cases-dispatch','分派指令','list','primary')}</div></div>
+      <div class="case-heading"><div><h1>任务总控</h1><p>勾选建模任务，在 DSH 开启团队协作。每批 1–${teamLimit} 项，每个子会话负责一项。</p></div>
+        <div class="actions">${btn('reload','刷新','sync','plain')}${btn('cases-dispatch','手动分派','list')}${btn('cases-team','交给 DSH 团队','cases','primary')}</div></div>
       <section class="panel">
         <div class="case-filters" role="group" aria-label="按状态筛选"></div>
         <div class="case-tools">
@@ -211,8 +212,10 @@ const caseDesk=(()=>{
   }
   function count(){
     const shown=document.querySelectorAll('#case-list article').length;
-    $('#case-count').textContent=`显示 ${shown} 项 · 已选 ${picks.size} 项`;
+    const over=picks.size>teamLimit;
+    $('#case-count').textContent=`显示 ${shown} 项 · 已选 ${picks.size} 项`+(over?` · 团队每批最多 ${teamLimit} 项，可手动分派`:'');
     $('[data-action="cases-clear"]').hidden=!picks.size;
+    $('[data-action="cases-team"]').disabled=!picks.size||over;
     $('[data-action="cases-dispatch"]').disabled=!picks.size
   }
   function rows(){
@@ -248,8 +251,13 @@ const caseDesk=(()=>{
     };
     update()
   }
-  function prompt(chosen){
-    const targets=chosen.map(({id,revision})=>({id,revision}));
+  function teamPrompt(targets){
+    const cases=JSON.stringify(targets);
+    return `请在 DSH 总控会话中使用原生团队协作。若未开启团队协作或工具不可用，请停止并提示我。
+仅调用一次 via_workbench_team({action:"dispatch",cases:${cases}})，每个子会话只在工作副本建模到 Validate。禁止求解、签收或代交回执。
+随后用相同的任务和版本调用 via_workbench_team({action:"status",cases:${cases}}) 对账，逐项汇报进度与异常。只有工作台的工程回执与待审模状态一致才算完成。若超时、部分失败或状态不明，只查状态，禁止重派。`
+  }
+  function prompt(targets){
     return `请在 DSH 总控会话里仅为这些任务 ID 和版本分工 ${JSON.stringify(targets)}。
 先用 via_workbench_cases({action:"list"}) 逐项核对，只给版本未变化且仍可分派的每个 ID 安排一个独立子 Agent，转交对应的 id、revision 和下列步骤。不得按名称或页面当前任务定位。总控只跟踪并按 ID 汇总负责人、验证报告和异常，不代交回执。
 每个子 Agent 只处理分给自己的一个 ID，按以下顺序执行。
@@ -258,13 +266,18 @@ const caseDesk=(()=>{
 3. 重新调用 via_workbench_status({id})，核对工程重开、Validate 和回执，报告 .aedt 路径和证据。验证完成后用最新本案版本调用 via_workbench_cases({action:"release",id,revision})。
 遇到冲突、异常、暂停或在途作业，停止并报告。超时先核实状态，禁止自动重试、重复登记或在作业未明时释放。禁止代替人工审模、审批、确认配置或启动求解。`
   }
-  function dispatch(){
+  function dispatch(team){
     const chosen=db.cases.filter(x=>eligible(x)&&picks.has(x.id)&&picks.get(x.id)===x.revision);
     if(!chosen.length||chosen.length!==picks.size)return update();
+    if(team&&chosen.length>teamLimit)return notify(`团队每批最多 ${teamLimit} 项。请减少勾选或使用手动分派。`);
+    const targets=chosen.map(({id,revision})=>({id,revision}));
+    const summary=chosen.map(x=>pair([x.name,x.refdes].filter(Boolean).join(' · '),x.id+' · r'+x.revision)).join('');
+    if(team)return handoffBox('交给 DSH 团队 · '+chosen.length+' 项',teamPrompt(targets),
+      '<p>请在 DSH 总控会话开启团队协作，核对全部勾选项（含筛选隐藏项）。仅建模到 Validate。</p>'+summary,'DSH');
     box('DSH 分派指令 · '+chosen.length+' 项',
       '<p>请核对全部勾选项，包括筛选隐藏的任务。复制后粘贴到 DSH 总控会话，工作台不会自动发送。</p>'+
-      chosen.map(x=>pair([x.name,x.refdes].filter(Boolean).join(' · '),x.id)).join('')+
-      `<textarea id="case-prompt" readonly rows="8" aria-label="分派指令">${esc(prompt(chosen))}</textarea>
+      summary+
+      `<textarea id="case-prompt" readonly rows="8" aria-label="分派指令">${esc(prompt(targets))}</textarea>
       <div class="actions">${btn('cases-copy','复制分派指令','list','primary')}<span id="case-copy-status" role="status"></span></div>`)
   }
   async function copy(){
@@ -304,7 +317,7 @@ const caseDesk=(()=>{
       return rows()
     }
     if(op==='clear'){picks.clear();return rows()}
-    if(op==='dispatch')return dispatch();
+    if(op==='dispatch'||op==='team')return dispatch(op==='team');
     if(op==='copy')return copy();
     const id=button.closest('[data-case]').dataset.case;
     if(op==='open')return request('select',{id});
@@ -573,6 +586,12 @@ function box(title,content,submit='',action=''){
   <form id="form" data-op="${action}"><div class="dialog-body">${content}</div>${submit?`<footer>${btn('close','取消')}<button type="submit" class="btn primary">${esc(submit)}</button></footer>`:''}</form>`;
   if(!modal.open)modal.showModal();
 }
+function handoffBox(title,prompt,summary,target=agentName){
+  const hint=canDraft?'将指令追加到当前对话草稿，保留已有文字。':'复制指令到 '+target+' 对话。';
+  box(title,`${summary}<p>${hint}工作台不会自动发送。</p>
+    <textarea id="handoff" data-target="${target}" aria-label="交接指令" readonly rows="6">${esc(prompt)}</textarea>
+    <div class="actions">${canDraft?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+target,'list',canDraft?'':'primary')}</div>`)
+}
 const field=(label,key,placeholder='',required=true,type='text',value='',attrs='')=>`<label>${esc(label)}<input type="${type}" ${type==='number'?'step="any"':''} name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required?'required':''} ${attrs}></label>`;
 const area=(label,key='detail',required=true)=>`<label>${esc(label)}<textarea name="${key}" rows="3" ${required?'required':''}></textarea></label>`;
 const check=(key,label,required=false)=>`<label class="tick"><input type="checkbox" name="${key}" ${required?'required':''}>${esc(label)}</label>`;
@@ -623,6 +642,12 @@ function click(op,button){
   if(op==='close')return modal.close();
   if(op==='reload')return request(null,{},'已重新读取本地记录');
   if(op.startsWith('cases-'))return caseDesk.click(op.slice(6),button);
+  // The case desk is also available on the project home page without a selected task.
+  if(op==='draft'&&canDraft)return window.parent.postMessage({type:'hfss-via-draft',text:$('#handoff').value},location.origin);
+  if(op==='copy'){
+    const el=$('#handoff');el.select();if(!navigator.clipboard)return notify('请按 Ctrl+C 复制选中文本');
+    navigator.clipboard.writeText(el.value).then(()=>{modal.close();notify('已复制，粘贴到 '+el.dataset.target+' 即可')}).catch(()=>notify('请按 Ctrl+C 复制选中文本'));return
+  }
   if(op.startsWith('boards-'))return boards.click(op,button);
   if(op==='new'||op==='newReviewed'){
     const reviewed=op==='newReviewed';
@@ -675,12 +700,7 @@ function click(op,button){
     const prompt=lead+'\n'+instruction;
     const readiness=fast?tag('快速建模已就绪 · 仅到 Validate','green'):
       initial&&db.nativePlan?.reason?`<p>快速建模暂不可用。${esc(db.nativePlan.reason)}</p>`:'';
-    return box('交给 '+agentName,`${readiness}<p>${canDraft?'将指令追加到当前对话草稿，保留已有文字。':'复制指令到 '+agentName+' 对话。'}工作台不会自动发送。</p><textarea id="handoff" readonly rows="6">${esc(prompt)}</textarea><div class="actions">${canDraft?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+agentName,'list',canDraft?'':'primary')}</div>`)
-  }
-  if(op==='draft'&&canDraft)return window.parent.postMessage({type:'hfss-via-draft',text:$('#handoff').value},location.origin);
-  if(op==='copy'){
-    const el=$('#handoff');el.select();if(!navigator.clipboard)return notify('请按 Ctrl+C 复制选中文本');
-    navigator.clipboard.writeText(el.value).then(()=>{modal.close();notify('已复制，粘贴到 '+agentName+' 即可')}).catch(()=>notify('请按 Ctrl+C 复制选中文本'));return
+    return handoffBox('交给 '+agentName,prompt,readiness)
   }
   if(op.startsWith('stage')){
     const phase=Number(op.slice(5));

@@ -169,7 +169,7 @@ header .btn[data-action=cases-toggle]+.btn:hover{color:#04685f;border-color:#8dc
 .case-error{grid-column:1/-1;color:#9e361b;background:#fff2ea;border-radius:6px;padding:6px 12px}
 .case-empty{text-align:center;padding:44px 14px;border-top:1px solid var(--line)}
 .case-foot{padding:12px 2px;font-size:12px}
-#case-prompt{line-height:1.7;background:#f8fafb}
+#case-prompt,#handoff{line-height:1.7;background:#f8fafb}
 @media(max-width:960px){
  header .local{display:none}
  .case-filters button{padding-left:10px}
@@ -211,6 +211,7 @@ header .btn[data-action=cases-toggle]+.btn:hover{color:#04685f;border-color:#8dc
  .case-tools label{max-width:none;flex-basis:100%}
 }
 @media(max-width:380px){
+ .case-heading .btn .ico,.dialog-body:has(#handoff) .btn .ico{display:none}
  body:has(header [data-action=cases-toggle]) header{flex-wrap:wrap;height:auto;padding-block:8px}
  header .actions{margin-left:auto}
  .case-filters button{padding:10px 7px}

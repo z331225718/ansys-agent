@@ -1,6 +1,8 @@
 # 在 DeepSeek Harness 中使用过孔优化工作台
 
-适用于本机运行的 DeepSeek Harness（DSH）。在 Windows 的 DSH `0.3.0-rc.3` 上验证了 Web 界面、原生工具和会话草稿。桌面版与 Web 版使用独立的 profile，请为实际使用的入口安装。需要 Python 3.10 或更新版本，记录、预检只需 Python 标准库和 DSH 自带的运行时。导入与裁剪另需[板图原生环境](../BOARD-NATIVE.md)。
+**1.4.0 · 团队建模**　在 DSH 根会话开启「智能体团队协作」，进入「过孔优化 → 任务总控」，勾选 1–3 项，点「交给 DSH 团队」。核对草稿后自行发送。每项建模到 Validate 即停，回到原根会话[核对全部结果](#多任务分工)后交人工审模。保留「手动分派」。
+
+适用于本机运行的 DeepSeek Harness（DSH）。此前在 Windows 的 DSH `0.3.0-rc.3` 上验证了工作台 Web 界面、单案工具和会话草稿。桌面版与 Web 版使用独立的 profile，请为实际使用的入口安装。需要 Python 3.10 或更新版本，记录、预检只需 Python 标准库和 DSH 自带的运行时。导入与裁剪另需[板图原生环境](../BOARD-NATIVE.md)。
 
 ## 桌面版安装
 
@@ -48,9 +50,34 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 ## 多任务分工
 
-先在工作台的「任务总控」勾选已准备好的目标并复制分派指令。支持智能体团队的 DSH 版本可在根会话的模型与推理等级菜单打开团队协作，参见 [DSH 团队界面](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-agent-team/README.zh.md)和[共享任务工具](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/team/tool-agent-team/README.zh.md)。请先核实各子 Agent 可用下表工具。若子会话没有工作台工具，停止派发并检查宿主配置。
+### 交给 DSH 团队
 
-总控只需读取列表、按选定 ID 分工和跟踪异常。每个子 Agent 使用自己的会话完成以下步骤。
+1. 从你直接发起的 DSH 对话（根会话）开启「智能体团队协作」，确认 [Team 任务板](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/team/tool-agent-team/README.zh.md)可用。团队建模还需宿主提供独立子会话服务。
+2. 在「任务总控」勾选 1–3 个不同的可分派目标，点「交给 DSH 团队」。核对清单中的完整 ID 和各自的任务版本（`revision`），包括被筛选隐藏的项目。指令只包含 ID、版本和协作要求。
+3. 在会话右侧点「追加到草稿」，或从完整页点「复制给 DSH」并粘贴到根会话。检查原有文字，确认只有一份分派指令，再自行发送。请保留这条消息里的 `cases`，重启后仍用它查询。
+4. 根会话按清单调用一次 `via_workbench_team({action:"dispatch",cases})`。插件检查版本、就绪状态、既有分工和子会话容量。每个获派的子会话只调用一次 `via_workbench_worker({})`，由插件认领指定副本、核对输入、建模、重开回读、Validate 并交还。总控无需手动创建子会话或代交回执。
+
+### 查进度和重启后核对
+
+在**原根会话**中用原来的 `cases` 调用 `via_workbench_team({action:"status",cases})`。重启 DSH 后先打开原对话，确认团队协作仍已开启。可直接发送下面这句话。
+
+> 请取上一条团队分派指令中完整的 cases，保留原 ID 和版本，只用 via_workbench_team 的 status 查询。按原清单逐项列出任务 ID、Team 任务号、负责人、工程回执及是否确认交还。指出缺失和异常项，不派发、不签收、不求解。
+
+核对返回的数量和每个 ID。工作台会返回当前版本，认领、登记和交还都会推进版本。请将 Team 任务标题中的 ID、起始版本与原清单对应起来。
+
+| 看到的结果 | 处理方式 |
+|---|---|
+| `confirmed=true` | 核对该项的 `nativeValidated=true`、`taskStatus=completed` 和工作台「待审模」。工程师打开对应版本，复核端口、回读报告与 Validate 证据，再决定通过或退回。 |
+| 仅有子会话回复、Team 显示完成或工具调用成功 | 仍需工作台原生回执、实际交还及匹配的 Team 分工。若 `confirmed=false` 或返回缺项，列为待核对。 |
+| 容量不足、版本变化或未就绪 | 保留其他已完成项。刷新工作台，确认该项未分派、无负责人且无在途作业后，再由工程师选择并发送新指令。 |
+| 仅创建了 Team 任务，子会话启动未确认 | 在原根会话用原清单查 `status`。仅在 `resumeAvailable=true`、人工确认无认领、无进程、无在途写入后，明确要求 `action="resume"` 并只传该项的原 ID 和起始版本。插件复用原 Team 任务并重新绑定一个子会话。普通 `dispatch` 不重复创建。 |
+| 已分派、超时、中断或回执不明 | 只查状态，核对任务目录、`modeling/build.lock`、原生进程和工程报告。由工程师判断是否暂停或接手。不得自动重派、强行清锁或用旧凭据续写。 |
+
+工作台的「暂停」「接手」会撤销认领，已启动的进程仍可能写盘。原根会话不可用时，先在工作台和本机核查，不要在新会话补发旧指令。团队流程不代签收、不提交求解。
+
+### 手动分派
+
+宿主缺少团队接口时，先确认没有已启动的团队作业，再在「任务总控」点「手动分派」。核对并复制指令给总控。此入口不受团队每批 3 项的限制。请先核实各子会话可用下表中的认领、状态和建模工具。每个子 Agent 使用自己的会话完成以下步骤。
 
 1. 调用 `via_workbench_cases({action:"list"})`，核对分派 ID、行版本、负责人及可用性。用 `via_workbench_cases({action:"claim",id,revision,owner})` 认领。名称只用于显示，宿主为每个会话保存独立的认领凭据。
 2. 认领后立刻用 `via_workbench_status({id})` 重新读取该项。核对 `ownsClaim`、目标、版本、输入摘要及授权。建模就绪时，使用这次返回的值调用一次 `via_workbench_build({id,revision,modelInputHash})`。页面切到别的任务不会改变这个 ID。
@@ -75,7 +102,9 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 | DSH 原生工具 | 使用方式 |
 |---|---|
-| `via_workbench_cases` | 总控用 list 列出任务。子 Agent 使用 claim 认领，核对回执后用 release 交还。 |
+| `via_workbench_team` | 原生团队的根会话用 dispatch 分派一次，随后用原清单和 status 逐项核对。 |
+| `via_workbench_worker` | 原生团队指定的子会话只调用一次，参数为空对象。目标由插件绑定。 |
+| `via_workbench_cases` | 手动分派时总控用 list 列出任务。子 Agent 使用 claim 认领，核对回执后用 release 交还。 |
 | `via_workbench_status` | 读取当前任务的 `id`、`revision`、`dag.currentStep`、配置、出发版、保留版、最近可比结果、在途作业和余下观察轮数。空记录库只返回任务列表和版本号。 |
 | `via_workbench_build` | 用户要求完成初始建模且 `nativePlan.available` 为真时，在同一会话传入状态中的 `id`、`revision`、`modelInputHash`。一次调用，核对返回的 `model`、`report` 和 DAG。只到 Validate。遇到异常先重读状态。 |
 | `via_workbench_update` | 同一 Agent 先读取，核对授权和工程证据，再把含 `id`、`revision`、`action` 等字段的 JSON **字符串**传给 `event`。可登记 `note`、`step`、`prepare`、`submit`、`abort`、`record`。详见[事件字段](../README.md#工作台与-codex-共用记录)。 |
@@ -88,7 +117,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 试调时登记实铜净变化、层、尺寸、最小间距、上限、Validate 和回读证据。换会话先核对审模周期、保留版与出发版。通过「原判定与重评」核对历史依据。
 
-任务变更、暂停、接手或归档后工具会拒绝旧写入。审模、返工、配置确认、退回和删除任务均由工程师在工作台操作，助手不得代办。只有快速建模工具会打开后台 AEDT 副本。三个工具都不会发起求解。DSH 会话所用模型可以收到工具返回的工程路径、网络名和记录，请按项目要求选择模型及会话。
+任务变更、暂停、接手或归档后工具会拒绝旧写入。审模、返工、配置确认、退回和删除任务均由工程师在工作台操作，助手不得代办。团队建模和单案快速建模会打开后台 AEDT 副本。上述工具均不会发起求解。DSH 会话所用模型可以收到工具返回的工程路径、网络名和记录，请按项目要求选择模型及会话。
 
 **[上一步与删除任务](../README.md#返回上一步或删除任务)**　「上一步」「下一步」可切换建模表单。确认退回已完成步骤后从该步重做，保留原参数和历史，AEDT 工程不自动回滚。源板任务退回第 1 步后重新选框。审模、尚未建立基线的优化配置和未派发的试调子步骤也可返回，既有仿真记录和已用预算不变。
 
