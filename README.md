@@ -4,6 +4,10 @@
 
 **1.6.0 · 多案例优化**　在「任务总控 → 多案例优化」勾选 1–3 项已授权计划，选「单会话串行」或「子 Agent 并发」。核对任务 ID、计划起始版本和模拟或真实模式，再把草稿发给 DSH 根会话。展开各项查看进度、保留版和交付清单。真实计划可按授权启动求解，模拟结果只供演练。详见[计划授权、两种执行方式与结果核对](workflows/via-workbench/OPTIMIZATION.md)。
 
+**[图解教程 · 用一个 DSH 会话依次优化两案](docs/tutorials/README.md)**　跟着 13 张截图勾选 C、D，发送一次串行指令，观察 JobQueue 自动接续，再核对四个作业和保留版。使用合成算例，无需开启团队协作。
+
+[在线逐步看图](docs/tutorials/README.md) · [阅读 PDF](docs/tutorials/DSH-1.6.0-serial.pdf) · [下载完整图包](docs/tutorials/DSH-1.6.0-serial.zip?raw=true) · [演练准备与恢复](docs/tutorials/setup.md)
+
 **串行验收**　原桌面 DSH 标准模式、High 根会话执行了一次串行分派和一次只读核对。两份合成案例通过本机 JobQueue Master 和一个 Worker，依次完成 C 基线、C 候选、D 基线、D 候选。D 在 C 最后一项作业结束 1.811 秒后才提交。两案均由同一根会话执行，均已确认收尾，各计一轮并模拟保留 R2。参数化模拟曲线仅用于检查调度、取数和选版，不代表真实 HFSS 性能。
 
 验收发现模拟候选没有正式评分基线时，状态页会短暂报错。修正后用无 Team 接口的插件宿主重跑串行实验，171 次状态读取全部成功。解压包通过 274 项 Python、11 项安装器和 38 项 Node 测试。多 Agent 并发优化仅覆盖替身测试，跨机验收待第二台机器上线。
@@ -22,18 +26,7 @@
 
 导入或建模遇到本机目录只读时，可按项目配置 [Windows 原生作业目录](workflows/via-workbench/README.md#windows-原生作业目录)。
 
-[观看 U21 初始建模教程（MP4，4 分 08 秒）](docs/tutorials/U21-DSH-Tutorial.mp4) · [中文字幕（SRT）](docs/tutorials/U21-DSH-Tutorial.srt)
-
-教程使用 v1.2.5 界面，演示从 BRD 导入到重开工程并通过 Validate 的完整操作。片中使用的本机目录修复已纳入 1.2.6。视频含画面字幕和章节，无音轨。复现时请使用自己的板次、引脚、裁剪范围和工作台新生成的任务指令。
-
-| 时间 | 步骤 |
-| --- | --- |
-| 00:00 | 导入源板并检查索引 |
-| 00:40 | 选择差分对、器件端和裁剪范围 |
-| 01:39 | 导入建模配置与叠层 XML |
-| 02:16 | 将任务交给 DSH |
-| 02:52 | 复核启动异常并继续原任务 |
-| 03:17 | 核对原生回读，停在人工审模 |
+### 从源板建立初始模型
 
 初始模型默认使用[内置 112G SerDes 设置](workflows/via-workbench/README.md#求解设置)，无需填写 Setup、Sweep 或提供脚本。支持[一次建模至 Validate](workflows/via-workbench/README.md#快速建模)，[核对两台机器的工作台版本](workflows/via-workbench/dsh/README.md#跨机器核对版本)。[按步骤填写建模参数](workflows/via-workbench/README.md#填写建模参数)，也可修改[建模示例](workflows/via-workbench/model-inputs.example.xml)后另存为 `model-inputs.xml` 导入。板厂叠层 XML 单独上传。保存参数后可交给 DSH 在副本上执行，实际完成进度以原生回读记录为准。
 
