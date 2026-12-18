@@ -39,41 +39,82 @@ def _target(task):
     return layer, nets, coax, box, z
 
 
-def _short_edge(poly, box):
-    vertices = list(poly.GetPoints())
-    # AEDT 把内侧焊盘处的弧高编码为额外点。只有实际顶点才占用边序号。
-    arcs = set()
-    corners = []
-    for v in vertices:
+_SIDES = ("-X", "-Y", "+X", "+Y")
+_RECUT = "请将裁剪边移到 P/N 共同的等宽平行直段，并垂直于走线切出"
+
+
+def _contour(poly, box):
+    # 保留 GetPoints 的起点和绕向。弧高标记属于前一个顶点出发的边，
+    # 不占用原生边号。开头的标记要等真实顶点总数确定后才能归到闭合边。
+    points, markers = [], []
+    for v in poly.GetPoints():
         if v.IsArc():
-            arcs.add((len(corners) - 1) % 4)
-        else:
-            corners.append(v)
-    _check(len(corners) == 4 and len(vertices) <= 5, "出线轮廓复杂，请检查裁剪后的末端")
-    vertices = corners
-    points = [(float(v.GetX()) * 1000, float(v.GetY()) * 1000) for v in vertices]
-    for x, y in points:
+            markers.append(len(points) - 1)
+            continue
+        x, y = float(v.GetX()) * 1000, float(v.GetY()) * 1000
         _check(box[0] - _TOL <= x <= box[2] + _TOL and box[1] - _TOL <= y <= box[3] + _TOL,
                "走线坐标超出裁剪框，请核对工程、单位及裁剪范围")
-    hits = []
-    axes = []
-    for i, a in enumerate(points):
-        b = points[(i + 1) % 4]
-        constant = [k for k in (0, 1) if abs(a[k] - b[k]) <= _TOL]
-        _check(len(constant) == 1, "走线末端不是轴对齐矩形，无法自动选边")
-        k = constant[0]
-        axes.append(k)
-        for side in (k, k + 2):
-            if max(abs(a[k] - box[side]), abs(b[k] - box[side])) <= _TOL:
-                hits.append((i, side))
-    _check(all(axes[i] != axes[i - 1] for i in range(4)) and len(hits) == 1,
-           "走线必须是矩形且仅有一条边与裁剪框重合")
-    i, side = hits[0]
-    _check(not arcs or arcs == {(i + 2) % 4}, '裁剪末端或两侧存在圆弧，请先规整端边')
-    a, b = points[i], points[(i + 1) % 4]
+        points.append((x, y))
+    if len(points) > 1 and points[0] == points[-1]:
+        points.pop()  # 显式闭合，已有边号不变
+    n = len(points)
+    _check(n >= 2, "出线轮廓缺少有效顶点，无法核对原生边号")
+    arcs = {i % n for i in markers}
+    _check(len(arcs) == len(markers) and all(i < n for i in markers), "圆弧标记异常，无法核对原生边号")
+    return points, arcs
+
+
+def _straight_depth(points, arcs, start, step, side):
+    """从端边的一端向板内沿侧壁量直段。共线分段可累加，但不能改动端边编号。"""
+    axis = side % 2
+    inward = 1 if side < 2 else -1
+    origin = points[start]
+    depth = 0.0
+    i = start
+    for _ in range(len(points)):
+        j = (i + step) % len(points)
+        edge = i if step == 1 else j
+        if edge in arcs:
+            return depth, "圆弧"
+        point = points[j]
+        distance = inward * (point[axis] - origin[axis])
+        if abs(point[1 - axis] - origin[1 - axis]) > _TOL or distance <= depth:
+            break
+        depth = distance
+        i = j
+    return depth, "转折、斜切或线宽变化"
+
+
+def _short_edge(poly, box, *, allow_internal=False):
+    points, arcs = _contour(poly, box)
+    n = len(points)
+    contacts = [(side, i) for side, limit in enumerate(box)
+                for i, p in enumerate(points) if abs(p[side % 2] - limit) <= _TOL]
+    if not contacts and allow_internal:
+        return None
+    _check(contacts, "轮廓未到达裁剪框，请核对出线层和裁剪范围")
+    sides = sorted({s for s, _ in contacts})
+    _check(len(sides) == 1, f"轮廓同时接触裁剪框的 {'、'.join(_SIDES[s] for s in sides)} 侧。{_RECUT}")
+    side = sides[0]
+    label = _SIDES[side]
+    # 单个顶点相切、分裂端边、同侧多出口均不能靠最短边或拼接后的虚拟边猜测。
+    _check(len(contacts) == 2, f"{label} 侧有 {len(contacts)} 个接触顶点，无法确定一条完整短边。"
+           f"请检查相切、端边分段或多个出口。{_RECUT}")
+    (_, i), (_, j) = contacts
+    if (j + 1) % n == i:
+        i, j = j, i
+    _check(n >= 3 and (i + 1) % n == j, f"{label} 侧接触点不构成唯一短边。{_RECUT}")
+    _check(i not in arcs, f"{label} 侧端边为圆弧。{_RECUT}")
+    a, b = points[i], points[j]
     width = math.dist(a, b)
-    _check(width + _TOL < math.dist(a, points[i - 1]), "裁剪框上的边不是唯一的外侧短边")
-    return dict(index=i, side=("-X", "-Y", "+X", "+Y")[side], width_mm=width,
+    _check(width > _TOL and abs(a[side % 2] - b[side % 2]) <= _TOL,
+           f"{label} 侧端边过短或未贴合切面。{_RECUT}")
+    # 局部两侧都须垂直于切面。保留短边判据，远端拐弯和焊盘形状不参与选边。
+    depth, stop = min(_straight_depth(points, arcs, i, -1, side),
+                      _straight_depth(points, arcs, j, 1, side))
+    _check(depth > width + _TOL,
+           f"{label} 侧短边宽 {width:g} mm，向内 {depth:g} mm 即遇{stop}，直段须长于线宽。{_RECUT}")
+    return dict(index=i, side=label, width_mm=width, straight_mm=depth, vertices=n,
                 mid_mm=[(v + w) / 2 for v, w in zip(a, b)])
 
 
@@ -88,12 +129,23 @@ def _edges(ed, task, layer, nets, box):
             candidates[net].append(name)
     result = []
     for net, names in candidates.items():
-        _check(len(names) == 1, f"{net} 在 {layer} 找到 {len(names)} 个多边形，无法唯一确定出线端")
-        edge = _short_edge(ed.GetPolygon(names[0]), box)
-        result.append(dict(prim=names[0], net=net, layer=layer, **edge))
+        hits = []
+        for name in sorted(names):
+            try:
+                edge = _short_edge(ed.GetPolygon(name), box, allow_internal=True)
+            except ValueError as exc:
+                raise ValueError(f"{net} · {layer} · {name}，{exc}") from exc
+            if edge is not None:
+                hits.append(dict(prim=name, net=net, layer=layer, **edge))
+        _check(hits, f"{net} 在 {layer} 找到 {len(names)} 个多边形，均未到达裁剪边，请核对出线层和裁剪范围")
+        _check(len(hits) == 1, f"{net} 在 {layer} 有 {len(hits)} 个多边形到达裁剪边，出口不唯一。{_RECUT}")
+        result.append(hits[0])
     a, b = result
-    _check(a["side"] == b["side"] and math.dist(a["mid_mm"], b["mid_mm"]) >
-           (a["width_mm"] + b["width_mm"]) / 2 + _TOL, "P/N 出线端不同侧或端边相交")
+    _check(a["side"] == b["side"],
+           f"{layer} 层 P/N 出线端不同侧（{a['net']} {a['side']}，{b['net']} {b['side']}）。{_RECUT}")
+    along = 1 if a["side"].endswith("X") else 0
+    _check(abs(a["mid_mm"][along] - b["mid_mm"][along]) > (a["width_mm"] + b["width_mm"]) / 2 + _TOL,
+           f"{layer} 层 {a['side']} 侧 P/N 端边相交或间距不足，请核对网络和裁剪范围")
     return result
 
 

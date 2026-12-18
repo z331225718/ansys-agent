@@ -37,6 +37,8 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
+**1.7.3** [走线端口选边](workflows/via-workbench/README.md#走线端口选边)按裁剪边上的局部直段判断，支持板内转弯、倒角与焊盘圆弧。切口不合适时，先根据报错核对网络和图层，再调整裁剪框。
+
 **1.7.2** 快速建模独立监视 AEDT 启动、进程退出和回执，异常时报告阶段并保留诊断。旧版本卡住时可在本包运行[只读诊断](workflows/via-workbench/README.md#建模中断诊断)，无需先安装或重新建模。
 
 **1.7.1** [第 5 步器件端口](workflows/via-workbench/README.md#器件端口)按实际结构选 BGA 焊球或 Bump 凸点。连接器可保留原器件类型。叠层回读查找材料名时忽略大小写。

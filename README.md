@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**1.7.2 · 建模中断诊断**　[下载离线包](downloads/HFSS-Via-Workbench-1.7.2.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**1.7.3 · 走线端口选边**　[下载离线包](downloads/HFSS-Via-Workbench-1.7.3.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+旧版提示「出线轮廓复杂」时，先检查[裁剪边上的 P/N 出口](workflows/via-workbench/README.md#走线端口选边)。只要切口符合要求，走线在板内转弯、倒角或接入圆弧焊盘时也可沿用原裁剪。
+
+**1.7.2 · 建模中断诊断**
 
 快速建模跟踪本次启动的 AEDT 进程，异常退出时报告失败阶段。旧版工具调用卡住时，可在出问题的电脑上直接用新包[只读诊断](workflows/via-workbench/README.md#建模中断诊断)，无需先升级或重新启动建模。
 

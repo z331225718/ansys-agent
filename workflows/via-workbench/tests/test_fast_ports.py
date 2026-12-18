@@ -12,17 +12,33 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.p
     import fast_ports as ports
 
 
-def rectangle(x, y, dx, dy, rotation=0):
+def contour(points):
+    """毫米轮廓，None 模拟不占用原生边号的弧高标记。"""
     polygon = Mock()
     vertices = []
-    for a, b in [(x, y), (x + dx, y), (x + dx, y + dy), (x, y + dy)]:
+    for point in points:
         v = Mock()
-        v.GetX.return_value = a / 1000
-        v.GetY.return_value = b / 1000
-        v.IsArc.return_value = False
+        v.IsArc.return_value = point is None
+        if point is None:
+            v.GetX.side_effect = v.GetY.side_effect = AssertionError("弧高标记没有顶点坐标")
+        else:
+            v.GetX.return_value = point[0] / 1000
+            v.GetY.return_value = point[1] / 1000
         vertices.append(v)
-    polygon.GetPoints.return_value = vertices[rotation:] + vertices[:rotation]
+    polygon.GetPoints.return_value = vertices
     return polygon
+
+
+def rectangle(x, y, dx, dy, rotation=0):
+    points = [(x, y), (x + dx, y), (x + dx, y + dy), (x, y + dy)]
+    return contour(points[rotation:] + points[:rotation])
+
+
+def dogleg(x):
+    # 内端的两个弧段夹着顶点 10。两侧直壁在距切面 0.06/0.09 mm 处各有一个共线点。
+    return [None, (x - .5, 2.6), (x - .5, 2), (x, 1.5), (x, .06),
+            (x, 0), (x + .2, 0), (x + .2, .09), (x + .2, 1.58),
+            (x - .3, 2.08), (x - .3, 2.6), None, (x - .4, 2.7)]
 
 
 class FastPorts(unittest.TestCase):
@@ -77,6 +93,16 @@ class FastPorts(unittest.TestCase):
         with Path(path).open("w", encoding="utf-8-sig", newline="") as f:
             csv.writer(f).writerows(reversed(self.rows))
 
+    def _bundle(self):
+        terminals = [dict(name=name, net=name.split(":")[1], layer="L5", mid_mil=[x / .0254, 0])
+                     for name, x in zip(self.wave, [2.1, 1.1])]
+        return dict(bundles=[dict(details=dict(terminal_type="BundleTerminal"), terminals=terminals)])
+
+    def _assert_no_port_writes(self):
+        self.ed.CreatePortsOnComponentsByNet.assert_not_called()
+        self.ed.CreateEdgePort.assert_not_called()
+        self.ex.SetDiffPairs.assert_not_called()
+
     def test_create_reopen_and_compare_endpoint_centres(self):
         self.task["route"] = "L05"
         live = ports.apply(self.app, self.task)
@@ -93,14 +119,61 @@ class FastPorts(unittest.TestCase):
         self.assertIn("J2/K2", saved["component"])
         self.ed.CreateEdgePort.assert_called_once()
         self.ex.SetDiffPairs.assert_called_once()
-        terminals = [dict(name=name, net=name.split(":")[1], layer="L5", mid_mil=[x / .0254, 0])
-                     for name, x in zip(self.wave, [2.1, 1.1])]
-        edb = dict(bundles=[dict(details=dict(terminal_type="BundleTerminal"), terminals=terminals)])
+        edb = self._bundle()
         check = ports.verify_bundle(saved, edb, self.task)
         json.dumps([live, saved, check], allow_nan=False)
-        terminals[0]["mid_mil"][1] = 1
+        edb["bundles"][0]["terminals"][0]["mid_mil"][1] = 1
         with self.assertRaisesRegex(ValueError, "短边"):
             ports.verify_bundle(saved, edb, self.task)
+
+    def test_complex_traces_preserve_native_edge_indices_and_reopen(self):
+        self.polys["a"] = contour(dogleg(1))
+        self.polys["b"] = contour(reversed(dogleg(2)))
+        live = ports.apply(self.app, self.task)
+        args = self.ed.CreateEdgePort.call_args.args[0]
+        self.assertEqual(args[2][3:], ["a", "edge:=", 4])
+        self.assertEqual(args[4][3:], ["b", "edge:=", 5])
+        saved = ports.verify(self.app, self.task)
+        self.ed.CreateEdgePort.assert_called_once()
+        self.assertEqual(live["edges"], saved["edges"])
+        for edge, x in zip(saved["edges"], [1.1, 2.1]):
+            self.assertEqual(edge["side"], "-Y")
+            self.assertEqual(edge["vertices"], 11)
+            self.assertAlmostEqual(edge["straight_mm"], 1.5)
+            self.assertAlmostEqual(edge["width_mm"], .2)
+            self.assertAlmostEqual(edge["mid_mm"][0], x)
+            self.assertAlmostEqual(edge["mid_mm"][1], 0)
+        edb = self._bundle()
+        self.assertEqual(ports.verify_bundle(saved, edb, self.task)["side"], "-Y")
+        edb["bundles"][0]["terminals"][1]["mid_mil"][0] = 2.1 / .0254
+        with self.assertRaisesRegex(ValueError, "短边"):
+            ports.verify_bundle(saved, edb, self.task)
+
+    def test_multiple_same_net_polygons_only_one_meets_cut(self):
+        self.nets["00_inner"] = "TX+"
+        self.polys["00_inner"] = rectangle(.55, 2.9, .1, .1)
+        live = ports.apply(self.app, self.task)
+        self.assertEqual([e["prim"] for e in live["edges"]], ["a", "b"])
+        self.assertEqual(self.ed.CreateEdgePort.call_args.args[0][2][3:], ["a", "edge:=", 3])
+
+    def test_another_boundary_contact_cannot_be_skipped_as_interior(self):
+        self.nets["extra"] = "TX+"
+        for shape in ([(3, 0), (3.2, .5), (2.8, .5)],
+                      [(3, 0), (3.2, 0), (3.5, 1), (3.3, 1)]):
+            with self.subTest(shape=shape):
+                self.polys["extra"] = contour(shape)
+                with self.assertRaises(ValueError):
+                    ports.apply(self.app, self.task)
+                self._assert_no_port_writes()
+
+    def test_closing_edge_with_repeated_first_point_and_chamfers(self):
+        # 裁剪端边从顶点 5 指向顶点 0。显式闭合点不应贡献额外的边。
+        points = [(1.2, 0), (1.2, 1.8), (1.15, 1.85), (1.05, 1.85), (1, 1.8), (1, 0)]
+        for side in ("-Y", "+X", "+Y", "-X"):
+            with self.subTest(side=side):
+                edge = ports._short_edge(contour(points + points[:1]), self.task["bbox"])
+                self.assertEqual((edge["side"], edge["index"]), (side, 5))
+            points = [(4 - y, x) for x, y in points]
 
     def test_arc_marker_only_at_pad_end(self):
         # 内端焊盘的弧高哨兵并非端口边的顶点。
@@ -128,7 +201,32 @@ class FastPorts(unittest.TestCase):
             self.polys["b"] = shape
             with self.assertRaises(ValueError):
                 ports.apply(self.app, self.task)
-        self.ed.CreatePortsOnComponentsByNet.assert_not_called()
+        self._assert_no_port_writes()
+
+    def test_unsafe_outlets_stop_before_any_port_is_created(self):
+        shapes = {
+            "分裂端边": [(2, 0), (2.1, 0), (2.2, 0), (2.2, 2), (2, 2)],
+            "闭合端边为弧": [None, (2.2, 0), (2.2, 2), (2, 2), (2, 0)],
+            "相邻侧壁为弧": [(2, 0), (2.2, 0), None, (2.2, .5), (2.2, 2), (2, 2)],
+            "斜切": [(2, 0), (2.2, 0), (2.6, 1.5), (2.4, 1.5)],
+            "单侧渐变": [(2, 0), (2.2, 0), (2.4, 1.5), (2, 1.5)],
+            "端边紧邻变宽处": [(2, 0), (2.2, 0), (2.2, .01), (2.4, .3), (2.4, 2), (2, 2)],
+            "同侧双出口": [(2, 0), (2.2, 0), (2.2, 1), (2.6, 1),
+                          (2.6, 0), (2.8, 0), (2.8, 1.3), (2, 1.3)],
+            "内端越界": [(2, 0), (2.2, 0), (2.2, 1), (4.1, 3), (2, 1.1)],
+        }
+        for reason, points in shapes.items():
+            with self.subTest(reason=reason):
+                self.polys["b"] = contour(points)
+                with self.assertRaises(ValueError):
+                    ports.apply(self.app, self.task)
+                self._assert_no_port_writes()
+
+    def test_recut_message_identifies_which_net_and_where(self):
+        self.polys["b"] = contour([(2, 0), (2.2, 0), (2.2, .1), (2.5, 1), (2, 1)])
+        with self.assertRaisesRegex(ValueError, r"TX- · L5 · b.*-Y.*0\.2 mm.*0\.1 mm.*等宽平行直段"):
+            ports.apply(self.app, self.task)
+        self._assert_no_port_writes()
 
     def test_existing_and_ambiguous_geometry_refused(self):
         self.names.append("existing")
@@ -136,9 +234,10 @@ class FastPorts(unittest.TestCase):
             ports.apply(self.app, self.task)
         self.names.clear()
         self.nets["extra"] = "TX+"
+        self.polys["extra"] = rectangle(3, 0, .2, 1.5)
         with self.assertRaisesRegex(ValueError, "2 个多边形"):
             ports.apply(self.app, self.task)
-        self.ed.CreatePortsOnComponentsByNet.assert_not_called()
+        self._assert_no_port_writes()
 
     def test_ambiguous_layer_name_prevents_port_creation(self):
         self.ed.GetStackupLayerNames.return_value = ["L05", "L5"]
