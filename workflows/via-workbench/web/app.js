@@ -208,6 +208,121 @@ function updateQueue(){
       ${records?`<ul id="queue-jobs">${records}</ul>`:q.configured&&!q.error?'<p>暂无作业</p>':''}</section>`;
   for(const [id,offset] of offsets)if(offset&&$(id))$(id).scrollTop=offset
 }
+// The optimization plan keeps its starting revision even as the underlying case advances.
+const optimizationDesk=(()=>{
+  const picks=new Map(),limit=3;
+  const states=new Map([['ready','待分派'],['requested','已请求'],['running','执行中'],['completed','已完成'],
+    ['blocked','受阻'],['failed','失败'],['paused','已暂停']]);
+  const execution=mode=>mode==='parallel'?'子 Agent 并发':mode==='serial'?'单会话串行':'待选择';
+  const kind=mode=>mode==='real'?'真实 · real':mode==='mock'?'模拟 · mock':'模式未知';
+  const plans=()=>Array.isArray(db.optimizations)?db.optimizations:[];
+  const ready=x=>x.state==='ready'&&!x.ownerId&&!x.rootId&&!x.execution&&!!x.runId&&
+    Number.isSafeInteger(x.revision)&&['mock','real'].includes(x.mode);
+  const status=x=>x.state==='completed'&&!x.settled||x.state==='ready'&&!ready(x)?'pending':x.state;
+  const key=x=>JSON.stringify([x.id,x.revision,x.runId,x.mode]);
+  const selected=x=>ready(x)&&picks.get(x.id)===key(x);
+  function page(){
+    return `<details id="case-optimizations" class="panel" hidden>
+      <summary><strong>多案例优化</strong><span id="opt-overview" role="status"></span>${icon('down')}</summary>
+      <div id="opt-toolbar">
+        <p>勾选 1–${limit} 项已授权计划，选择执行方式后核对 DSH 指令。并发需开启团队协作。</p>
+        <div class="actions"><span id="opt-count" role="status"></span>${btn('opt-clear','清空勾选','','plain')}
+          ${btn('opt-parallel',execution('parallel'),'cases','chosen')}${btn('opt-serial',execution('serial'),'list','chosen')}</div>
+      </div>
+      <div id="opt-list"></div>
+    </details>`
+  }
+  function delivery(x){
+    const dbValue=v=>v==null?'—':esc(v)+' dB';
+    return `<div class="opt-delivery">
+      <p>执行方式 · ${execution(x.execution)}　计划 <code>${esc(x.runId)}</code></p>
+      <p>根会话 <code>${esc(x.rootId||'—')}</code>　执行会话 <code>${esc(x.ownerId||'—')}</code></p>
+      <strong>${x.mode==='mock'?'模拟记录 · 不作真实交付':'交付清单'}</strong>
+      ${(x.rounds||[]).map(r=>`<div>
+        <b>${esc(r.version)}</b> · 作业 ${r.jobId==null?'—':'#'+esc(r.jobId)} · 主频段 ${dbValue(r.main)} · 高频段 ${dbValue(r.high)} · ${esc(r.decision||'待判定')}
+        <p>曲线摘要 <code>${esc(r.curveHash||'—')}</code></p>
+        <p>工程摘要 <code>${esc(r.projectHash||'—')}</code></p>
+      </div>`).join('')||'<p>暂无轮次记录</p>'}
+    </div>`
+  }
+  function row(x,name,expanded){
+    const state=status(x),warning=['blocked','failed','paused','pending'].includes(state);
+    return `<article data-plan="${esc(x.id)}">
+      <input type="checkbox" aria-label="勾选优化 ${esc(x.id)} · ${kind(x.mode)}" ${ready(x)&&!disconnected?'':'disabled'} ${selected(x)?'checked':''}>
+      <details data-run="${esc(key(x))}" ${expanded?'open':''}>
+        <summary>
+          <span><strong>${esc(name||x.id)}</strong> <code>${esc(x.id)} · r${esc(x.revision)}</code></span>
+          ${tag(kind(x.mode),x.mode==='real'?'real':'')}
+          ${tag(state==='pending'?'待核对':states.get(state)||state,warning?'amber':state==='completed'?'green':'')}
+          ${warning?tag(x.settled?'已结算':'未结算','amber'):''}
+          <span>试调 ${esc(x.used)} / ${esc(x.limit)} 轮 · 保留版 ${esc(x.best||'—')}</span>
+          <span class="opt-more">详情${icon('down')}</span>
+          <span class="opt-stage${warning?' warn':''}">${esc([x.stage,x.detail].filter(Boolean).join(' · '))}</span>
+        </summary>
+        ${delivery(x)}
+      </details>
+    </article>`
+  }
+  function count(){
+    $('#opt-count').textContent=`已选 ${picks.size} / ${limit} 项`;
+    $('[data-action="opt-clear"]').hidden=!picks.size;
+    for(const mode of ['parallel','serial'])
+      $('[data-action="opt-'+mode+'"]').disabled=disconnected||!picks.size||picks.size>limit
+  }
+  function update(){
+    const panel=$('#case-optimizations'),items=plans();
+    panel.hidden=!Array.isArray(db.optimizations);
+    for(const id of picks.keys())if(!items.some(x=>x.id===id&&selected(x))){
+      picks.delete(id);
+      notify('优化计划已变化，已取消对应勾选。')
+    }
+    if(panel.hidden)return;
+    $('#opt-overview').innerHTML=disconnected?'已断开 · 显示上次记录':!items.length?'暂无授权计划 · 查看准备步骤':
+      ['real','mock'].map(mode=>{
+        const group=items.filter(x=>x.mode===mode);
+        const total=(label,...keys)=>{
+          const n=group.filter(x=>keys.includes(status(x))).length;
+          return n?label+' '+n:''
+        };
+        const counts=[total('待分派','ready'),total('已请求','requested'),total('执行中','running'),
+          total('已完成','completed'),total('待关注','blocked','failed','paused','pending')].filter(Boolean);
+        return group.length?`<span>${tag(kind(mode),mode==='real'?'real':'')} ${counts.join('　')}</span>`:''
+      }).join('');
+    $('#opt-toolbar').hidden=!items.some(ready);
+    const open=new Set(Array.from(document.querySelectorAll('#opt-list details[open]'),d=>d.dataset.run));
+    const names=new Map(db.cases.map(x=>[x.id,x.name]));
+    $('#opt-list').innerHTML=items.map(x=>row(x,names.get(x.id),open.has(key(x)))).join('')||
+      '<p>请工程师在本机用 <code>optimizer.py authorize</code> 配置已审工程和候选方案，逐案授权后刷新。此处不会启动真实求解。</p>';
+    count()
+  }
+  function bind(){
+    $('#opt-list').onchange=e=>{
+      const x=plans().find(x=>x.id===e.target.closest('[data-plan]').dataset.plan);
+      if(!x||!ready(x)||disconnected)return update();
+      if(!e.target.checked)picks.delete(x.id);
+      else if(picks.size>=limit){
+        e.target.checked=false;
+        return notify(`每批最多选择 ${limit} 项优化计划。`)
+      }else picks.set(x.id,key(x));
+      count()
+    }
+  }
+  function click(mode){
+    if(mode==='clear'){picks.clear();return update()}
+    const available=new Map(plans().filter(selected).map(x=>[x.id,x]));
+    const chosen=Array.from(picks.keys(),id=>available.get(id)).filter(Boolean);
+    if(disconnected||!chosen.length||chosen.length!==picks.size||chosen.length>limit||!['parallel','serial'].includes(mode))return update();
+    const targets=chosen.map(({id,revision})=>({id,revision}));
+    const prompt=`请在 DSH 根会话中按各案已授权计划执行优化（${execution(mode)}）。
+仅调用一次 via_workbench_optimize({action:"dispatch",mode:"${mode}",cases:${JSON.stringify(targets)}})，禁止使用其他工具。
+根会话不得另行创建子会话、改派或重试，不得代为批准、签收或启动未授权作业。工具不可用或状态不明时停止并报告。
+逐案按 ID 报告模式、状态、试调轮数、保留版、交付证据和异常。模拟结果不得作为真实交付。`;
+    const review=chosen.map((x,i)=>pair((i+1)+'. '+kind(x.mode),x.id+' · r'+x.revision)).join('');
+    handoffBox('多案例优化 · '+execution(mode),prompt,
+      '<p>请核对任务 ID、计划起始版本和模式。真实计划可按授权启动作业。</p>'+review,'DSH')
+  }
+  return {page,bind,update,click,clear:()=>picks.clear()}
+})();
 // Local navigation and checked IDs are deliberately separate from db.task.
 // Pin the checked revision so an edited case has to be checked again.
 const caseDesk=(()=>{
@@ -232,6 +347,7 @@ const caseDesk=(()=>{
         <summary><strong>资源与队列</strong><span id="queue-budget"></span><span id="queue-overview"></span>${icon('down')}</summary>
         <div id="queue-info"></div>
       </details>
+      ${optimizationDesk.page()}
       <section class="panel">
         <div class="case-filters" role="group" aria-label="按状态筛选"></div>
         <div class="case-tools">
@@ -295,6 +411,7 @@ const caseDesk=(()=>{
     }
     if(!disconnected)$('.local').innerHTML='<i></i>本机工作区';
     updateQueue();
+    optimizationDesk.update();
     $('.case-filters').innerHTML=filters.map(([key,label,test])=>{
       const n=db.cases.filter(test).length;
       return `<button type="button" data-action="cases-filter" data-filter="${key}" class="${key==='error'&&n?'has-errors':''}" aria-pressed="${key===filter}">${label}<b>${n}</b></button>`
@@ -302,6 +419,7 @@ const caseDesk=(()=>{
     rows()
   }
   function bind(){
+    optimizationDesk.bind();
     $('#case-query').oninput=rows;
     $('#case-list').onchange=e=>{
       const item=e.target.closest('[data-case]'),x=db.cases.find(x=>x.id===item.dataset.case);
@@ -366,7 +484,7 @@ const caseDesk=(()=>{
     if(form.elements.detail.required&&!detail.trim())return notify('请填写交接或复核说明。');
     return request(op,{id:caseId,caseId,revision:Number(revision),detail:detail.trim()},'任务状态已更新')
   }
-  function leave(){active=false;picks.clear();filter='all'}
+  function leave(){active=false;picks.clear();optimizationDesk.clear();filter='all'}
   function click(op,button){
     if(op==='toggle'){
       if(active)leave();else active=true;
@@ -719,6 +837,7 @@ function click(op,button){
   if(op==='close')return modal.close();
   if(op==='reload')return request(null,{},'已重新读取本地记录');
   if(op.startsWith('cases-'))return caseDesk.click(op.slice(6),button);
+  if(op.startsWith('opt-'))return optimizationDesk.click(op.slice(4));
   // The case desk is also available on the project home page without a selected task.
   if(op==='draft'&&canDraft)return window.parent.postMessage({type:'hfss-via-draft',text:$('#handoff').value},location.origin);
   if(op==='copy'){
@@ -885,13 +1004,19 @@ async function watch(){
     if(disconnected||revision!==fresh.revision||casesChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
       db=fresh;t=db.task;c=db.config;disconnected=false;render();
       if(!caseDesk.active)notify('已同步本机工作记录');
-    }else if(JSON.stringify(db.queue)!==JSON.stringify(fresh.queue)){
-      db.queue=fresh.queue;
-      if(caseDesk.active)updateQueue()
+    }else{
+      if(JSON.stringify(db.queue)!==JSON.stringify(fresh.queue)){
+        db.queue=fresh.queue;
+        if(caseDesk.active)updateQueue()
+      }
+      if(JSON.stringify(db.optimizations)!==JSON.stringify(fresh.optimizations)){
+        db.optimizations=fresh.optimizations;
+        if(caseDesk.active)optimizationDesk.update()
+      }
     }
   }catch{
     disconnected=true;const status=$('.local');if(status)status.textContent='本机服务已断开';
-    if(caseDesk.active)updateQueue()
+    if(caseDesk.active){updateQueue();optimizationDesk.update()}
   }
 }
 if(canDraft)window.addEventListener('message',e=>{

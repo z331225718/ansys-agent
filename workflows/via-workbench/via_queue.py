@@ -175,7 +175,7 @@ def _fetch_verified(client, row, remote, folder):
             require(_outputs(result) == actual, "原结果目录与新回读不一致，保留现场待核对")
         else:
             fresh.rename(result)
-        return actual["_jobqueue_run_summary.json"][1]
+        return actual["_jobqueue_run_summary.json"][1], {path: digest for path, (_, digest) in actual.items()}
 
 
 class Manager:
@@ -207,7 +207,8 @@ class Manager:
             ]
             return view
 
-    def enqueue(self, ident, revision, ticket, version, entry, *, mode, authorize_solve=False, design="", setup=""):
+    def enqueue(self, ident, revision, ticket, version, entry, *, mode, authorize_solve=False, design="", setup="",
+                optimization=None):
         """只准备输入和授权记录。未运行调度器前不访问队列。"""
         config = settings(self.root)
         require(mode == "mock" or (mode == "real" and config["allowReal"] and authorize_solve is True),
@@ -240,6 +241,13 @@ class Manager:
         with record_lock(folder), tempfile.TemporaryDirectory(dir=folder) as tmp:
             archive = Path(tmp) / "input.zip"
             manifest = _pack(entry, archive)
+            grant = (task["intent"] or {}).get("optimization")
+            require(grant == optimization, "请由原优化计划封包")
+            if grant:
+                import optimizer
+                require(grant["projectHash"] == optimizer.digest(manifest) and grant["settings"] == config
+                        and grant["mode"] == mode and grant["selector"] == selector,
+                        "授权的工程、队列或指定设计已变化")
             if task["phase"] == 3:
                 for name, value in (task.get("sha256") or {}).items():
                     require(manifest.get(name, {}).get("sha256") == value, "打包结果与签收摘要不同")
@@ -284,6 +292,11 @@ class Manager:
         with self.locked() as db:
             task = db["tasks"][job["id"]]
             require(settings(self.root) == config, "核对期间队列配置变化")
+            grant = (task.get("intent") or {}).get("optimization")
+            if grant:
+                plan = db.get("optimizations", {}).get(task["id"], {})
+                require(plan.get("runId") == grant["runId"] and plan.get("state") == "running"
+                        and plan.get("ticket") == ticket and grant["settings"] == config, "优化派发已暂停或授权变化")
             require(revision == cases.version(db, job["id"]), "派发前任务版本已变化")
             intent = task.get("intent") or {}
             require(intent.get("intentId") == ticket and intent.get("queueManaged") and
@@ -332,7 +345,7 @@ class Manager:
         # this idempotent release and the read-only reconciliation.
         capacity.release(self.root, "solve-" + ticket)
         if state == "SUCCEEDED":
-            report_hash = _fetch_verified(client, row, remote, folder)
+            report_hash, output_hashes = _fetch_verified(client, row, remote, folder)
         with self.locked() as db:
             row = db["queueJobs"][ticket]
             task = db["tasks"][row["id"]]
@@ -340,6 +353,8 @@ class Manager:
             require(bound.get("intentId") == ticket and bound.get("jobId") == str(row["jobId"]),
                     "任务当前提交与远端编号不一致")
             fetched = state == "SUCCEEDED"
+            if fetched:
+                row["outputHashes"] = output_hashes
             for event in (bound, task["attempts"][-1]):
                 event.update(queueTerminal=state)
                 if fetched:
@@ -417,7 +432,7 @@ class Manager:
                         and not cases.holder(db, row["id"]), "请先核对任务归属和回执")
                 workflow.close_attempt(task, "aborted", reason)
                 if task["phase"] == 4:
-                    task.update(trial=[], observation=None, resumeVersion=task["best"]["version"])
+                    task.update(trial=[], observation=None, resumeVersion=(task["best"] or {}).get("version"))
                 workflow.log(task, "JobQueue 人工放弃结果", reason)
                 row.update(closed=True, detail="结果未核验，人工放弃取数", updated=workflow.now())
                 self.save(db, task_changed=True)
@@ -438,7 +453,7 @@ class Manager:
             row.update(state="WITHDRAWN", closed=True, detail="人工确认未提交并撤回", updated=workflow.now())
             workflow.close_attempt(task, "cancelled", row["detail"])
             if task["phase"] == 4:
-                task.update(trial=[], observation=None, resumeVersion=task["best"]["version"])
+                task.update(trial=[], observation=None, resumeVersion=(task["best"] or {}).get("version"))
             workflow.log(task, "JobQueue 撤回", row["detail"])
             self.save(db, task_changed=True)
 

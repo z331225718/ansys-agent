@@ -5,6 +5,7 @@ import {readFileSync} from "node:fs";
 import {request} from "node:http";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
+import {setTimeout as delay} from "node:timers/promises";
 
 export const name = "via-workbench";
 export const inject = [];
@@ -21,9 +22,10 @@ const assets = new Set(["/", "/index.html", "/style.css", "/app.js", "/dag.css",
 const actions = new Set(["note", "step", "prepare", "submit", "record", "abort"]);
 const limit = 6 * 1024 * 1024;
 
-function localRequest(port, path, data, signal) {
+function localRequest(port, path, data, signal,hostKey) {
   return new Promise((resolve, reject) => {
     const headers = data ? {"content-type":"application/json", "content-length":data.length} : {};
+    if(data&&hostKey)headers["X-Via-Host"]=hostKey;
     // 只给人操作的目录选择器延长等待，其他工作台请求仍快速超时。
     let timeout = 15000;
     if (data && data.length < 2048) {
@@ -87,14 +89,16 @@ function launchBuild(python,cwd,port,{id,revision,modelInputHash,claimKey}) {
 }
 
 export function service(spec) {
-  let child, opening, port, closed = false;
+  let child, opening, port, hostKey, closed = false;
   const cwd = join(spec.root, "workflows", "via-workbench");
   function start() {
     if (closed) return Promise.reject(new Error("插件已卸载"));
     if (opening) return opening;
+    const env={...process.env};
+    delete env.VIA_JOBQUEUE_TOKEN;
     const p = spawn(spec.python, ["-B","-X","utf8","-u","serve.py","--dsh","--root",spec.dataDir,
       "--port",String(spec.port), ...(spec.projectRoot ? ["--project-root",spec.projectRoot] : [])],
-      {cwd, stdio:["pipe","pipe","pipe"], windowsHide:true, shell:false});
+      {cwd,env, stdio:["pipe","pipe","pipe"], windowsHide:true, shell:false});
     child = p;
     let reason = "";
     p.stdin.on("error",()=>{});
@@ -116,6 +120,7 @@ export function service(spec) {
             throw new Error("无法核实工作台端口");
           clearTimeout(timer);
           port=ready.port;
+          hostKey=ready.hostKey;
           resolve(port);
         } catch(e) {p.kill();fail(e)}
       });
@@ -123,7 +128,7 @@ export function service(spec) {
     return opening;
   }
   async function call(path, data, signal) {
-    return localRequest(await start(),path,data,signal);
+    return localRequest(await start(),path,data,signal,hostKey);
   }
   async function summary(signal) {
     const response=await call("/api/summary",undefined,signal);
@@ -181,6 +186,12 @@ export function handler(local) {
           chunks.push(part);
         }
         data=Buffer.concat(chunks);
+        // Only host tools can supply DSH identities. The panel may query progress.
+        let body;
+        try {body=JSON.parse(data.toString("utf8"))}
+        catch {return reply(res,400,{error:"请提供有效的 JSON 操作"})}
+        if(body?.action==="optimizeRun")
+          return reply(res,403,{error:"优化须从 DSH 根会话分派，界面只能查看进度"});
       } else if(req.method!=="GET" || !assets.has(sub)){
         return reply(res,404,{error:"未知的过孔工作台操作"});
       }
@@ -211,7 +222,7 @@ export function registerTools(ctx,local) {
   function register(tool) {
     operations.set(tool.name,tool.execute);
     ctx.tools.register({...tool,execute:async (args,exec)=>{
-      if(isWorker(exec.agent))throw new Error("团队子会话仅可使用 via_workbench_worker 处理指定任务");
+      if(isWorker(exec.agent))throw new Error("团队子会话仅可调用分配给本会话的专用工具");
       return tool.execute(args,exec);
     }});
   }
@@ -402,6 +413,10 @@ export function registerTools(ctx,local) {
   });
 }
 
+const caseSelection={type:"array",minItems:1,maxItems:3,items:{type:"object",properties:{
+  id:{type:"string",pattern:"^[0-9a-f]{14}$"},revision:{type:"integer",minimum:0}},
+  required:["id","revision"],additionalProperties:false}};
+
 // The Team board persists assignments. A live binding, never an ID supplied by
 // the model, is the authority to use the worker tool for one specific case.
 function registerTeam(ctx,post,invoke) {
@@ -414,7 +429,8 @@ function registerTeam(ctx,post,invoke) {
     if(agent.session?.header?.origin!=="subagent")return false;
     const {team}=services();
     return !!team?.isEnabled(agent) && team.listTasks(agent).some(q=>
-      q.ownerId===agent.id && /^HFSS Validate [0-9a-f]{14} \/ v\d+$/.test(q.subject));
+      /^HFSS (Validate|Optimize) [0-9a-f]{14} \/ v\d+$/.test(q.subject) &&
+      (q.ownerId===agent.id || q.description?.startsWith("指定子会话 "+agent.id+"\n")));
   }
   function check(cases) {
     if(!Array.isArray(cases)||!cases.length||cases.length>3||
@@ -445,7 +461,7 @@ function registerTeam(ctx,post,invoke) {
     async execute(args,exec){
       const {agent,signal}=exec, job=active.get(agent?.id);
       const {team,agents}=services();
-      if(!job||job.started||Object.keys(args??{}).length||agent.session?.id!==agent.id||
+      if(!job||job.optimize||job.started||Object.keys(args??{}).length||agent.session?.id!==agent.id||
          agent.session.header?.origin!=="subagent"||agent.session.header?.parentSession!==job.root.id||
          agents.rootOf(agent)!==job.root||!team.isEnabled(agent))
         throw new Error("需要总控分配的原始子会话，每项只能执行一次");
@@ -487,9 +503,13 @@ function registerTeam(ctx,post,invoke) {
   const masks=new Map();
   ctx.on?.("agent/created",({agent})=>{
     const job=active.get(agent.id);
-    if(job&&agent.session.header.parentSession===job.root.id){
+    if(job&&agent.session.header.parentSession===job.root.id&&!job.child){
       if(!agent.ctx?.tools?.restrict)throw new Error("当前 DSH 无法限制子会话工具，请使用手动分派");
-      masks.set(agent,agent.ctx.tools.restrict({allow:[worker.name]}));
+      masks.set(agent,agent.ctx.tools.restrict({allow:[job.optimize?"via_workbench_opt_worker":worker.name]}));
+      job.child=agent;
+    } else if(!masks.has(agent)&&isWorker(agent)&&agent.ctx?.tools?.restrict){
+      // Restoring a child session must not restore its right to start work.
+      masks.set(agent,agent.ctx.tools.restrict({allow:[]}));
     }
   },{global:true});
   ctx.on?.("agent/disposed",({agent})=>{
@@ -503,19 +523,23 @@ function registerTeam(ctx,post,invoke) {
   const assignment=id=>"指定子会话 "+id+"\n只领取指定副本并建模至 Validate，交还后等待人工审模。禁止求解、签收或重复执行。";
   const pendingStart="启动未确认，核实无认领和原生作业后，须由工程师明确要求续派。";
   const resumable=q=>q?.status==="pending"&&!q.ownerId&&q.description===pendingStart;
-  async function launch(item,root,signal,team,agents,previous) {
-    const childId=randomUUID(), job={root,item,stage:"创建 Team 任务"};
+  async function launch(item,root,signal,team,agents,previous,optimize=false) {
+    const childId=randomUUID(), job={root,item,optimize,stage:"创建 Team 任务"};
     try {
       signal?.throwIfAborted();
-      const description=assignment(childId);
+      const description=optimize?optAssignment(childId,item):assignment(childId);
+      const subject=optimize?optSubject(item):prefix(item.id)+"v"+item.revision;
       job.task=previous
         ? await team.updateTask(root,{taskId:previous.id,expectedRevision:previous.revision,action:"edit",description},signal)
-        : await team.createTask(root,{subject:prefix(item.id)+"v"+item.revision,description},signal);
+        : await team.createTask(root,{subject,description},signal);
       job.stage="启动子会话";
       active.set(childId,job);
       workers.add(childId);
+      const instruction=optimize
+        ? "优化子智能体。立即且仅调用一次 via_workbench_opt_worker({})。插件已绑定唯一预授权计划，启动后等待回执。"
+        : "建模子智能体。立即且仅调用一次 via_workbench_worker({})。插件已绑定目标，自动领取、建模至 Validate 并交还。";
       const a=await agents.startActivation({provider:"spawn",parent:root,childId,
-        label:"HFSS "+item.id,prompt:[{type:"text",text:"你是任务 "+job.task.id+" 的 HFSS 建模子智能体。立即且仅调用一次 via_workbench_worker({})。插件已绑定目标，自动领取、建模至 Validate 并交还。不要调用其他工具，不要重试。用一句中文汇报其回执。"}],
+        label:(optimize?"HFSS Optimize ":"HFSS ")+item.id,prompt:[{type:"text",text:"你是任务 "+job.task.id+" 的 HFSS "+instruction+"不要调用其他工具，不要重试。用一句中文汇报其回执。"}],
         maxDepth:agents.resolveMaxDepth(undefined),signal,delivery:"caller"});
       try {
         if(a.childId!==childId)throw new Error();
@@ -528,7 +552,7 @@ function registerTeam(ctx,post,invoke) {
       active.delete(childId);
       reserved.delete(item.id);
     }
-    if(!job.confirmed&&job.task) {
+    if(!optimize&&!job.confirmed&&job.task) {
       try {
         const q=team.getTask(root,job.task.id);
         if(q.status!=="completed"&&q.description===assignment(childId)&&(!q.ownerId||q.ownerId===childId))
@@ -543,9 +567,7 @@ function registerTeam(ctx,post,invoke) {
     name:"via_workbench_team",
     description:"仅供 DSH 根会话。用户选定 1 至 3 项后，开启智能体团队协作，用 dispatch 一次创建原生 Team 任务，分别启动独立子会话建模到 Validate 并等待。随后用原 cases 和 status 逐项查证。仅在 resumeAvailable 为真且工程师已核实未启动、明确要求续派时用 resume。禁止自动重派。确认原生回读和交还才可报待审模，禁止签收或求解。",
     parameters:{type:"object",properties:{action:{type:"string",enum:["dispatch","status","resume"]},
-      cases:{type:"array",minItems:1,maxItems:3,items:{type:"object",properties:{
-        id:{type:"string",pattern:"^[0-9a-f]{14}$"},revision:{type:"integer",minimum:0}},
-        required:["id","revision"],additionalProperties:false}}},
+      cases:caseSelection},
       required:["action","cases"],additionalProperties:false},
     output,isConcurrencySafe:args=>args?.action==="status",
     async execute(args,{agent,signal}){
@@ -597,7 +619,201 @@ function registerTeam(ctx,post,invoke) {
       })});
     }
   });
+  registerOptimization(ctx,post,{active,reserved,services,check,launch});
   return isWorker;
+}
+
+const optSubject=({id,revision})=>"HFSS Optimize "+id+" / v"+revision;
+const optAssignment=(child,{runId})=>"指定子会话 "+child+"\n仅执行已授权优化计划 "+runId+" 一次，禁止改派或重试。";
+const terminal=row=>row.settled===true&&["completed","blocked","failed","paused"].includes(row.state);
+const optReady=row=>row.state==="ready"&&!row.ownerId&&!row.rootId&&!row.execution;
+const samePlan=(row,item)=>row.id===item.id&&row.revision===item.revision&&
+  !!row.runId&&row.runId===item.runId&&row.mode===item.mode;
+const matchesOwner=(row,rootId,ownerId,execution)=>!!ownerId&&row.rootId===rootId&&
+  row.ownerId===ownerId&&row.execution===execution;
+
+// Only expose the optimization summary. A missing ID means there is no authorized plan.
+function optRows(response,items) {
+  const rows=new Map();
+  if(!Array.isArray(response?.cases))throw new Error("缺少优化回执");
+  for(const row of response.cases){
+    const {id,revision,runId,mode,state,stage,detail,used,limit,best,rounds,ownerId,rootId,execution,settled}=row;
+    if(!items.some(r=>r.id===id)||rows.has(id)||!Number.isSafeInteger(revision)||
+       typeof runId!=="string"||!/^[a-f0-9]{32}$/.test(runId)||!["mock","real"].includes(mode)||
+       !["ready","requested","running","completed","blocked","failed","paused"].includes(state)||
+       typeof settled!=="boolean"||!Array.isArray(rounds))
+      throw new Error("优化回执不一致，请核对计划和在途作业，禁止重派");
+    rows.set(id,{id,revision,runId,mode,state,stage,detail,used,limit,best,ownerId,rootId,execution,settled,
+      rounds:rounds.map(({version,jobId,main,high,decision,curveHash,projectHash})=>
+        ({version,jobId,main,high,decision,curveHash,projectHash}))});
+  }
+  return items.map(item=>rows.get(item.id)??{id:item.id,revision:item.revision,state:"unplanned",settled:false});
+}
+
+function registerOptimization(ctx,post,{active,reserved,services,check,launch}) {
+  const attempted=new Set();
+  async function snapshot(items,signal) {
+    return optRows(await post({action:"optimizeStatus",ids:items.map(r=>r.id)},signal),items);
+  }
+  // Only this call writes. After an ambiguous POST, subsequent checks are always read-only.
+  async function run(item,root,owner,execution,signal,stillAssigned) {
+    const [current]=await snapshot([item],signal);
+    if(!samePlan(current,item)||!optReady(current)||attempted.has(item.runId)||(stillAssigned&&!stillAssigned()))
+      throw new Error("计划、版本或归属已变化，禁止重派");
+    signal?.throwIfAborted();
+    attempted.add(item.runId);
+    const {id,revision,runId}=item;
+    const response=await post({action:"optimizeRun",id,revision,runId,ownerId:owner.id,rootId:root.id,execution},signal);
+    const [ack]=optRows(response,[item]);
+    const bound=row=>samePlan(row,item)&&matchesOwner(row,root.id,owner.id,execution);
+    if(!bound(ack))throw new Error("优化启动回执冲突");
+    const until=Date.now()+60*60*1000;
+    for(;;){
+      const [row]=await snapshot([item],signal);
+      if(!bound(row))throw new Error("优化计划或归属已变化");
+      if(!["requested","running"].includes(row.state)&&
+         !(row.mode==="real"&&row.state==="blocked"&&row.stage==="等待工程师复核"))return row;
+      if(Date.now()>=until)return row;
+      await delay(3000,undefined,{signal});
+    }
+  }
+  const pending="回执未确认，请用 status 核对计划、归属和队列，禁止重派";
+  const outcome=row=>["requested","running"].includes(row.state)?"等待超时，"+pending:
+    !terminal(row)?pending:row.state==="completed"?"优化已完成":"优化已停止，请核对停止原因";
+  ctx.tools.register({
+    name:"via_workbench_opt_worker",
+    description:"仅限总控指定的优化子会话，空参数调用一次。领取唯一 Team 任务，启动其预授权计划并等待工作台回执，禁止重试。",
+    parameters:{type:"object",properties:{},additionalProperties:false},output,isConcurrencySafe:()=>false,
+    async execute(args,{agent,signal}){
+      const job=active.get(agent?.id);
+      if(!job?.optimize||job.child!==agent||job.started||!args||Array.isArray(args)||typeof args!=="object"||
+        Object.keys(args).length||agent.session?.id!==agent.id||agent.session.header?.origin!=="subagent"||
+        agent.session.header.parentSession!==job.root.id)
+        throw new Error("须由原始优化子会话空参数调用一次");
+      const {team,agents}=services();
+      const {item,root}=job;
+      if(agents.rootOf(agent)!==root||!team.isEnabled(agent))throw new Error("优化团队归属不匹配");
+      job.started=true;
+      const assigned=q=>q.id===job.task.id&&q.ownerId===agent.id&&q.subject===optSubject(item)&&
+        q.description===optAssignment(agent.id,item);
+      try {
+        signal?.throwIfAborted();
+        job.stage="领取优化任务";
+        const task=await team.updateTask(agent,{taskId:job.task.id,expectedRevision:job.task.revision,action:"claim"},signal);
+        if(!assigned(task)||task.status!=="in_progress")throw new Error();
+        job.stage="启动并等待优化";
+        const row=await run(item,root,agent,"parallel",signal,()=>{
+          const latest=team.getTask(root,task.id);
+          return assigned(latest)&&latest.status==="in_progress"&&latest.revision===task.revision;
+        });
+        job.stage=outcome(row);
+        if(terminal(row)&&row.state==="completed"){
+          const finished=await team.updateTask(agent,{taskId:task.id,expectedRevision:task.revision,action:"complete"});
+          if(!assigned(finished)||finished.status!=="completed")throw new Error();
+          job.confirmed=true;
+        }
+      } catch {job.stage=pending}
+      return JSON.stringify({id:item.id,taskId:job.task.id,confirmed:!!job.confirmed,message:job.stage});
+    }
+  });
+
+  let serialActive=false;
+  async function serial(rows,cases,root,signal,results) {
+    if(serialActive)throw new Error("已有串行批次在等待回执，请先核对进度");
+    serialActive=true;
+    let stopped=false;
+    try {
+      for(const [i,item] of rows.entries()){
+        const {id}=item;
+        if(stopped){results.set(id,{message:"前案未确认安全结束，本案未启动"});continue}
+        if(item.revision!==cases[i].revision||reserved.has(id)||!optReady(item)){
+          stopped=!(item.revision===cases[i].revision&&terminal(item)&&matchesOwner(item,root.id,root.id,"serial"));
+          continue;
+        }
+        reserved.add(id);
+        try {
+          const row=await run(item,root,root,"serial",signal);
+          stopped=!terminal(row);
+          results.set(id,{message:outcome(row),confirmed:!stopped&&row.state==="completed"});
+        } catch {
+          stopped=true;
+          results.set(id,{message:pending,confirmed:false});
+        } finally {reserved.delete(id)}
+      }
+    } finally {serialActive=false}
+  }
+
+  const tasksFor=(team,root,item)=>team.listTasks(root).filter(q=>q.subject===optSubject(item));
+  async function parallel(rows,cases,root,signal,results,team,agents) {
+    if(!agents.getProvider?.("spawn")||
+      !["capacityOf","resolveMaxDepth","startActivation"].every(k=>typeof agents[k]==="function")||
+      !["createTask","getTask","updateTask"].every(k=>typeof team[k]==="function"))
+      throw new Error("缺少 DSH 原生子会话或 Team 服务，未派发。可明确改用 serial 串行");
+    const ready=rows.filter((item,i)=>item.revision===cases[i].revision&&optReady(item)&&
+      !reserved.has(item.id)&&!attempted.has(item.runId)&&!tasksFor(team,root,item).length);
+    const {running,limit}=agents.capacityOf(root);
+    if(!(limit-running>=ready.length)){
+      for(const {id} of ready)results.set(id,{message:"子会话容量不足，本批未分派。可明确改用 serial 串行"});
+      return;
+    }
+    await Promise.all(ready.map(async item=>{
+      reserved.add(item.id);
+      const result=await launch(item,root,signal,team,agents,undefined,true);
+      if(!result.confirmed&&result.stop==="error")result.message=pending;
+      results.set(item.id,result);
+    }));
+  }
+
+  ctx.tools.register({
+    name:"via_workbench_optimize",
+    description:"仅限 DSH 根会话。按用户指定的 1 至 3 个 ID、计划起始版本和模式 dispatch 一次，启动本机预授权优化并等待。parallel 使用原生 Team 独立子会话，serial 由根会话依次执行。用原参数和 status 核对每项 confirmed、预算、轮次和停止原因。mock 只作演练。禁止自动改模式或重派。",
+    parameters:{type:"object",properties:{action:{type:"string",enum:["dispatch","status"]},
+      mode:{type:"string",enum:["parallel","serial"]},cases:caseSelection},
+      required:["action","mode","cases"],additionalProperties:false},
+    output,isConcurrencySafe:args=>args?.action==="status",
+    async execute(args,{agent,signal}){
+      const cases=check(args?.cases);
+      const {action,mode}=args;
+      if(!["dispatch","status"].includes(action)||!["serial","parallel"].includes(mode)||Object.keys(args).length!==3)
+        throw new Error("请指定 dispatch 或 status 及 parallel 或 serial，不能传入其他参数");
+      const header=agent?.session?.header;
+      if(!agent?.id||!header||agent.session.id!==agent.id||header.parentSession||header.origin==="subagent")
+        throw new Error("仅 DSH 根会话可分派或核对优化任务");
+      const {agents,team}=mode==="parallel"?services():{};
+      if(mode==="parallel"&&(agents?.rootOf?.(agent)!==agent||!team?.isEnabled?.(agent)||typeof team.listTasks!=="function"))
+        throw new Error("请从 DSH 根会话开启原生团队协作，或明确选择 serial 串行");
+      signal?.throwIfAborted();
+      const results=new Map(), initial=await snapshot(cases,signal);
+      let rows=initial;
+      if(action==="dispatch"){
+        signal?.throwIfAborted();
+        if(mode==="serial")await serial(initial,cases,agent,signal,results);
+        else await parallel(initial,cases,agent,signal,results,team,agents);
+        rows=await snapshot(cases,signal);
+      }
+      return JSON.stringify({mode,cases:rows.map((row,i)=>{
+        const run=results.get(row.id);
+        const tasks=team?tasksFor(team,agent,cases[i]):[];
+        const task=tasks[0];
+        const owner=team?task?.ownerId:agent.id;
+        const assigned=!team||tasks.length===1&&task.description===optAssignment(owner,row)&&
+          (!run?.childId||run.childId===owner);
+        const bound=assigned&&matchesOwner(row,agent.id,owner,mode);
+        const current=row.revision===cases[i].revision&&samePlan(row,initial[i]);
+        const confirmed=current&&bound&&terminal(row)&&row.state==="completed"&&
+          (!team||task?.status==="completed")&&(!run||run.confirmed===true);
+        let message=run?.message;
+        if(row.state==="unplanned")message="无预授权优化计划，未启动";
+        else if(!current)message="计划或起始版本冲突，请核对工作台";
+        else if(!confirmed&&(!optReady(row)||task)&&!bound)message="分工或优化归属冲突，禁止重派，请核对回执";
+        else if(!message&&!confirmed&&bound&&terminal(row)&&row.state!=="completed")message=outcome(row);
+        else if(!confirmed&&bound&&team&&row.state==="completed"&&row.settled&&task?.status!=="completed")
+          message="本机已收尾，原 Team 任务尚未确认。请在原团队核对，不可重派";
+        else if(!message&&!confirmed&&(reserved.has(row.id)||attempted.has(row.runId)||task))message=pending;
+        return {...row,taskId:task?.id,taskStatus:task?.status,...run,message,confirmed};
+      })});
+    }
+  });
 }
 
 export function apply(ctx) {

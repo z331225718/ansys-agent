@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 import math
 import re
+import secrets
 import sys
 import threading
 import webbrowser
@@ -206,6 +207,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "请求内容必须为有效的 UTF-8 JSON")
         if not isinstance(body, dict) or not isinstance(body.get("action"), str) or not body["action"].strip():
             return self._error(400, "请在请求中提供操作名称 action")
+        if body["action"] == "optimizeRun" and (not getattr(self.server, "dsh", False) or
+                self.headers.get("X-Via-Host") != self.server.host_key):
+            return self._error(403, "请由 DSH 根会话或其专用子会话发起")
         if body["action"] == "pickProjectPath":
             if not self.server.picker.acquire(blocking=False):
                 return self._error(409, "请先关闭已打开的目录选择器")
@@ -269,6 +273,7 @@ def main(argv=None):
         parser.error("端口号必须在 0 到 65535 之间")
     try:
         server = WorkbenchServer(args.port)
+        server.dsh = args.dsh
     except OSError:
         parser.error(f"无法监听 127.0.0.1:{args.port}，请确认端口未被占用或用 --port 指定其他端口")
     with server:
@@ -281,11 +286,13 @@ def main(argv=None):
             parser.error(f"无法打开本地工作台，{exc}")
         url = f"http://127.0.0.1:{server.server_port}/"
         if args.dsh:
+            server.host_key = secrets.token_hex(32)
             def parent_monitor():
                 sys.stdin.buffer.read()
                 server.shutdown()
             threading.Thread(target=parent_monitor, daemon=True).start()
-            print(json.dumps({"service":"via-workbench", "port":server.server_port}), flush=True)
+            print(json.dumps({"service":"via-workbench", "port":server.server_port,
+                              "hostKey":server.host_key}), flush=True)
         else:
             print(f"工作台已启动 {url}  按 Ctrl+C 停止服务", flush=True)
         if not args.dsh and not args.no_browser:

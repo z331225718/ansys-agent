@@ -541,6 +541,8 @@ class Workbench:
                        ownsClaim=owns) if scoped else dict(revision=db["revision"], cases=self.case_rows(db))
         if not scoped:
             import via_queue
+            import optimizer
+            context["optimizations"] = optimizer.rows(db)
             context["queue"] = via_queue.dashboard(self.root, db)
         return dict(**context, resourceRoot=str(self.root.resolve()), owner=owner, task=task, config=c, modelPlan=plan,
                     nativePlan=native, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
@@ -585,6 +587,8 @@ class Workbench:
         db = self.refreshed()
         task = cases.authorize(db, body)
         ident = task["id"]
+        import optimizer
+        optimizer.guard(db, ident, op)
         if op == "caseClaim":
             folder, _ = self.locations(task)
             require(not fast_model.progress(folder), "正在建模，请核对原作业后再认领")
@@ -622,6 +626,9 @@ class Workbench:
     def act(self, body):
         require(type(body) is dict and isinstance(body.get("action"), str), "请提供工作台操作")
         op = body["action"]
+        if op in ("optimizeStatus", "optimizeRun"):
+            import optimizer
+            return optimizer.action_locked(self, body)
         if op == "queueStatus":
             import via_queue
             return via_queue.dashboard(self.root, self.read())
@@ -690,6 +697,8 @@ class Workbench:
         else:
             require(db["current"] and body.get("id")==db["current"], "请重新选择任务")
             task = db["tasks"][db["current"]]
+            import optimizer
+            optimizer.guard(db, task["id"], op)
             if op in cases.CONTROL:
                 db.get("claims", {}).pop(task["id"], None)
             else:

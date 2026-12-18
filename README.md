@@ -2,6 +2,10 @@
 
 本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已审模型可直接继续。
 
+**1.6.0 · 多案例优化**　在「任务总控 → 多案例优化」勾选 1–3 项已授权计划，选「单会话串行」或「子 Agent 并发」。核对任务 ID、计划起始版本和模拟或真实模式，再把草稿发给 DSH 根会话。展开各项查看进度、保留版和交付清单。真实计划可按授权启动求解，模拟结果只供演练。详见[计划授权、两种执行方式与结果核对](workflows/via-workbench/OPTIMIZATION.md)。
+
+本次实测范围仅为单会话串行配合一个 JobQueue Worker。DSH 原生并发优化待第二台机器上线后再验证。
+
 **1.5.0 · 资源与 JobQueue**　在「任务总控 → 资源与队列」查看快速建模和托管求解共用的预算、排队原因和作业状态。DSH 可用 `via_workbench_queue({})` 只读查询本机记录。未配置 JobQueue 也可建模到 Validate。
 
 托管求解由工程师在本机逐项授权并运行队列工具。远端状态需同步，结果取回后交人工核对，模拟作业不能用于评分。详见[配额、授权与恢复](workflows/via-workbench/JOBQUEUE.md)。
@@ -50,7 +54,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop
 python -X utf8 workflows/via-workbench/dsh/install.py check --profile desktop
 ```
 
-[DSH 安装与卸载指南](workflows/via-workbench/dsh/README.md) 包含 Web 版安装、沿用已有任务、原生工具及更新步骤。插件和独立版都能在本机导入、裁剪和回读，均不会启动求解。原生操作需用装有 PyEDB 的 Python 安装插件，并配好 [Ansys 与 Cadence 转换环境](workflows/via-workbench/BOARD-NATIVE.md)。已在真实 BRD 验证，MCM 尚待真实样本验证。
+[DSH 安装与卸载指南](workflows/via-workbench/dsh/README.md) 包含 Web 版安装、沿用已有任务、原生工具及更新步骤。插件和独立版都能在本机导入、裁剪和回读，这些建模操作不会启动求解。原生操作需用装有 PyEDB 的 Python 安装插件，并配好 [Ansys 与 Cadence 转换环境](workflows/via-workbench/BOARD-NATIVE.md)。已在真实 BRD 验证，MCM 尚待真实样本验证。
 
 ## 独立启动工作台
 

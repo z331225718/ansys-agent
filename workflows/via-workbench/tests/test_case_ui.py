@@ -10,14 +10,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(shutil.which("node"), "Node.js required for web client tests")
 class CaseUiTests(unittest.TestCase):
-    def test_dispatch_and_control(self):
-        result = subprocess.run(["node", "-"], cwd=ROOT, input=CLIENT_CHECK,
+    def check_client(self, script):
+        result = subprocess.run(["node", "-"], cwd=ROOT, input=CLIENT_BASE + script,
                                 encoding="utf-8", capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ok", result.stdout)
 
+    def test_dispatch_and_control(self):
+        self.check_client(CLIENT_CHECK)
 
-CLIENT_CHECK = r"""
+    def test_optimization_copy(self):
+        self.check_client("const embedded=false;\n" + OPT_CHECK)
+
+    def test_optimization_draft(self):
+        self.check_client("const embedded=true;\n" + OPT_CHECK)
+
+
+CLIENT_BASE = r"""
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const elements=new Map();
 function element(selector){
@@ -48,6 +57,9 @@ const context={
   }
 };
 context.window.parent=context.window;
+"""
+
+CLIENT_CHECK = r"""
 vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
 setImmediate(async()=>{
   const click=context.click,modal=element('#modal'),list=element('#case-list'),query=element('#case-query');
@@ -188,6 +200,116 @@ setImmediate(async()=>{
   assert.match(actions(success),/JobQueue 托管 · 真实[^]*data-action="record"/);
   assert.match(actions(success,[1,2,3]),/data-action="step"/);
   assert.match(actions(success,[1,2,3,4]),/data-action="record"/);
+  console.log('ok')
+});
+"""
+
+OPT_CHECK = r"""
+const messages=[],opened=[];
+context.document.querySelectorAll=selector=>selector==='#opt-list details[open]'?opened:[];
+if(embedded){
+  context.location={origin:'https://dsh.local',search:'?agent=dsh&draft=1'};
+  context.window.addEventListener=()=>{};
+  context.window.parent={postMessage:(data,origin)=>messages.push([data,origin])};
+}
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(async()=>{
+  const click=context.click,modal=element('#modal'),list=element('#opt-list');
+  const panel=element('#case-optimizations'),overview=element('#opt-overview'),count=element('#opt-count');
+  const parallel=element('[data-action="opt-parallel"]'),serial=element('[data-action="opt-serial"]');
+  const choose=(id,checked=true)=>{
+    const target={checked,closest:()=>({dataset:{plan:id}})};
+    list.onchange({target});
+    return target.checked
+  };
+  click('cases-toggle');
+  assert.equal(panel.hidden,true);
+  state.optimizations=[];
+  await context.watch();
+  assert.equal(panel.hidden,false);
+  assert.match(list.innerHTML,/optimizer.py authorize/);
+  panel.open=true;
+  const plan={mode:'mock',state:'ready',stage:'<stage>',detail:'<img>',used:0,limit:3,best:'',rounds:[]};
+  const plans=state.optimizations=['A','B','C','D','E','F','G','H','I','J'].map((name,i)=>
+    ({...plan,id:'case-'+name,revision:1+i,runId:'plan-'+name}));
+  plans[1].mode='real';
+  ['requested','running','completed','blocked','failed','paused'].forEach((s,i)=>plans[i+4].state=s);
+  Object.assign(plans[6],{settled:true,execution:'parallel',ownerId:'<owner>',rootId:'<root>',used:1,best:'R2',
+    rounds:[{version:'R2',jobId:11,main:-21,high:0,decision:'<keep>',curveHash:'<curve>',projectHash:'<project>'}]});
+  await context.watch();
+  assert.match(overview.innerHTML,/真实 · real.*待分派 1.*模拟 · mock.*待分派 3.*已请求 1.*执行中 1.*已完成 1.*待关注 3/);
+  assert.match(list.innerHTML,/已完成[^]*保留版 R2[^]*子 Agent 并发[^]*&lt;root&gt;[^]*&lt;owner&gt;[^]*模拟记录[^]*#11.*-21 dB.*0 dB.*&lt;keep&gt;[^]*&lt;curve&gt;[^]*&lt;project&gt;/);
+  assert.doesNotMatch(list.innerHTML,/<img|<stage>|<same>|<curve>|<keep>/);
+  assert.equal((list.innerHTML.match(/disabled/g)||[]).length,6);
+  for(const x of plans.slice(4))choose(x.id);
+  assert.equal(parallel.disabled,true);
+  assert.equal(serial.disabled,true);
+  choose('case-B');choose('case-A');choose('case-C');
+  assert.equal(choose('case-D'),false);
+  assert.match(count.textContent,/3 \/ 3/);
+  choose('case-C',false);
+  assert.equal(parallel.disabled,false);
+  assert.equal(element('[data-action="cases-team"]').disabled,true);
+  const run=plans[5];
+  opened.push({dataset:{run:JSON.stringify([run.id,run.revision,run.runId,run.mode])}});
+  run.detail='新进度';
+  await context.watch();
+  assert.equal(panel.open,true);
+  assert.match(list.innerHTML,/plan-F[^>]+ open>[^]*新进度/);
+  assert.equal((list.innerHTML.match(/ checked/g)||[]).length,2);
+  a.revision++;state.revision++;
+  await context.watch();
+  click('cases-clear');
+  const targets=JSON.stringify([{id:'case-B',revision:2},{id:'case-A',revision:1}]);
+  for(const mode of ['parallel','serial']){
+    click('opt-'+mode);
+    assert.match(modal.innerHTML,/1\. 真实 · real[^]*2\. 模拟 · mock[^]*复制给 DSH/);
+    assert.equal(modal.innerHTML.includes('追加到草稿'),embedded);
+    const draft=modal.innerHTML.match(/<textarea id="handoff"[^>]*>([^]*?)<\/textarea>/)[1].replaceAll('&quot;','"');
+    assert.deepEqual(draft.match(/via_workbench_\w+\(.*?\)/g),[
+      `via_workbench_optimize({action:"dispatch",mode:"${mode}",cases:${targets}})`
+    ]);
+    assert.match(draft,/仅调用一次[^]*禁止使用其他工具[^]*不得另行创建子会话、改派或重试[^]*逐案/);
+    assert.doesNotMatch(draft,/case-C|same|stage|TX0_P/);
+    if(embedded){
+      element('#handoff').value=draft;
+      click('draft');
+      const [msg,origin]=messages.at(-1);
+      assert.equal(msg.type,'hfss-via-draft');
+      assert.equal(msg.text,draft);
+      assert.equal(origin,context.location.origin);
+    }
+    modal.close();
+  }
+  plans[0].revision++;
+  await context.watch();
+  assert.match(count.textContent,/1 \/ 3/);
+  context.offline=true;
+  await context.watch();
+  assert.equal(serial.disabled,true);
+  click('opt-serial');
+  assert.equal(modal.open,false);
+  context.offline=false;
+  await context.watch();
+  assert.equal(serial.disabled,false);
+  plans[1].state='requested';
+  await context.watch();
+  assert.equal(serial.disabled,true);
+  choose('case-A');
+  plans[0].mode='real';
+  await context.watch();
+  assert.equal(parallel.disabled,true);
+  choose('case-A');
+  click('opt-clear');
+  assert.equal(serial.disabled,true);
+  plans[6].settled=false;
+  plans[0].ownerId='worker';
+  await context.watch();
+  assert.doesNotMatch(overview.innerHTML,/已完成/);
+  assert.match(list.innerHTML,/待核对[^]*未结算/);
+  choose('case-A');
+  assert.equal(parallel.disabled,true);
+  assert.deepEqual(requests,[]);
   console.log('ok')
 });
 """
