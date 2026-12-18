@@ -5,7 +5,19 @@ from __future__ import annotations
 from contextlib import contextmanager
 import math
 from pathlib import Path
+import re
 import shutil
+
+
+# A net name is only a preview hint. Match distinct ground tokens rather than
+# arbitrary substrings (e.g. BACKGROUND, GND_SENSE or VSS_MON).
+_GROUND = re.compile(
+    r"(?:^|[_./-])(?:[ADPSR]?GND|[ADP]?VSSQ?)\d*(?:[_./-](?:\d+|A|D|P|ANA|DIG|PWR))?$", re.I
+)
+
+
+def is_ground_net(name: str) -> bool:
+    return isinstance(name, str) and bool(_GROUND.search(name.strip()))
 
 
 def _output(path: Path) -> Path:
@@ -72,18 +84,24 @@ def _pins(layout, preview=None):
                         layer=component.GetPlacementLayer().GetName())
 
 
-def _preview_via(pad, preview):
-    net = pad.GetNet().GetName()
-    if not net or not pad.GetComponent().IsNull():
+def _preview_via(pad, preview, net=None):
+    net = net or pad.GetNet().GetName()
+    component = pad.GetComponent()
+    if not net or (component is not None and not component.IsNull()):
         return
     vias = preview["vias"].setdefault(net, [])
-    if len(vias) >= 256:
+    if len(vias) >= 256 and not is_ground_net(net):
         preview["previewTruncated"].add(net)
         return
-    ok, point, _ = pad.GetPositionAndRotationValue()
     valid, start, stop = pad.GetLayerRange()
-    if ok and valid and start.GetName() != stop.GetName():
-        vias.append(dict(x=_mm(point.X), y=_mm(point.Y), start=start.GetName(), stop=stop.GetName()))
+    if valid and start.GetName() == stop.GetName():
+        return
+    ok, point, _ = pad.GetPositionAndRotationValue()
+    if not valid or not ok:
+        if is_ground_net(net):
+            preview["groundComplete"] = False
+        return
+    vias.append(dict(x=_mm(point.X), y=_mm(point.Y), start=start.GetName(), stop=stop.GetName()))
 
 
 def _copper(layout, layers, preview=None):
@@ -129,7 +147,7 @@ def _index(db, *, include_preview=True) -> dict:
         raise ValueError("整板回读缺少活动设计、网络或导体层")
     xmin = ymin = math.inf
     xmax = ymax = -math.inf
-    preview = dict(paths={}, vias={}, previewTruncated=set()) if include_preview else None
+    preview = dict(paths={}, vias={}, previewTruncated=set(), groundComplete=True) if include_preview else None
     for net, pin in _pins(layout, preview):
         nets[net].append(pin)
         xmin, ymin = min(xmin, pin["x"]), min(ymin, pin["y"])
@@ -152,6 +170,21 @@ def read_index(aedb: Path) -> dict:
     """Read an existing AEDB using the .NET backend in read-only mode."""
     with _open(_database(aedb), readonly=True) as db:
         return _index(db)
+
+
+def read_ground_vias(aedb: Path) -> dict[str, list[dict]]:
+    """Backfill old previews from ground nets only, without translating or saving."""
+    preview = dict(vias={}, groundComplete=True)
+    with _open(_database(aedb), readonly=True) as db:
+        for net in db.layout.core.Nets:
+            name = net.GetName()
+            if is_ground_net(name):
+                for pad in net.PadstackInstances:
+                    if not pad.IsLayoutPin():
+                        _preview_via(pad, preview, name)
+    if not preview["groundComplete"]:
+        raise ValueError("部分地孔的位置或层范围读取失败")
+    return preview["vias"]
 
 
 def import_board(source: Path, output_dir: Path) -> dict:

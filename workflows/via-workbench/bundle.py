@@ -16,7 +16,8 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     tests/test_fast_model.py tests/test_fast_edb.py tests/test_fast_ports.py tests/test_fast_setup.py
     model_inputs.py model-inputs.example.xml web/model-inputs.js web/model-inputs.css
     tests/test_model_inputs.py tests/test_model_flow.py
-    boards.py project_paths.py board_jobs.py board_native.py web/boards.js web/boards.css
+    boards.py project_paths.py board_jobs.py board_native.py board_ground.py web/boards.js web/boards.css
+    tests/test_board_ground.py tests/test_ground_ui.py
     web/index.html web/app.js web/style.css web/geometry.js web/geometry.css
     dag.py web/dag.js web/dag.css
     dsh/README.md dsh/package.json dsh/cordis.patch.yml dsh/client.js dsh/index.js
@@ -33,7 +34,7 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
-**1.6.1** 在「项目与源板」可删除单块板或整个项目的工作台记录，保留磁盘文件。单案建模请重新生成「交给 DSH」草稿，使用当前页面的版本。参见[删除范围与旧版任务](workflows/via-workbench/README.md#删除板子和项目)。
+**1.6.2** 在[裁剪预览](workflows/via-workbench/README.md#裁剪预览中的地孔)中查看框内和框外 0.5 mm 内的 GND 孔。旧板地孔索引不全时，工作台会尝试用 PyEDB 只读补查整板。原有[删除板子和项目](workflows/via-workbench/README.md#删除板子和项目)功能保留。
 
 在[任务总控](workflows/via-workbench/README.md#任务总控)中打开[多案例优化](workflows/via-workbench/OPTIMIZATION.md)，对预授权目标选择单会话串行或子 Agent 并发。单会话串行不需要开启 Team。另可在根会话开启「智能体团队协作」，选择「交给 DSH 团队」建模到 Validate。参见[并发资源与 JobQueue](workflows/via-workbench/JOBQUEUE.md)及[多任务分工](workflows/via-workbench/dsh/README.md#多任务分工)。
 

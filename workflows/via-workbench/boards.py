@@ -44,16 +44,29 @@ def pair(index, body):
     p_pins, n_pins = nets[p], nets[n]
     common = {pin["refdes"] for pin in p_pins} & {pin["refdes"] for pin in n_pins}
     require(common, "P/N 没有共同器件端，请核对网名和串联器件")
+    vias = {net: index.get("vias", {}).get(net, []) for net in (p, n)}
     return dict(pPins=p_pins, nPins=n_pins, bounds=index["bounds"], warnings=warnings,
                 paths={net: index.get("paths", {}).get(net, []) for net in (p, n)},
-                vias={net: index.get("vias", {}).get(net, []) for net in (p, n)},
-                previewTruncated=[net for net in (p, n) if net in index.get("previewTruncated", [])])
+                vias={net: points[:256] for net, points in vias.items()},
+                previewTruncated=[net for net, points in vias.items()
+                                  if len(points) > 256 or net in index.get("previewTruncated", [])])
 
 
 def anchor(pins, refdes, number):
     selected = [pin for pin in pins if pin["refdes"] == refdes and pin["pin"] == number]
     require(len(selected) == 1, "请明确选择同一器件上与 P/N 对应的唯一引脚")
     return selected[0]
+
+
+def checked_box(bbox, bounds):
+    require(isinstance(bbox, list) and len(bbox) == 4
+            and all(type(v) is int or (type(v) is float and isfinite(v)) for v in bbox),
+            "裁剪框需要四个有限的毫米坐标")
+    xmin, ymin, xmax, ymax = bbox
+    left, bottom, right, top = bounds
+    require(left <= xmin < xmax <= right and bottom <= ymin < ymax <= top,
+            "裁剪框越界或边界顺序不正确，请按源板毫米范围调整")
+    return bbox
 
 
 def selection(index, body):
@@ -69,14 +82,8 @@ def selection(index, body):
     interface = evidence(body, "interface", "器件界面")
     require(not re.search(r"[,，、;；/|+&]|bump.*bga|bga.*bump", interface, re.I),
             "请明确选择一个器件界面")
-    bbox = body.get("bbox")
-    require(isinstance(bbox, list) and len(bbox) == 4
-            and all(type(v) is int or (type(v) is float and isfinite(v)) for v in bbox),
-            "裁剪框需要四个有限的毫米坐标")
+    bbox = checked_box(body.get("bbox"), data["bounds"])
     xmin, ymin, xmax, ymax = bbox
-    left, bottom, right, top = data["bounds"]
-    require(left <= xmin < xmax <= right and bottom <= ymin < ymax <= top,
-            "裁剪框越界或边界顺序不正确，请按源板毫米范围调整")
 
     def inside(pin):
         return xmin <= pin["x"] <= xmax and ymin <= pin["y"] <= ymax

@@ -70,6 +70,70 @@ class BoardNative(unittest.TestCase):
         self.assertEqual(result["nets"]["GND"], [])
         self.assertEqual(result["paths"]["P"], [dict(layer="TOP", points=[[2, 3], [2, 4]])])
         self.assertEqual(result["vias"]["P"], [dict(x=2, y=4, start="TOP", stop="BOTTOM")])
+        self.assertTrue(result["groundComplete"])
+        self.assertNotIn("groundComplete", native._index(db, include_preview=False))
+
+    def test_ground_name_is_not_a_substring_search(self):
+        for name in ("GND", "gnd1", "Gnd_1", "GND_D", "1V8_AGND", "dgnd", "PGND", "VSS", "vssq"):
+            self.assertTrue(native.is_ground_net(name), name)
+        for name in ("", None, "BACKGROUND", "TXGND", "SGND_SENSE", "GND_SENSE_P", "VSS_MON", "VSSENSE"):
+            self.assertFalse(native.is_ground_net(name), name)
+
+    @staticmethod
+    def via(net, x):
+        pad = Mock()
+        pad.IsLayoutPin.return_value = False
+        pad.GetComponent.return_value.IsNull.return_value = True
+        pad.GetNet.return_value.GetName.return_value = net
+        point, start, stop = Mock(), Mock(), Mock()
+        point.X.ToDouble.return_value = x
+        point.Y.ToDouble.return_value = .002
+        start.GetName.return_value = "TOP"
+        stop.GetName.return_value = "BOTTOM"
+        pad.GetLayerRange.return_value = (True, start, stop)
+        pad.GetPositionAndRotationValue.return_value = (True, point, 0)
+        return pad
+
+    def test_ground_vias_beyond_normal_preview_cap_are_indexed_and_backfilled_readonly(self):
+        db = Mock()
+        ground, signal = self.via("GND", .001), self.via("P", .001)
+        pin, attached, single = [self.via("GND", .003) for _ in range(3)]
+        pin.IsLayoutPin.return_value = True
+        pin.GetComponent.return_value.IsNull.return_value = False
+        pin.GetComponent.return_value.GetTransform.return_value = None
+        attached.GetComponent.return_value.IsNull.return_value = False
+        single.GetLayerRange.return_value[2].GetName.return_value = "TOP"
+        pads = [pin, attached, single] + [ground] * 256 + [self.via("GND", .009)]
+        db.stackup.signal_layers = ["TOP", "BOTTOM"]
+        db.layout.core = SimpleNamespace(Nets=[signal.GetNet(), ground.GetNet()],
+                                         PadstackInstances=pads + [signal] * 257)
+        with patch.object(native, "_copper", return_value=self.copper):
+            index = native._index(db)
+        self.assertTrue(index["groundComplete"])
+        self.assertEqual(index["previewTruncated"], ["P"])
+        self.assertEqual(len(index["vias"]["P"]), 256)
+        self.assertEqual(len(index["vias"]["GND"]), 257)
+        self.assertEqual(index["vias"]["GND"][-1], dict(x=9, y=2, start="TOP", stop="BOTTOM"))
+
+        # No walk over the entire layout or non-ground padstacks is needed.
+        del db.layout.core.PadstackInstances
+        ground.GetNet().PadstackInstances = pads
+        with patch.object(native, "_open") as opened:
+            opened.return_value.__enter__.return_value = db
+            self.assertEqual(native.read_ground_vias(self.full), {"GND": index["vias"]["GND"]})
+            opened.assert_called_once_with(self.full, readonly=True)
+            db.save.assert_not_called()
+
+    def test_unreadable_ground_via_does_not_look_like_empty_area(self):
+        pad = self.via("GND", .001)
+        pad.GetPositionAndRotationValue.return_value = (False, None, 0)
+        preview = dict(vias={}, groundComplete=True)
+        native._preview_via(pad, preview)
+        self.assertFalse(preview["groundComplete"])
+        pad.GetNet().PadstackInstances = [pad]
+        with patch.object(native, "_open") as opened, self.assertRaisesRegex(ValueError, "地孔"):
+            opened.return_value.__enter__.return_value.layout.core.Nets = [pad.GetNet()]
+            native.read_ground_vias(self.full)
 
     def test_bad_input_and_missing_runtime(self):
         for name in ("absent.brd", "empty.mcm", "bad.zip"):

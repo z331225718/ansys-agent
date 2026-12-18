@@ -268,17 +268,50 @@ const boards=(()=>{
   }
   function mapNote(data){
     const available=[data.p,data.n].some(net=>data.paths?.[net]?.length||data.vias?.[net]?.length);
-    const scope=available?'绿 P、蓝 N。线为走线中心线，圆环为过孔参考点。各层叠显，弧线按弦示意。':'仅显示引脚中心。';
-    const warning=data.previewTruncated?.length?'部分走线或过孔已省略。':'';
-    return scope+warning+'灰点为其他引脚。请对照原版图复核出线、共同平行段、回流和障碍物。'
+    const scope=available?'绿 P、蓝 N，走线按中心线绘制，弧线按弦示意。':'未显示 P/N 走线和过孔。';
+    const warning=data.previewTruncated?.length?'部分 P/N 走线或过孔已省略。':'';
+    return scope+warning+'灰点为其他引脚。地孔按孔心位置计数，悬停查看网名和跨层。请在原版图核对孔径、切边和回流路径。'
+  }
+  // Match the neighbourhood queried by boardGround. Never expand the actual cut box.
+  const groundMargin=0.5;
+  function groundLayer(ground,box,X,Y,scale){
+    if(!ground)return {holes:'',legend:''};
+    const {groundVias=[],groundState,groundTotal,groundMessage}=ground;
+    const [l,b,r,u]=box,counts={inside:0,outside:0,edge:0};
+    const labels={inside:'框内',outside:'框外',edge:'孔心压线'};
+    const radius=Math.min(4,Math.max(1.5,scale*.12));
+    // Stacked vias share a centre in plan view. Keep every net and span in the tooltip.
+    const sites=new Map();
+    for(const {x,y,net,start,stop} of groundVias){
+      const key=`${x},${y}`;
+      if(!sites.has(key))sites.set(key,{x,y,spans:[]});
+      sites.get(key).spans.push(`${net} · ${start} → ${stop}`)
+    }
+    const holes=Array.from(sites.values(),({x,y,spans})=>{
+      const d=Math.min(x-l,y-b,r-x,u-y);
+      const pos=d===0?'edge':d>0?'inside':'outside';
+      counts[pos]++;
+      const title=`${labels[pos]} · (${x}, ${y}) mm\n${spans.join('\n')}`;
+      return `<circle class="ground-hole ${pos}" cx="${X(x)}" cy="${Y(y)}" r="${radius}"><title>${esc(title)}</title></circle>`
+    }).join('');
+    const limited=groundTotal>groundVias.length;
+    const status=groundState==='loading'?(groundMessage||'正在读取地孔…'):
+      groundState!=='ready'?(groundMessage||'地孔数据不完整，请核对原版图。'):
+      limited?`地孔密集，仅显示 ${groundVias.length} / ${groundTotal} 条跨层记录，请缩小范围。`:'';
+    const stats=groundVias.length||groundState==='ready'?`<div class="ground-legend">
+      <strong>${limited||groundState!=='ready'?'已显示的地孔':'GND 孔位'}</strong>
+      <span class="inside">框内 ${counts.inside}</span><span class="outside">框外 ${groundMargin} mm 内 ${counts.outside}</span>
+      ${counts.edge?`<span class="edge">孔心压线 ${counts.edge}</span>`:''}</div>`:'';
+    return {holes,legend:stats+(status?`<p class="${groundState==='loading'?'hint':'banner'}">${esc(status)}</p>`:'')}
   }
   // Project millimetres into the viewport with equal X and Y scale, positive Y pointing up.
-  function preview(data,box,all=false){
+  function preview(data,box,all=false,ground=null){
     const {pins,other,bounds,p}=data;
     const error=problem(data,box);
     if(!box.every(Number.isFinite)||box[0]>=box[2]||box[1]>=box[3])return `<p class="banner">${esc(error)}</p>`;
     const [l,b,r,u]=box;
-    const [x0,y0,x1,y1]=extent([...pins,...(all?other:[]),{x:l,y:b},{x:r,y:u}]);
+    const pad=ground?groundMargin:0;
+    const [x0,y0,x1,y1]=extent([...pins,...(all?other:[]),{x:l-pad,y:b-pad},{x:r+pad,y:u+pad}]);
     const s=Math.min(360/(x1-x0),176/(y1-y0));
     if(!(s>0&&Number.isFinite(s)))return '<p class="banner">请核对坐标范围。</p>';
     const X=x=>210+(x-(x1+x0)/2)*s,Y=y=>122-(y-(y1+y0)/2)*s;
@@ -289,11 +322,13 @@ const boards=(()=>{
     const interval=10**Math.floor(Math.log10(75/s));
     const unit=[5,2,1].find(n=>n*interval*s<=75)*interval;
     const labelsOverlap=Math.hypot(pins[0].x-pins[1].x,pins[0].y-pins[1].y)*s<28;
-    return `<svg class="source-map" viewBox="0 0 420 244" role="img" aria-label="引脚和裁剪框预览，X 向右、Y 向上">
+    const {holes,legend}=groundLayer(ground,box,X,Y,s);
+    return `<svg class="source-map" viewBox="0 0 420 244" role="img" aria-label="引脚、过孔和裁剪框预览，X 向右、Y 向上">
       <rect width="420" height="244" fill="#e3eaee"/><rect ${rect(bounds)} fill="#f7fafc"/>
       <path d="${Array.from({length:Math.ceil(420/(unit*s))},(_,i)=>`M${i*unit*s} 0V244M0 ${i*unit*s}H420`).join('')}" stroke="#dce5eb"/>
-      ${traces(data,X,Y)}
       <rect ${rect(box)} stroke="${color}" stroke-width="2" fill="${color}" fill-opacity=".08" stroke-dasharray="6 3"/>
+      ${holes}
+      ${traces(data,X,Y)}
       ${visible.map(pin=>`<circle cx="${X(pin.x)}" cy="${Y(pin.y)}" r="4" fill="${contains(box,pin)?'#c2730f':'#7b8b9c'}"><title>${esc(coord(pin))}</title></circle>`).join('')}
       ${pins.map((pin,i)=>{
         const x=X(pin.x),y=Y(pin.y),dy=labelsOverlap?(i?19:-19):0;
@@ -304,14 +339,16 @@ const boards=(()=>{
       <g fill="#536779"><path d="M12 226v4h${unit*s}v-4" stroke="#536779" fill="none"/>
         <text x="12" y="222">${mm(unit)} mm</text><text x="405" y="231" text-anchor="end">X →　Y ↑</text></g>
     </svg>
+    ${legend}
     <div class="source-caption"><strong>${mm(r-l)} × ${mm(u-b)} mm</strong><span>其他引脚 ${visible.length} / ${other.length}</span></div>
     ${error?`<p class="banner">${esc(error)}</p>`:included.length?`<p class="banner">框内另有 ${esc(included.map(pin=>pin.refdes+'.'+pin.pin).join('、'))}，请核对。</p>`:''}`
   }
   function mapPanel(data,box,edit=false){
     const {pins,other,bounds}=data;
     return `<div class="source-caption"><strong>裁剪范围 · mm</strong>
+      <label class="tick"><input type="checkbox" class="ground-toggle" checked>显示 GND 孔</label>
       ${other.length?'<label class="tick"><input type="checkbox" class="overview">显示所有端</label>':''}</div>
-      <div class="source-preview" aria-live="polite">${preview(data,box)}</div>
+      <div class="source-preview" aria-live="polite">${preview(data,box,false,{groundState:'loading'})}</div>
       ${edit?`<div class="actions">${[1,3].map(m=>`<button type="button" class="btn" data-margin="${m}">外扩 ${m} mm</button>`).join('')}</div>
         <div class="source-coords">${['X 最小','Y 最小','X 最大','Y 最大'].map((key,i)=>field(key,'edge'+i,'',true,'number',box[i])).join('')}</div>
         <p>源板范围 ${esc(formatBox(bounds))}</p>`:pair('左下 → 右上',formatBox(box))}
@@ -321,32 +358,60 @@ const boards=(()=>{
   function bindMap(root,data,initial,edit=false){
     const inputs=Array.from(root.querySelectorAll('.source-coords input'));
     const overview=root.querySelector('.overview');
-    const read=()=>edit?inputs.map(el=>el.valueAsNumber):initial;
+    const toggle=root.querySelector('.ground-toggle'),plot=root.querySelector('.source-preview');
+    const boardId=db.board.id,revision=db.revision;
+    const read=()=>edit?inputs.map(el=>el.valueAsNumber):initial.slice();
+    let pending,timer,ground;
+    const draw=()=>{plot.innerHTML=preview(data,read(),overview?.checked,ground)};
+    // A new endpoint can replace the preview inside the same wizard root.
+    const current=box=>pending===box&&plot.isConnected&&!plot.closest?.('dialog:not([open])')&&
+      db.revision===revision&&db.board?.id===boardId;
+    async function query(box){
+      if(!current(box))return;
+      try{
+        const result=await apiAction('boardGround',{boardId,bbox:box},revision);
+        if(!current(box))return;
+        if(result.revision!==revision)throw Error('记录已变化，请刷新后核对。');
+        ground=result;
+        if(result.groundState==='loading')timer=setTimeout(()=>query(box),1500)
+      }catch(err){
+        if(!current(box))return;
+        ground={groundState:'partial',groundMessage:'地孔预览不可用。'+err.message}
+      }
+      draw()
+    }
     const update=()=>{
+      clearTimeout(timer);
       const box=read();
-      root.querySelector('.source-preview').innerHTML=preview(data,box,overview?.checked);
+      const valid=box[0]<box[2]&&box[1]<box[3]&&box.every((v,i)=>Number.isFinite(v)&&
+        (i<2?v>=data.bounds?.[i]:v<=data.bounds?.[i]));
+      pending=toggle.checked&&valid?box:null;
+      ground=pending?{groundState:'loading'}:null;
+      draw();
+      if(pending)timer=setTimeout(()=>query(box),150);
       if(edit)$('#form [type=submit]').disabled=!!problem(data,box)
     };
-    if(overview)overview.onchange=update;
+    toggle.onchange=update;
+    if(overview)overview.onchange=draw;
     for(const input of inputs)input.oninput=update;
     for(const button of root.querySelectorAll('[data-margin]'))button.onclick=()=>{
       const box=candidate(data,Number(button.dataset.margin));
       inputs.forEach((input,i)=>input.value=box[i]);
       update()
     };
-    if(edit)update()
-    return update
+    update();
+    return draw
   }
   const taskData=()=>({pins:t.anchorPins,other:t.otherPins||[],bounds:db.board.bounds,p:t.p,n:t.n});
   async function bindTaskMap(root,edit=false){
     const data=taskData(),revision=db.revision;
-    const update=bindMap(root,data,t.bbox,edit),note=root.querySelector('.source-note');
+    const draw=bindMap(root,data,t.bbox,edit),note=root.querySelector('.source-note');
     try{
       const {paths,vias,previewTruncated,revision:received}=await apiAction('boardPins',{boardId:t.boardId,p:t.p,n:t.n},revision);
       if(!root.isConnected||db.revision!==revision)return;
       if(received!==revision)throw Error('记录已变化，请刷新后重试。');
       Object.assign(data,{paths,vias,previewTruncated});
-      update();note.textContent=mapNote(data)
+      draw();note.textContent=mapNote(data)
     }catch(err){
       note.textContent='走线与过孔预览不可用。'+err.message
     }

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import uuid
 
+import board_ground
 import board_jobs
 import boards
 import case_control as cases
@@ -635,8 +636,8 @@ class Workbench:
         if op in cases.READ or op in ("caseClaim", "caseRelease") or "caseId" in body or "claimKey" in body:
             return self.case_action(body)
         require(type(body.get("revision")) is int, "记录已更新，请刷新后重试")
-        # 每个分块无需轮询其他任务的原生作业和局部副本。结束上传时再合并状态。
-        db = self.read() if op in ("boardChunk", "boardOffset") else self.refreshed()
+        # 文件分块和地孔预览轮询不推进其他任务的原生作业，结束上传时再合并状态。
+        db = self.read() if op in ("boardChunk", "boardOffset", "boardGround") else self.refreshed()
         # 已开启的上传只操作自己的暂存文件。完成时在锁内向最新记录追加板次。
         if op in ("boardChunk", "boardOffset", "boardFinish"):
             require(0 <= body["revision"] <= db["revision"], "上传修订号无效")
@@ -675,10 +676,12 @@ class Workbench:
                     "anchorPins", "otherPins")
             log(task, "修改优化目标", f"原目标 {task['refdes']} · {task['p']} / {task['n']}，请重新核对参数与裁剪范围")
             task.update({key: updated[key] for key in keys})
-        elif op in ("boardSearch", "boardPins", "boardTarget"):
+        elif op in ("boardSearch", "boardPins", "boardGround", "boardTarget"):
             board = self.selected_board(db, body)
             require(board["status"] == "ready", "请等待源板导入和索引回读成功")
             index = board_jobs.load_index(self.root, board)
+            if op == "boardGround":
+                return dict(revision=db["revision"], **board_ground.preview(self.root, board, index, body))
             if op != "boardTarget":
                 query = boards.search if op == "boardSearch" else boards.pair
                 return dict(revision=db["revision"], **query(index, body))

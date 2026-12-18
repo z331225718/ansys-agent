@@ -35,7 +35,7 @@ class InstallationTests(unittest.TestCase):
         self.source.joinpath("index.js").write_bytes(b"host")
         self.source.joinpath("client.js").write_bytes(b"client")
         for name in ("serve.py", "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
-                     "optimizer.py", "opt_curves.py"):
+                     "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py"):
             self.source.parent.joinpath(name).touch()
         self.skills = self.root / ".agents/skills"
         for name in (install.INITIAL, install.OPTIMIZE):

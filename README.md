@@ -1,8 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**1.6.1 · 项目与源板**　[下载离线包](downloads/HFSS-Via-Workbench-1.6.1.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装) · [删除范围与旧版任务](workflows/via-workbench/README.md#删除板子和项目)
+**1.6.2 · 切板前查看 GND 孔**　[下载离线包](downloads/HFSS-Via-Workbench-1.6.2.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装) · [地孔图例与旧板补读](workflows/via-workbench/README.md#裁剪预览中的地孔)
 
-在项目标题旁点「删除项目」，或在板次行右侧点「删除板子」。核对关联任务后，仅删除工作台记录，磁盘上的源板、工程和结果保留。若旧任务建模提示版本不一致，请先重新生成「交给 DSH」草稿，在普通根会话用 `via_workbench_status({})` 核对当前任务，无需先删板。
+新建优化目标或调整裁剪框时，「显示 GND 孔」默认开启。金色实线环标出框内孔位，虚线环标出框外 0.5 mm 内的孔位，红环表示孔心压线。悬停查看网名、坐标和跨层。同一位置的叠孔合并计数。
+
+**1.6.1 · [项目与源板](workflows/via-workbench/README.md#删除板子和项目)**　在项目标题旁点「删除项目」，或在板次行右侧点「删除板子」。核对关联任务后，仅删除工作台记录，磁盘上的源板、工程和结果保留。若旧任务建模提示版本不一致，请先重新生成「交给 DSH」草稿，在普通根会话用 `via_workbench_status({})` 核对当前任务，无需先删板。
 
 本分支包含 DSH 插件、独立工作台和两项 Skill。每个任务对应一对差分网络和一个器件区域。从[项目与源板](workflows/via-workbench/README.md#从源板开始)导入 PCB BRD 或封装 MCM，在同一板次下选择真实 P/N 网络和器件端，确认范围后为每个优化目标独立裁剪。已有局部工程或已审模型可直接继续。
 
