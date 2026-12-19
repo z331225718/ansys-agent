@@ -163,6 +163,20 @@ class OptimizerTests(unittest.TestCase):
         self.assertEqual(optimizer.status(self.root)["cases"], [])
         self.assertFalse(self.client.jobs)
 
+    def test_mock_queue_keeps_both_window_sizes_in_one_round(self):
+        change = self.plan["candidates"][0]
+        row = {k: change.pop(k) for k in ("layer", "beforeMil", "afterMil", "gapMil", "limitMil")}
+        row.update(netChanged=True, validated=True, readback="本层回读通过")
+        change.pop("bridge", None)
+        change["perLayer"] = [row, dict(row, layer="L3", afterMil=8.375)]
+        self.start_candidate()
+        self.tick()
+        self.client.jobs[2]["status"] = "SUCCEEDED"
+        self.tick()
+        last = self.current()["rounds"][-1]
+        self.assertEqual((last["version"], self.current()["used"]), (change["version"], 1))
+        self.assertEqual([p["afterMil"] for p in last["adjustment"]["perLayer"]], [row["afterMil"], 8.375])
+
     def test_identities_stale_revision_and_replays(self):
         body = self.grant()
         for patch_body in (dict(ownerId="child"), dict(execution="parallel"), dict(execution="other"),

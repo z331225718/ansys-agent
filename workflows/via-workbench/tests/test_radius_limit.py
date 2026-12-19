@@ -48,3 +48,17 @@ class RadiusLimitTests(unittest.TestCase):
         self.data["obstacles"][0]["gap"] = 0
         with self.assertRaisesRegex(ValueError, "gap"):
             radius.calculate(self.data)
+
+    def test_only_explicit_gnd_via_contact_can_use_zero_margin(self):
+        via = dict(self.data["obstacles"][0], gap=0, gndViaEdge=True)
+        data = dict(self.data, obstacles=[via])
+        self.assertEqual(radius.calculate(data)["reachable"], 13.605)
+        self.assertEqual(radius.calculate(dict(data, cap=11.32))["reachable"], 11.32)
+        trace = dict(id="邻线", distance=15, gap=4)
+        self.assertEqual(radius.calculate(dict(data, obstacles=[via, trace]))["reachable"], 11)
+        edge = dict(id="不规则地孔焊盘", gndViaEdge=True, distance=11.65, gap=0)
+        self.assertEqual(radius.calculate(dict(data, obstacles=[edge]))["reachable"], 11.65)
+        for bad in (dict(gap=-1), dict(gndViaEdge=1), dict(gndViaEdge=False),
+                    dict(radius=0), dict(end=[3, 6]), dict(gndViaEdge="true")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                radius.calculate(dict(data, obstacles=[dict(via, **bad)]))

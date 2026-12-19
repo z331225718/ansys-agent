@@ -10,7 +10,6 @@ import uuid
 
 import configs
 from evidence import evidence, require
-import layer_names
 import opt_curves
 import queue_config
 import result_storage
@@ -18,6 +17,12 @@ import round_plots
 import scoring
 
 ACTIONS = ("autoStart", "autoTrial", "autoRecord", "autoFinish")
+GEOMETRY_RULE = (
+    "启用 Anti-pad 时，若同窗 TDR 确认 BGA/Bump 入口低阻，首选从器件面向板内紧邻的两层联合开窗。"
+    "各层优先挖到允许的最大半径，可到最近 GND 过孔铜外缘，保留地孔焊盘、回流和必要铜桥，另核异网净距。"
+    "受限时可在允许的工程范围内小幅挪动 GND 孔，记录前后位置并复核各层连通、回流及 DRC。"
+    "其次检查走线 Pad 正上、正下相邻层，配置允许时做略大于 Pad 半径的跑道。"
+    "近端低阻未解决，不为零点几 dB 反复挖远层。转向时说明近层限制或新定位证据。")
 REFLECTION_RULE = ("回损按带符号的 dB 值比较，通常为负，越小越好。每段最差值取最大值。"
                    "本轮最差值减对照值，负差为改善，正差为变差，零为持平。"
                    "例如 -7.1 到 -7.8 dB 改善 0.7 dB。达标另判。此规则不用于 SDD21。")
@@ -91,6 +96,7 @@ def _prompt(t, revision, queue=None):
             f"已用 {t['used']} / {t['frozenValues']['最大试调轮数']} 轮。只在本案独立副本操作，不改签收版。"
             + start + "\n"
             "在当前会话持续按 autoNext 执行至归档，不要求逐轮确认。没有基线就先跑第 0 轮，不占预算。"
+            f"{GEOMETRY_RULE}"
             "试调时可只读参考本项目同板同器件其它出线层的归档最佳版，按 Skill 核实对应孔距与用途后选候选，不修改或派发其它任务。"
             "已登记的基线不要重跑。每次写入、改模及派发前复查状态。用 autoNext.argv 参数数组运行本轮脚本，"
             "按状态决定是否追加 --dispatch。派发独立执行，返回后结束这次命令，不在同一工具调用里循环等待。"
@@ -176,10 +182,11 @@ def _best_reference(t, source):
                 return
             break
         a = workflow.adjustment(sub["adjustment"], source["frozenValues"])
-        if not re.fullmatch(r"[\w][\w.+()-]{0,79}", a["layer"]):
-            return
-        changes.setdefault((a["layer"].casefold(), a["kind"]),
-                           {k: a[k] for k in ("layer", "kind", "afterMil", "bridge")})
+        for part in a.get("perLayer", [a]):
+            if not re.fullmatch(r"[\w][\w.+()-]{0,79}", part["layer"]):
+                return
+            changes.setdefault((part["layer"].casefold(), part["kind"]),
+                               {k: part[k] for k in ("layer", "kind", "afterMil", "bridge")})
         version = row["baseVersion"]
     else:
         return  # 当前审模周期内没有完整的出发版链
@@ -237,12 +244,15 @@ def next_action(wb, t, tasks=None):
                         "不匹配或证据不足则跳过，继续本案。" if refs else ""),
                     candidates=str(Path(t["directory"]) / "candidates"),
                     remaining=t["frozenValues"]["最大试调轮数"] - t["used"],
-                    detail="以本次 baseVersion 和 baseEntry 为准，历史建议不决定出发版。复制独立候选到 candidates/<新版号>/，仅在新副本按配置改一项并回读 Validate。"
+                    detail="以本次 baseVersion 和 baseEntry 为准，历史建议不决定出发版。复制独立候选到 candidates/<新版号>/，仅在新副本按配置验证一个假设并回读 Validate。"
+                           f"{GEOMETRY_RULE}"
                            "结合分段回损、同窗 Diff1 TDR、前轮响应和本层几何余量，自主选择 Anti-pad 半径或 NFP 直径，无固定步长。说明调整量和依据。"
                            "gapMil 为改后同层异网铜边最小净距。NFP 由你从目标工程读取功能 Pad 外径 padDiameterMil，作为初值和下限，不让用户填。"
                            "登记 autoTrial 带 autoRunId,baseVersion,version,entry(绝对路径),direction,preview,detail,"
                            "kind(antiPad/nfp),layer,bridge,beforeMil,afterMil,limitMil,gapMil,netChanged=true,"
-                           "validated=true,readback。无可行几何时用 autoFinish 带 autoRunId,reason=limit,evidence,detail。")
+                           "validated=true,readback。两层联合开窗算一轮，顶层保留 kind=antiPad、实铜与验证标记及总回读，"
+                           "把 layer 至 gapMil 移到 perLayer 两个对象内，每层另带 netChanged=true,validated=true,readback。"
+                           "无可行几何时用 autoFinish 带 autoRunId,reason=limit,evidence,detail。")
     remote = run["mode"] == "jobqueue"
     script = "via_queue.py" if remote else "local_solve.py"
     argv = [sys.executable, str(Path(__file__).with_name(script).resolve()), "--root", str(wb.root)]
@@ -343,10 +353,7 @@ def _trial(t, b, folder):
             "候选 EDB 与出发版相同，请先核实实铜变化")
     if b.get("kind") == "nfp":
         require("padDiameterMil" in b, "请从出发工程回读对应信号孔功能 Pad 外径，随本次 NFP 证据返回 padDiameterMil（mil）")
-    t["adjustment"] = workflow.adjustment(b, t["frozenValues"])
-    if t.get("verification") != "reviewed":
-        names = [x["name"] for x in t.get("layers", []) if isinstance(x, dict) and x.get("name")]
-        t["adjustment"]["layer"] = layer_names.resolve(t["adjustment"]["layer"], names, label="物理层", required=False)
+    t["adjustment"] = workflow.adjustment(b, t["frozenValues"], task=t)
     t["trial"] = [evidence(b, key, title) for key, title in zip(("direction", "preview", "detail"), workflow.TRIAL)]
     for title, detail in zip(workflow.TRIAL, t["trial"]):
         workflow.log(t, title, detail)

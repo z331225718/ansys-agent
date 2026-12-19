@@ -6,7 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -21,7 +20,7 @@ import result_storage
 import case_control as cases
 import configs
 from evidence import require
-from jq_client import Client
+from jq_client import Client, ReceiptError
 from queue_config import CONFIG, dispatch_token, settings
 from serve import record_lock
 import workflow
@@ -197,19 +196,85 @@ def _verify_auto_entry(task, manifest):
                 "封包工程与自动流程授权不一致")
 
 
+def _public_value(field, value):
+    """不回显网络名、路径、清单、设计或任意远端字符串。"""
+    if field in ("req_cores", "req_ram_gb", "timeout_sec", "exit_code"):
+        if type(value) in (int, float) and -2**31 <= value <= 2**31 - 1:
+            return str(value)
+    if field == "solver_version" and isinstance(value, str):
+        if value == "":
+            return "空值"
+        if re.fullmatch(r"20[0-9]{2}\.[12]", value):
+            return value
+    choices = {"solver_mode": ("real", "mock", "auto"), "solver": ("ansys", "hspice"),
+               "queue": ("normal", "high", "batch")}
+    if value in choices.get(field, ()):
+        return value
+    return "格式异常"
+
+
 def _check_remote(job, remote):
-    require(isinstance(remote, dict) and type(remote.get("job_id")) is int and remote["job_id"] > 0
-            and type(remote.get("created_at")) in (int, float) and math.isfinite(remote["created_at"])
-            and remote["created_at"] > 0 and remote.get("status") in REMOTE, "队列回执字段不完整")
+    if not isinstance(remote, dict):
+        raise ReceiptError("JobQueue 回执缺少作业对象，请核对原单，禁止重投")
     demand = job["demand"]
     fields = dict(job_name=job["name"], entry_file=job["entry"], solver="ansys", solver_mode=job["mode"],
                   req_cores=demand["cores"], req_ram_gb=demand["memoryGB"], queue=job["queue"],
                   solver_version=job["solverVersion"], input_manifest=job["manifest"],
                   extra_args=job["selector"], timeout_sec=job["timeoutSec"])
-    require(all(remote.get(k) == v for k, v in fields.items()), "队列回执与工程清单或调度参数不匹配")
-    if job.get("jobId") is not None:
-        require(remote["job_id"] == job["jobId"] and str(remote["created_at"]) == job["createdAt"],
-                "已登记作业的编号或创建时间变化")
+    bound = job.get("jobId") is not None
+    if bound and job.get("legacyVersionEvidence") and remote.get("solver_version", "") == "":
+        # 历史单只接受原作业绑定的独立版本证据，不能沿用当前本机配置替远端补值。
+        import legacy_receipt
+        if legacy_receipt.verified_version(job, remote) is True:
+            fields.pop("solver_version")
+    missing = [k for k in ("job_id", "created_at", "status", *fields) if k not in remote]
+    mismatches = []
+    for key, expected in fields.items():
+        if key in missing:
+            continue
+        actual = remote[key]
+        if (actual == expected and type(actual) is not bool
+                and (key not in ("req_cores", "timeout_sec") or type(actual) is int)):
+            continue
+        if key in ("job_name", "entry_file", "input_manifest", "extra_args"):
+            mismatches.append(key)
+        else:
+            mismatches.append(f"{key}（期望 {_public_value(key, expected)}，实际 {_public_value(key, actual)}）")
+    jid, stamp, status = remote.get("job_id"), remote.get("created_at"), remote.get("status")
+    if "job_id" in remote and (type(jid) is not int or jid <= 0 or bound and jid != job["jobId"]):
+        mismatches.append("job_id")
+    if "created_at" in remote and (type(stamp) not in (int, float) or not 0 < stamp < float("inf")
+                                   or bound and str(stamp) != job["createdAt"]):
+        mismatches.append("created_at")
+    if "status" in remote and (not isinstance(status, str) or status not in REMOTE):
+        mismatches.append("status")
+    if missing or mismatches:
+        parts = []
+        if missing:
+            parts.append("缺少字段 " + "、".join(missing))
+        if mismatches:
+            parts.append("字段不匹配 " + "、".join(mismatches))
+        if "solver_version" in missing or (fields.get("solver_version") and remote.get("solver_version") == ""):
+            parts.append("请核对是否需要升级 JobQueue Master，旧单须核实实际求解器版本")
+        raise ReceiptError("JobQueue 回执" + "。".join(parts) + "。请核对原单，禁止重投")
+
+
+_INVALID_RECEIPT = {
+    "exit_code": "缺少整数退出码 0", "stage_out": "未完成结果回传", "archive": "结果包缺失或无法读取",
+    "returned_files": "结果清单无效", "summary": "运行摘要缺失或无效", "job_id": "摘要作业编号不符",
+    "solver": "摘要求解器不符", "execution_engine": "摘要执行引擎不符", "status": "摘要状态不符",
+    "summary_exit_code": "摘要退出码不符", "outputs": "缺少有效输出",
+}
+
+
+def _failure_detail(remote):
+    # 只解释 Master 的固定错误码。错误正文可能含路径和其他私有信息。
+    message = remote.get("error_message")
+    if remote["status"] == "FAILED" and isinstance(message, str):
+        match = re.match(r"VIA_RECEIPT_INVALID\[([a-z_]{1,32})\] ", message)
+        if match and match[1] in _INVALID_RECEIPT:
+            return f"JobQueue Master 拒绝成功回执，{_INVALID_RECEIPT[match[1]]}（{match[1]}）。请核对原单，禁止重投"
+    return "远端结束，请人工收尾"
 
 
 def _outputs(folder, stamps=None):
@@ -230,10 +295,15 @@ def _outputs(folder, stamps=None):
 
 def _fetch_verified(client, row, remote, folder):
     returned = remote.get("returned_files")
-    require(type(remote.get("exit_code")) is int and remote["exit_code"] == 0
-            and isinstance(returned, list) and returned, "缺少成功退出依据或结果清单")
-    expected = {f["path"]: f["size"] for f in returned if isinstance(f, dict) and type(f.get("size")) is int}
-    require(len(expected) == len(returned) and "_jobqueue_run_summary.json" in expected, "结果清单无效")
+    if type(remote.get("exit_code")) is not int or remote["exit_code"] != 0:
+        actual = _public_value("exit_code", remote["exit_code"]) if "exit_code" in remote else "缺少字段"
+        raise ReceiptError(f"JobQueue 成功回执 exit_code 应为整数 0，实际为{actual}。请核对原单，禁止重投")
+    if not isinstance(returned, list) or not returned:
+        raise ReceiptError("JobQueue 成功回执缺少有效的 returned_files 结果清单，请核对原单，禁止重投")
+    expected = {f["path"]: f["size"] for f in returned if isinstance(f, dict)
+                and isinstance(f.get("path"), str) and type(f.get("size")) is int and f["size"] >= 0}
+    if len(expected) != len(returned) or "_jobqueue_run_summary.json" not in expected:
+        raise ReceiptError("JobQueue 回执 returned_files 格式无效或缺少运行摘要，请核对原单，禁止重投")
     result = folder / "result"
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         fresh = Path(temp) / "verified"
@@ -404,6 +474,9 @@ class Manager:
             return
         archive = folder / "input.zip"
         try:
+            check_schema = getattr(client, "check_upload_schema", None)
+            if check_schema is not None:
+                check_schema()
             self._reserve(ticket, job, config, archive)
         except Exception:
             # No POST was attempted. Don't hold a slot for an invalid local input.
@@ -449,7 +522,7 @@ class Manager:
                 event.update(queueTerminal=state)
                 if fetched:
                     event.update(queueReportHash=report_hash)
-            detail = ("模拟结果已取回，不可用于评分" if row["mode"] == "mock" else "结果已核验，等待人工取数") if fetched else "远端结束，请人工收尾"
+            detail = ("模拟结果已取回，不可用于评分" if row["mode"] == "mock" else "结果已核验，等待人工取数") if fetched else _failure_detail(remote)
             if fetched and bound.get("autoBaseline"):
                 detail = "结果已核验，等待 Agent 取数并登记本轮"
             row.update(fetched=fetched, closed=True, detail=detail, updated=workflow.now())
@@ -479,7 +552,7 @@ class Manager:
                     require(len(matches) == 1, "未找到唯一回执，须核对远端，禁止重发")
                     remote = matches[0]
                 self._accept(ticket, remote, client, folder)
-            except (ValueError, OSError, RuntimeError, KeyError, TypeError):
+            except (ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
                 # Do not put raw exceptions, paths, server responses or credentials on the dashboard.
                 with self.locked() as db:
                     row = db["queueJobs"][ticket]
@@ -489,6 +562,8 @@ class Manager:
                         row["detail"] = "未发送，请核对授权、任务归属、输入包、令牌和资源配置"
                     else:
                         row["detail"] = "待核对队列或结果包，禁止重复派发"
+                    if isinstance(exc, ReceiptError):
+                        row["detail"] = str(exc)
                     row["updated"] = workflow.now()
                     self.save(db)
                 raise

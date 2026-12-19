@@ -1,5 +1,9 @@
 # HFSS 3D Layout 过孔优化工作台
 
+**2.1.9 · 入口低阻与双层开窗**　[下载 2.1.9 离线包](downloads/HFSS-Via-Workbench-2.1.9.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+[入口低阻优先处理 BGA 或 Bump 下方两层](workflows/via-workbench/README.md#入口低阻与双层开窗)，其次检查走线 Pad 上下相邻层。联合开窗逐层回读，一次求解计一轮。远端仿真请同步升级 [JobQueue](https://github.com/z331225718/jobqueue)，详见[队列回执与旧作业](workflows/via-workbench/JOBQUEUE.md#工作台回执与旧作业)。
+
 **2.1.8 · 自主选择调整量**　[下载 2.1.8 离线包](downloads/HFSS-Via-Workbench-2.1.8.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
 
 Agent 根据分段回损、Diff1 TDR 和本层几何余量[自主选择每轮的 Anti-pad 半径或 NFP 直径](workflows/via-workbench/README.md#自主选择调整量)。旧 XML 中的 `stepMil` 自动忽略，无需改动在途任务的配置文件。功能 Pad 直径下限、铜间距、尺寸上限和试调预算继续生效。

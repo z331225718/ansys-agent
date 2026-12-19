@@ -99,7 +99,30 @@ class AutoTests(unittest.TestCase):
                     entry=str(entry), direction="调整开窗", preview="合成净距", detail="合成回读",
                     kind="antiPad", layer="L2", beforeMil=8, afterMil=9, limitMil=10, gapMil=4,
                     netChanged=True, validated=True, readback="合成回读与校验")
+        if "perLayer" in override:
+            for key in ("layer", "beforeMil", "afterMil", "limitMil", "gapMil"):
+                del args[key]
         return act(self.wb, "autoTrial", **dict(args, **override))
+
+    def test_entry_priority_and_two_layer_trial_follow_the_winner_across_routes(self):
+        for key in ("prompt", "queuePrompt"):
+            self.assertIn("BGA/Bump 入口低阻", self.wb.state()["baselinePlan"][key])
+        self.start()
+        self.dispatch()
+        state = act(self.wb, "autoRecord", **self.measurements())
+        hint = state["autoNext"]["detail"]
+        for phrase in ("GND 过孔铜外缘", "正下相邻层", "零点几 dB", "perLayer"):
+            self.assertIn(phrase, hint)
+        parts = [dict(layer=layer, beforeMil=8, afterMil=r, limitMil=r, gapMil=4.2, readback=layer+" 已回读",
+                      netChanged=True, validated=True) for layer, r in (("L02", 10.625), ("L03", 12))]
+        self.trial(perLayer=parts)
+        self.dispatch()
+        source = act(self.wb, "autoRecord", **self.measurements(.5))["task"]
+        self.assertEqual((source["used"], len(self.client.jobs)), (1, 2))
+        source.update(boardId="same", sourceSha256="a"*64)
+        target = dict(source, id="d"*14, route="L9")
+        refs = agent_run._references(target, {source["id"]: source})
+        self.assertEqual([(x["layer"], x["afterMil"]) for x in refs[0]["adjustments"]], [("L02", 10.625), ("L03", 12)])
 
     def test_legacy_active_job_survives_upgrade_and_next_trial_is_not_quantized(self):
         self.start()

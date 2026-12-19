@@ -89,15 +89,59 @@ python -X utf8 via_queue.py --root $root run --watch
 | 现场 | 处理 |
 | --- | --- |
 | 等待中，尚未发出 | 排除配置、输入或占用问题后再运行。需要撤回时使用 `withdraw --intent <意图>` |
-| `DISPATCHING`、`UNKNOWN` 或网络中断 | 重启后先 `sync`。Master 当前无幂等键，找不到作业也不能重投。按唯一名称查最近 500 条 Ansys 作业，超出窗口可用 `sync --intent <意图> --job-id <作业号>`。人工核实所有提交端与原队列均未发出后，才可加 `--confirmed-unsent` 撤回 |
+| `DISPATCHING`、`UNKNOWN` 或网络中断 | 重启后先 `sync`。Master 当前无幂等键，找不到作业也不能重投。新版 Master 按 `job_name` 精确过滤后再 `limit`，不再受最近 500 条全局窗口限制；旧版 Master 仍可能只返回最近 500 条 Ansys 作业，未找到时可用 `sync --intent <意图> --job-id <作业号>`。人工核实所有提交端与原队列均未发出后，才可加 `--confirmed-unsent` 撤回 |
 | `RECONCILING` | 保留占用，由队列管理员核对原 Worker，等原作业恢复或确认终态 |
 | 已成功但结果包损坏或缺失 | 保留现场，先恢复原包再 `sync`。若确认无法恢复，工程师可用 `abandon --intent <意图> --job-id <编号> --reason <核查依据>` 再查远端终态并放弃取数，不退预算 |
 | 远端失败、取消，或模拟演练已完成 | 核对终态和现场后由工程师在工作台记录中断。DSH 不代办 |
 | 建模失联或原生退出不明 | 先核实 Python、AEDT、工程锁和回读。确认已停后使用 `python capacity.py --root <记录目录> --recover-build build-<批次> --id <任务ID> --confirmed-stopped`。只释放该名额，不删工程锁，不杀进程。再依据现场证据处置原任务 |
 
+## 工作台回执与旧作业
+
+2.1.9 起，工作台与新版 JobQueue Master 共同核验作业提交字段和完成回执。升级工作台前，请**先升级 JobQueue Master** 并完成健康检查，再派发新任务。
+
+### 1. 派发前预检与旧 Master 兼容
+
+- **先查上传接口，再占位派发**　派发前工作台会只读检查 Master 的 `/openapi.json`。若明确发现 `/api/jobs/submit_upload` 缺少 `solver_version`（如旧版 `8274fbf`、`e274d34`），该作业停留在 `WAITING`，不发出 POST、不占用本机名额，并提示升级 Master。
+- **禁用 OpenAPI 的实例**　若服务器关闭了 OpenAPI 或代理裁剪了文档，预检不会阻断上传，也不会跳过对账；工作台仍严格按远端实际回执核验全部字段。
+- **不推断旧单版本**　旧版 `8274fbf`、`e274d34` 的上传回执缺少 `solver_version`（仅有 13/14 项字段），升级 Master 数据库后历史行的 `solver_version` 仍为空。工作台不会用本机申请版本替远端补值。
+
+### 2. 严格成功回执与异常释放
+
+- **Master 端核验**　新版 Master 对 `solver=ansys`、`submit_mode=upload` 且名称符合 `via-<32位小写十六进制>` 的工作台作业执行严格成功核验：标记 `SUCCEEDED` 前须满足整数 `exit_code=0`、已完成 `STAGE_OUT` 且 `return_status=READY_FOR_DOWNLOAD`、暂存 `result.zip` 完整且路径与大小合法、与 `returned_files` 清单一致、根目录含有效 `_jobqueue_run_summary.json`（作业号、求解器、执行引擎、状态、退出码匹配）且至少含一份非空非 `_jobqueue_` 的求解输出。
+- **证据不足即失败并释放算力**　任一核验未通过时，Master 直接记为终态 `FAILED`、释放算力节点的核数与内存，并记录固定错误码 `VIA_RECEIPT_INVALID[<字段>]`（含 `exit_code`、`stage_out`、`archive`、`returned_files`、`summary`、`job_id`、`solver`、`execution_engine`、`status`、`summary_exit_code`、`outputs`）。同一次 `execution_id` 断线重报保持幂等，不重复累计清理计数。工作台按固定错误码展示说明并归还本机名额，禁止重投。
+- **结果文件范围**　单案流程允许在 `SUCCEEDED` 后从回传的原生求解结果补导曲线，不强制所有成功作业当场包含 `.s4p`；多案托管 `optimizer.py` 才要求结果包中含唯一 `.s4p`。
+
+### 3. 旧单预览与人工核实（`legacy_receipt.py`）
+
+仅用于**升级前已发出、尚未绑定、远端已成功且仅缺 `solver_version` 的真实旧作业**。工具只读远端，不修改远端状态、不重投、不自动代签。查看帮助：
+
+```powershell
+python -X utf8 legacy_receipt.py --help
+```
+
+第一步：默认**只预览**，不下载结果、不改写工作台记录：
+
+```powershell
+python -X utf8 legacy_receipt.py --root D:\ViaRecords --id <任务ID> --intent <意图ID> --job-id <原作业号>
+```
+
+第二步：由工程师查阅原作业 Worker 的原始 AEDT 运行日志确认实际求解器版本后，再追加 `--confirm` 取回并原子登记（`--created-at` 原样取自预览输出，`--evidence` 须同时包含日志来源与实测版本号，且不含凭据；本机申请版本不能代替实测日志）：
+
+```powershell
+python -X utf8 legacy_receipt.py --root D:\ViaRecords --id <任务ID> --intent <意图ID> --job-id <原作业号> `
+  --confirm --created-at <预览原时间戳> --solver-version 2026.1 `
+  --evidence "原作业 Worker 的 AEDT 批处理日志显示 2026.1"
+```
+
 ## 验收范围
 
-本机使用 JobQueue 源码 `0f13f70`、独立数据库、临时回环 Master 和两名 Worker，给两进程分配不同测试主机名。两份合成工程各申请 1 核、1 GB，实际 HTTP 提交两次。故意丢弃一次 POST 返回后重建调度器，通过查询找回同一作业，两个作业执行区间交叠约 4.6 秒，取回两份独立结果，Worker 清理和资源归还通过。此项验证使用显式模拟引擎，未测试跨物理主机网络、实际许可余量或真实电磁求解。
+本机使用最新 JobQueue 主控与 2.1.9 工作台，在独立数据库、临时回环 Master 和两名模拟 Worker 上执行隔离联测：
+
+- **并发、丢回执找回与零残留**：两份合成工程各申请 1 核、1 GB，实际 HTTP 提交两次并故意丢弃一次 POST 回执；重建调度器后通过 `job_name` 精确过滤找回原单，两作业并发交叠执行、取回独立结果、Worker 清理及本机/远端资源归还全部通过。
+- **异常回执拒绝与释放**：向实启 Master 上报缺退出码及空输出成功回执时，Master 记 `FAILED` 并返回 `VIA_RECEIPT_INVALID[exit_code]` / `VIA_RECEIPT_INVALID[outputs]`，立即释放 Worker 算力；工作台同步后关闭记录、释放本机求解名额并显示明确原因，禁止重投。
+- **旧版兼容与人工签收**：隔离测试覆盖旧 Master 缺 `solver_version` 预检拦截（保持 `WAITING` 不发送）、禁用 OpenAPI 时按实际回执核验，以及 `legacy_receipt.py` 预览/确认原子取回与失败回滚。
+
+以上验证均使用显式模拟引擎或隔离测试夹具，未连接生产服务器，未启动真实 AEDT 求解。
 
 在独立工作目录用 JobQueue 自带的虚拟环境运行以下联测。脚本使用临时数据目录和随机端口，不要求生产令牌。
 

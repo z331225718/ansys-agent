@@ -133,7 +133,7 @@ def authorize(root, ident, revision, plan, *, allow_real=False, project_root=Non
                 and Path(change["entry"]).parent == folder / "candidates" / version,
                 "请使用本案独立的候选版本、工程路径和出发版")
         evidence(change, "detail", "改动依据")
-        workflow.adjustment(change, t["frozenValues"])
+        workflow.adjustment(change, t["frozenValues"], task=t)
         if mode == "real":
             evidence(change, "preview", "几何预览证据")
             evidence(change, "direction", "试调方向")
@@ -217,7 +217,7 @@ def _prepare(t, p):
     if p["index"]:
         require(t["resumeVersion"] == item["baseVersion"], "候选出发版不同")
         t["trial"] = [item.get("direction", item["detail"]), item.get("preview", item["readback"]), item["detail"]]
-        t["adjustment"] = workflow.adjustment(item, t["frozenValues"])
+        t["adjustment"] = workflow.adjustment(item, t["frozenValues"], task=t)
     workflow.prepare(t, item)
     grant = dict(projectHash=item["projectHash"], runId=p["runId"], mode=p["mode"], settings=p["settings"],
                  bestOnly=p.get("bestOnly", False), purgeStaging=p.get("purgeStaging", False),
@@ -249,7 +249,11 @@ def _proof(manager, t, p, row):
                    projectHash=item["projectHash"], archiveHash=row["archiveHash"], curve=curves[0],
                    reportHash=bound["queueReportHash"])
     if p["index"] and p["mode"] == "mock":
-        metrics["adjustment"] = {k: item[k] for k in ("kind", "layer", "beforeMil", "afterMil", "limitMil", "gapMil")}
+        fields = ("kind", "layer", "beforeMil", "afterMil", "limitMil", "gapMil", "bridge")
+        adj = bound["adjustment"]
+        metrics["adjustment"] = {k: adj[k] for k in fields if k in adj}
+        if "perLayer" in adj:
+            metrics["adjustment"]["perLayer"] = [{k: part[k] for k in fields} for part in adj["perLayer"]]
     return metrics
 
 

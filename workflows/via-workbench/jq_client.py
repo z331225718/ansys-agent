@@ -12,7 +12,7 @@ import secrets
 import shutil
 import stat
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 import zipfile
 import zlib
 
@@ -24,6 +24,10 @@ _MAX_JSON = 64 * _MIB
 _MAX_PROBE = 2 * _MIB
 _MAX_ZIP = 16 * 1024 * _MIB
 _MAX_OUTPUT = 64 * 1024 * _MIB
+
+
+class ReceiptError(ValueError):
+    """可写入工作台的对账提示。只允许本地固定文案和经白名单检查的字段值。"""
 
 
 def normalize_server(server: str) -> str:
@@ -54,10 +58,12 @@ def _job_id(value) -> int:
 
 
 def _job(data, expected=None) -> dict:
-    if not isinstance(data, dict) or type(data.get("job_id")) is not int or data["job_id"] <= 0:
-        raise ValueError("JobQueue 作业回执无效")
+    if not isinstance(data, dict) or "job_id" not in data:
+        raise ReceiptError("JobQueue 回执缺少 job_id，请核对原单，禁止重投")
+    if type(data["job_id"]) is not int or data["job_id"] <= 0:
+        raise ReceiptError("JobQueue 回执 job_id 应为正整数，请核对原单，禁止重投")
     if expected is not None and data["job_id"] != expected:
-        raise ValueError("JobQueue 返回了其他作业的回执")
+        raise ReceiptError("JobQueue 回执 job_id 与原单不匹配，禁止重投")
     return data
 
 
@@ -237,6 +243,26 @@ class Client:
         workers.sort(key=lambda w: not w["online"])
         return dict(workers=workers[:50], online=sum(w["online"] for w in workers), total=len(workers))
 
+    def check_upload_schema(self):
+        """在派发标记落盘前检查 Master。仅阻止能确认缺字段的旧上传接口。"""
+        try:
+            spec = self._request("/openapi.json", probe=True)
+            body = spec["paths"]["/api/jobs/submit_upload"]["post"]["requestBody"]
+            schema = body["content"]["multipart/form-data"]["schema"]
+            if "$ref" in schema:
+                ref = schema["$ref"]
+                if not isinstance(ref, str) or not ref.startswith("#/components/schemas/"):
+                    return
+                schema = spec["components"]["schemas"][ref.removeprefix("#/components/schemas/")]
+            if any(key in schema for key in ("$ref", "allOf", "anyOf", "oneOf")):
+                return
+            fields = schema["properties"]
+        except (ValueError, KeyError, TypeError):
+            # OpenAPI 可被禁用或被代理裁剪。回执仍须完整匹配，不据此补填版本。
+            return
+        if isinstance(fields, dict) and fields and "solver_version" not in fields:
+            raise ReceiptError("未发送。JobQueue Master 的 submit_upload 缺少 solver_version，请升级 Master 后再派发")
+
     def submit(self, archive: Path, *, name, entry, mode, cores, memory_gb, solver_version, queue,
                selector="", timeout_sec=3600) -> dict:
         _engine(mode)
@@ -261,8 +287,9 @@ class Client:
         return _job(reply.get("job"))
 
     def find(self, name) -> list[dict]:
-        """Master 最多返回最近 500 个 Ansys 作业，未找到不代表可重投。"""
-        jobs = self._request("/api/jobs?solver=ansys&limit=500").get("jobs")
+        """新版先按名称过滤，旧版可能只返回最近 500 项。两者都在本机核对完整名称。"""
+        query = urlencode(dict(solver="ansys", job_name=name, limit=500))
+        jobs = self._request("/api/jobs?" + query).get("jobs")
         if not isinstance(jobs, list):
             raise ValueError("JobQueue 作业列表无效")
         return [job for job in jobs if _job(job).get("job_name") == name]

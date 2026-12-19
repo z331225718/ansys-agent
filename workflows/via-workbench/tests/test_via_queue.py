@@ -281,6 +281,93 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.m.wb.read()["tasks"][ident]["used"], 1)
         self.assertEqual(len(self.client.jobs), 1)
 
+    def test_old_master_preflight_blocks_before_dispatch_and_releases_capacity(self):
+        ident, _, ticket, _, _ = self.authorize(self.a)
+        client = via_queue.Client(self.client.server, "fixture-token")
+        m = Manager(self.root, client=client)
+        fields = {"entry_file": {}, "archive": {}}
+        form = {"schema": {"properties": fields}}
+        body = {"content": {"multipart/form-data": form}}
+        schema = {"paths": {"/api/jobs/submit_upload": {"post": {"requestBody": body}}}}
+        with patch.object(client, "_request", return_value=schema) as get, \
+                patch.object(client, "submit", side_effect=self.client.submit) as post:
+            with self.assertRaisesRegex(ValueError, "未发送.*solver_version.*升级") as exc:
+                m.baseline(ident, ticket, dispatch=True)
+            get.assert_called_once_with("/openapi.json", probe=True)
+            post.assert_not_called()
+            view = m.status()
+            self.assertFalse(view["entries"])
+            self.assertEqual(view["jobs"][0]["detail"], str(exc.exception))
+            self.assertEqual(m.baseline(ident, ticket)["state"], "WAITING")
+            self.assertIsNone(m.wb.read()["tasks"][ident]["submission"])
+            fields["solver_version"] = {}
+            self.assertEqual(m.baseline(ident, ticket, dispatch=True)["state"], "QUEUED")
+            post.assert_called_once()
+
+    def test_unknown_receipt_reports_missing_version_and_never_reposts(self):
+        ident, _, ticket, _, _ = self.authorize(self.a)
+        submit = self.client.submit
+
+        def old_submit(*args, **kwargs):
+            job = submit(*args, **kwargs)
+            job.pop("solver_version")
+            return job
+
+        with patch.object(self.client, "submit", side_effect=old_submit) as post:
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "缺少字段 solver_version.*升级.*禁止重投") as exc:
+                    self.manager().baseline(ident, ticket, dispatch=True)
+                view = self.m.status()
+                self.assertEqual(view["jobs"][0]["detail"], str(exc.exception))
+                self.assertEqual((view["jobs"][0]["state"], view["used"]["solve"]), ("UNKNOWN", 1))
+                self.assertIsNone(self.m.wb.read()["tasks"][ident]["submission"])
+            self.client.jobs[1]["solver_version"] = ""
+            with self.assertRaisesRegex(ValueError, "期望 2026.1，实际 空值"):
+                self.m.advance(ticket, dispatch=True)
+            self.client.jobs[1]["solver_version"] = "2026.1"
+            self.assertEqual(self.m.baseline(ident, ticket)["state"], "QUEUED")
+            post.assert_called_once()
+
+    def test_receipt_diagnostics_only_expose_safe_field_values(self):
+        ident, _, ticket, _, _ = self.authorize(self.a)
+        self.m.baseline(ident, ticket, dispatch=True)
+        job = self.client.jobs[1]
+        original = dict(job)
+        secret = "private-token/folder"
+        job.update(entry_file=secret, job_name=secret, input_manifest={secret: 1}, solver_mode=secret,
+                   extra_args=secret, req_ram_gb=secret, solver_version="2025.1", req_cores=17, timeout_sec=61)
+        with self.assertRaises(ValueError) as exc:
+            self.m.advance(ticket)
+        detail = self.m.status()["jobs"][0]["detail"]
+        self.assertEqual(detail, str(exc.exception))
+        for item in ("字段不匹配", "entry_file", "input_manifest", "job_name", "solver_mode", "req_ram_gb",
+                     "extra_args", "solver_version（期望 2026.1，实际 2025.1）", "实际 17", "实际 61"):
+            self.assertIn(item, detail)
+        for item in (secret, "test.aedt", "Test:Nominal:Setup1", original["job_name"], "edb.def"):
+            self.assertNotIn(item, detail)
+        job.update(original)
+        for key, value in (("job_id", True), ("created_at", float("inf")), ("status", []),
+                           ("status", secret), ("solver_version", secret), ("req_cores", float(job["req_cores"]))):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key) as exc:
+                via_queue._check_remote(self.m.wb.read()["queueJobs"][ticket], dict(job, **{key: value}))
+            self.assertNotIn(secret, str(exc.exception))
+        self.assertEqual(len(self.client.jobs), 1)
+
+    def test_failed_master_receipt_maps_only_known_codes(self):
+        ticket = self.m.enqueue(*self.a, mode="mock")
+        self.m.advance(ticket, dispatch=True)
+        job = self.client.jobs[1]
+        job.update(status="FAILED", error_message="VIA_RECEIPT_INVALID[summary] private-token/path")
+        self.m.advance(ticket)
+        row = self.m.status()["jobs"][0]
+        self.assertEqual((row["closed"], row["state"], row["fetched"]), (True, "FAILED", False))
+        self.assertIn("运行摘要", row["detail"])
+        self.assertNotIn("private-token", str(self.m.wb.read()))
+        for text in ("VIA_RECEIPT_INVALID[private] body", "VIA_RECEIPT_INVALID[summary]x",
+                     "private VIA_RECEIPT_INVALID[summary] body", None):
+            self.assertEqual(via_queue._failure_detail(dict(job, error_message=text)), "远端结束，请人工收尾")
+        self.assertEqual(self.m.status()["used"]["solve"], 0)
+
     def test_auto_rechecks_entry_and_layout_for_first_pack_and_waiting_job(self):
         case = self.authorize(prepared(self.root, "B", candidate=True))
         ident, _, ticket, _, entry = case
@@ -454,6 +541,7 @@ class QueueTests(unittest.TestCase):
         self.m.tick(dispatch=True)
         self.client.jobs[1].update(status="SUCCEEDED", exit_code=1)
         self.assertEqual(self.m.tick(), [ticket])
+        self.assertIn("exit_code", self.m.status()["jobs"][0]["detail"])
         self.client.jobs[1]["exit_code"] = 0
         folder = self.root / "jobqueue" / ticket / "result"
         folder.mkdir()

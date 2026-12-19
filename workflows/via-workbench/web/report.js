@@ -266,6 +266,7 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={}}){
   }
   function geometry(a){
     if(!a)return '';
+    if(Array.isArray(a.perLayer))return note('联合开窗',a.readback)+a.perLayer.map(geometry).join('');
     const kind=a.kind==='antiPad'?'Anti-pad 半径':a.kind==='nfp'?'NFP 直径':'尺寸';
     const pad=a.kind==='nfp'&&finite(a.padDiameterMil)?' · 功能 Pad 外径 '+fmt(a.padDiameterMil,'mil'):'';
     return note('几何',`${a.layer} · ${kind} ${num(a.beforeMil)} → ${num(a.afterMil)} mil${a.bridge?' · 加桥':''}${pad} · 可达上限 ${fmt(a.limitMil,'mil')} · 同层异网最小铜间距 ${fmt(a.gapMil,'mil')}`)

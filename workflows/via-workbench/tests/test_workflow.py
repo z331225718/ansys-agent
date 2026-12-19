@@ -557,6 +557,30 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(valid["adjustment"]["bridge"])
         self.assertEqual(self.prepare("R2")["adjustment"], valid["adjustment"])
 
+    def test_joint_window_validates_both_layers_and_counts_one_trial(self):
+        self.configure(**{"Anti-pad 最大半径": 12})
+        self.baseline()
+        self.trial(2)
+        first = self.readback(layer="L2", afterMil=10.125, limitMil=10.125)
+        second = self.readback(layer="L3", afterMil=11.7, limitMil=12.2)
+        change = dict(kind="antiPad", netChanged=True, validated=True, readback="联合回读且 Validate 通过",
+                      detail="BGA 入口两层联合开窗")
+        for bad in (dict(layer="l02"), dict(layer="L2_GND"), dict(kind="nfp"), dict(readback=""),
+                    dict(limitMil=11.6), dict(afterMil=12.1), dict(gapMil=3.9), dict(netChanged=False),
+                    dict(validated=False), dict(perLayer=[]), dict(afterMil=8)):
+            with self.subTest(bad=bad):
+                self.reject("step", **change, perLayer=[first, dict(second, **bad)])
+        for invalid in (dict(perLayer=[first]), dict(perLayer=[first, second, first]), dict(perLayer=None),
+                        dict(perLayer=[first, second], layer="L2"), dict(perLayer=[first, second], kind="nfp")):
+            self.reject("step", **dict(change, **invalid))
+        self.act("step", **change, perLayer=[first, second])
+        t = self.submit("R2")
+        self.assertEqual(t["used"], 1)
+        rows = t["submission"]["adjustment"]["perLayer"]
+        self.assertEqual([r["afterMil"] for r in rows], [10.125, 11.7])
+        self.assertEqual(workflow.adjustment(t["adjustment"], self.values), t["adjustment"])
+        self.assertIn("L3 · Anti-pad 半径 8 → 11.7 mil", dag.direction_context(t)["geometry"])
+
     def test_nfp_diameter_is_free_within_pad_and_frozen_limits(self):
         self.configure(**{"调整 Anti-pad": "否", "调整 NFP": "是", "NFP 最大直径": 12})
         self.baseline()

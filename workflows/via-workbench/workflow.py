@@ -230,8 +230,34 @@ def migrate_task(t):
                 t["modelInputHash"] = _input_hash(t)
 
 
-def adjustment(body, values):
+def adjustment(body, values, *, task=None):
     """核验登记的原生回读证据。Anti-pad 按半径，NFP 按直径，均为 mil。"""
+    names = []
+    if task and task.get("verification") != "reviewed":
+        names = [x["name"] for x in task.get("layers", []) if isinstance(x, dict) and x.get("name")]
+    if "perLayer" not in body:
+        return _single_adjustment(body, values, names)
+    # 两个相关参考层可验证同一个假设。各自的上限、原尺寸和净距不能混用。
+    pair = body["perLayer"]
+    require(body.get("kind") == "antiPad" and isinstance(pair, list) and len(pair) == 2,
+            "联合开窗仅支持两层 Anti-pad")
+    require(not any(k in body for k in ("layer", "bridge", "beforeMil", "afterMil", "limitMil", "gapMil")),
+            "联合开窗请将各层尺寸、加桥与净距分别放入 perLayer")
+    require(body.get("netChanged") is True and body.get("validated") is True,
+            "请核实联合开窗实铜变化并完成 Validate")
+    rows = []
+    for item in pair:
+        require(isinstance(item, dict) and "perLayer" not in item and item.get("kind", "antiPad") == "antiPad",
+                "请分别提供两层 Anti-pad 回读")
+        rows.append(_single_adjustment(dict(item, kind="antiPad"), values, names))
+    a, b = [item["layer"] for item in rows]
+    require(not layer_names.candidates(a, [b]) and not layer_names.candidates(b, [a]),
+            "联合开窗须对应两个不同的物理层")
+    return dict(kind="antiPad", perLayer=rows, netChanged=True, validated=True,
+                readback=evidence(body, "readback", "联合开窗回读与 Validate 依据"))
+
+
+def _single_adjustment(body, values, names):
     kind = body.get("kind")
     require(kind in ("antiPad", "nfp"), "请选择 Anti-pad 或 NFP")
     anti = kind == "antiPad"
@@ -245,6 +271,8 @@ def adjustment(body, values):
     result = dict(kind=kind, layer=evidence(body, "layer", "实际层"), bridge=bridge,
                   readback=evidence(body, "readback", "实铜差异、回读及 Validate 依据"),
                   netChanged=True, validated=True)
+    if names:
+        result["layer"] = layer_names.resolve(result["layer"], names, label="物理层", required=False)
     for key in ("beforeMil", "afterMil", "limitMil", "gapMil"):
         x = body.get(key)
         require(type(x) in (float, int) and 0 <= x < float("inf"), "请核对修改前后尺寸、可达上限和铜间距（mil）")
@@ -1252,11 +1280,7 @@ class Workbench:
                     require(t["used"] < c["values"]["最大试调轮数"], "试调预算已用尽")
                 detail = evidence(b, "detail", "步骤依据")
                 if i == 2:
-                    t["adjustment"] = adjustment(b, c["values"])
-                    if t.get("verification") != "reviewed":
-                        names = [row["name"] for row in t.get("layers", []) if isinstance(row, dict) and row.get("name")]
-                        t["adjustment"]["layer"] = layer_names.resolve(t["adjustment"]["layer"], names,
-                                                                        label="物理层", required=False)
+                    t["adjustment"] = adjustment(b, c["values"], task=t)
                 t["trial"].append(detail)
                 if i == 3:
                     t["attempts"][-1].update(status="collected", collection=detail)

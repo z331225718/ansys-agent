@@ -65,9 +65,11 @@ def direction_context(task):
         context["direction"] = trial[0] if trial else ""
         change = (job or {}).get("adjustment") or task.get("adjustment") or {}
         label = {"antiPad": "Anti-pad 半径", "nfp": "NFP 直径"}.get(change.get("kind"))
-        if label and all(k in change for k in ("layer", "beforeMil", "afterMil")):
-            context["geometry"] = (f"{change['layer']} · {label} {change['beforeMil']} → {change['afterMil']} mil"
-                                   + (" · 加桥" if change.get("bridge") else ""))
+        parts = change.get("perLayer") or [change]
+        if label and all(k in part for part in parts for k in ("layer", "beforeMil", "afterMil")):
+            context["geometry"] = " / ".join(
+                f"{part['layer']} · {label} {part['beforeMil']} → {part['afterMil']} mil"
+                + (" · 加桥" if part.get("bridge") else "") for part in parts)
     elif phase != 5 and task.get("direction"):
         # 旧任务共用 direction 保存上轮建议和手动输入；仅展示本周期明确指定的方向。
         for event in reversed(task.get("history", [])):

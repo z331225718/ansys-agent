@@ -158,6 +158,33 @@ class ClientTests(unittest.TestCase):
             req_cores="2", req_ram_gb="4.5", queue="batch", solver_version="",
             return_mode="outputs_only", submit_mode="upload", extra_args="", timeout_sec="3600"))
 
+    def test_check_upload_schema_blocks_explicitly_old_master_only(self):
+        properties = {"archive": {}, "entry_file": {}}
+        schema = {"type": "object", "properties": properties}
+        form = {"schema": schema}
+        body = {"content": {"multipart/form-data": form}}
+        path = {"post": {"requestBody": body}}
+        self.http.reply = {"paths": {"/api/jobs/submit_upload": path}, "components": {"schemas": {"Form": schema}}}
+        for form["schema"] in (schema, {"$ref": "#/components/schemas/Form"}):
+            with self.assertRaisesRegex(jq.ReceiptError, "未发送.*solver_version.*升级"):
+                self.client.check_upload_schema()
+            properties["solver_version"] = {"type": "string"}
+            self.client.check_upload_schema()
+            properties.pop("solver_version")
+        for form["schema"] in ({"$ref": "https://example.invalid/external"}, {"$ref": "#/components/schemas/Other"},
+                               {"properties": properties, "allOf": [{}]}, None):
+            self.client.check_upload_schema()
+        self.assertEqual([call[:2] for call in self.http.calls], [("GET", "/openapi.json")] * 8)
+
+    def test_openapi_disabled_or_inconclusive_does_not_change_upload(self):
+        for code, body in ((404, {}), (403, {}), (200, b"<html>"), (200, {"paths": {}})):
+            self.http.code, self.http.reply = code, body
+            self.client.check_upload_schema()
+        self.http.code, self.http.reply = 200, {"job": JOB}
+        self.assertEqual(self.submit(), JOB)
+        self.assertEqual([call[:2] for call in self.http.calls],
+                         [("GET", "/openapi.json")] * 4 + [("POST", "/api/jobs/submit_upload")])
+
     def test_preflight(self):
         for overrides in ({"mode": "auto"}, {"cores": True}, {"memory_gb": float("nan")},
                           {"solver_version": "2026.1"}, {"entry": "bad\nname"}, {"queue": "fast"}):
@@ -180,7 +207,14 @@ class ClientTests(unittest.TestCase):
         duplicate = dict(JOB, job_id=44)
         self.http.reply = {"jobs": [duplicate, dict(JOB, job_name="case-11"), JOB]}
         self.assertEqual(self.client.find("case-1"), [duplicate, JOB])
-        self.assertEqual(self.http.calls[-1][1], "/api/jobs?solver=ansys&limit=500")
+        self.assertEqual(self.http.calls[-1][1], "/api/jobs?solver=ansys&job_name=case-1&limit=500")
+        name = "via-" + "a" * 32
+        exact = dict(JOB, job_name=name)
+        self.http.reply = {"jobs": [dict(JOB, job_name=name + "1"), exact, JOB]}
+        self.assertEqual(self.client.find(name), [exact])
+        self.assertEqual(self.http.calls[-1][1], f"/api/jobs?solver=ansys&job_name={name}&limit=500")
+        self.assertEqual(self.client.find("A/B &job_name=ignored"), [])
+        self.assertEqual(self.http.calls[-1][1], "/api/jobs?solver=ansys&job_name=A%2FB+%26job_name%3Dignored&limit=500")
         self.http.missing = 1
         with self.assertRaises(ValueError):
             self.client.find("case-1")

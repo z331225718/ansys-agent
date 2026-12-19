@@ -26,6 +26,18 @@ class ReportUiTests(unittest.TestCase):
     def test_plan_isolation_and_storage(self):
         self.check_client(AUTOMATIC)
 
+    def test_two_layer_window_keeps_separate_limits_and_readbacks(self):
+        self.check_client(r"""
+const perLayer=['L2','L3'].map((layer,i)=>({kind:'antiPad',layer,beforeMil:8,afterMil:10+i,
+  gapMil:4+i,limitMil:12+i,readback:layer+' 地铜已核实'}));
+const adjustment={kind:'antiPad',perLayer,readback:'联合回读'};
+const html=render({task:{...sample,attempts:[sample.attempts[0],{...sample.attempts[1],adjustment}]}});
+for(const text of ['联合回读','L2 地铜已核实','L3 地铜已核实','8 → 10 mil','8 → 11 mil','12 mil','13 mil'])
+  assert.ok(html.includes(text),text);
+assert.doesNotMatch(html,/undefined|NaN/);
+console.log('ok');
+""")
+
     def test_download_does_not_select_another_case_or_change_json(self):
         self.check_client(DOWNLOAD)
 

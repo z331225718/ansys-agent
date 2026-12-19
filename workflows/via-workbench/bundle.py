@@ -18,6 +18,7 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     solve_probe.py tests/test_solve_probe.py
     tests/test_optimizer.py tests/test_opt_curves.py tests/optimization_lab.py tests/test_optimization_lab.py
     tests/test_capacity.py tests/test_via_queue.py tests/test_jq_client.py tests/test_queue_workflow.py tests/jobqueue_cluster.py
+    legacy_receipt.py tests/test_legacy_receipt.py
     fast_model.py fast_edb.py fast_ports.py fast_setup.py serdes_112g.json
     build_watch.py build_diagnostics.py tests/test_build_watch.py tests/test_build_diagnostics.py
     tests/test_fast_model.py tests/test_fast_edb.py tests/test_fast_ports.py tests/test_fast_setup.py
@@ -45,6 +46,8 @@ SKILLS = {
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**2.1.9 · [入口低阻与双层开窗](workflows/via-workbench/README.md#入口低阻与双层开窗)**　优先处理 BGA 或 Bump 下方两层，再检查走线 Pad 两侧。两层分别回读，一起求解只计一轮。使用队列时请一并[升级 JobQueue 主控](workflows/via-workbench/JOBQUEUE.md#工作台回执与旧作业)。
 
 **2.1.8 · [自主选择调整量](workflows/via-workbench/README.md#自主选择调整量)**　Agent 依据回损、TDR 和几何余量选择 Anti-pad 半径或 NFP 直径。旧 XML 中的几何步长自动忽略，无需重新配置。
 

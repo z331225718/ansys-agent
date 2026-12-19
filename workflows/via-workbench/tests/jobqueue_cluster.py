@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager, ExitStack
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -205,6 +207,98 @@ def exercise(repo, tmp, client):
                     cleanupVerified=True)
 
 
+def _raw_http(server, method, path, *, json_body=None, multipart=None):
+    from urllib.parse import urlsplit
+    u = urlsplit(server)
+    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+    try:
+        headers = {}
+        body = None
+        if json_body is not None:
+            body = json.dumps(json_body).encode()
+            headers["Content-Type"] = "application/json"
+        elif multipart is not None:
+            field, filename, data = multipart
+            boundary = secrets.token_hex(16)
+            body = (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'
+                f"Content-Type: application/zip\r\n\r\n"
+            ).encode() + data + f"\r\n--{boundary}--\r\n".encode()
+            headers["Content-Type"] = "multipart/form-data; boundary=" + boundary
+        conn.request(method, path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        check(resp.status == 200, f"{method} {path} -> HTTP {resp.status}: {raw[:200]!r}")
+        return json.loads(raw)
+    finally:
+        conn.close()
+
+
+def exercise_invalid_receipts(tmp, auth_client):
+    """在真实回环 Master 上验证缺退出码和空输出会被拒绝、释放算力并同步到工作台。"""
+    from via_queue import Manager
+    from test_via_queue import prepared
+
+    plain = Client(auth_client.server, auth_client._token, timeout=5)
+    root = tmp / "workbench-faults"
+    root.mkdir()
+    (root / "jobqueue.local.json").write_text(json.dumps({"server": plain.server}))
+    (root / "capacity.local.json").write_text(json.dumps({"solve": {"cores": 1, "memoryGB": 1}}))
+    wid = f"fault-worker-{secrets.token_hex(4)}"
+    _raw_http(plain.server, "POST", "/api/workers/register", json_body=dict(
+        worker_id=wid, hostname=wid, ip="127.0.0.1", cpu_cores=4, physical_cores=2,
+        total_ram_gb=8.0, free_ram_gb=6.0, cpu_usage_percent=5.0, scratch_free_gb=50.0,
+        protocol=2, solvers={"ansys": {"installed": False, "versions": []}},
+    ))
+
+    results = {}
+    manager = None
+    for label, case_name, exit_code, outputs, expected_code, expected_text in (
+        ("missing_exit_code", "C", None, {"out.dat": b"ok"}, "exit_code", "缺少整数退出码 0（exit_code）"),
+        ("empty_outputs", "D", 0, {"empty.s4p": b""}, "outputs", "缺少有效输出（outputs）"),
+    ):
+        case = prepared(root, case_name)
+        if manager is None:
+            manager = Manager(root, client=plain)
+        ticket = manager.enqueue(*case, mode="mock")
+        check(not manager.tick(dispatch=True), f"{label} 派发失败")
+        row = next(j for j in manager.status()["jobs"] if j["intentId"] == ticket)
+        jid = int(row["jobId"])
+        lease = _raw_http(plain.server, "POST", f"/api/workers/{wid}/lease", json_body={"protocol": 2})
+        job = lease.get("job")
+        check(job and job["job_id"] == jid, f"{label} 未能租约原作业 {jid}")
+        eid = job["execution_id"]
+        _raw_http(plain.server, "POST", f"/api/jobs/{jid}/started?execution_id={eid}", json_body={"worker_id": wid})
+        buf = io.BytesIO()
+        summary = dict(job_id=jid, solver="ansys", execution_engine="PROTOTYPE_MOCK",
+                       status="SUCCEEDED", exit_code=0, compute_host=wid)
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("_jobqueue_run_summary.json", json.dumps(summary))
+            for name, payload in outputs.items():
+                zf.writestr(name, payload)
+        _raw_http(plain.server, "POST", f"/api/jobs/{jid}/result?execution_id={eid}",
+                  multipart=("archive", "result.zip", buf.getvalue()))
+        done = _raw_http(plain.server, "POST", f"/api/jobs/{jid}/complete?execution_id={eid}", json_body=dict(
+            worker_id=wid, status="SUCCEEDED", exit_code=exit_code,
+            cleanup_verified=True, cleanup_detail="isolated test",
+        ))["job"]
+        check(done["status"] == "FAILED"
+              and done["error_message"].startswith(f"VIA_RECEIPT_INVALID[{expected_code}] "),
+              f"{label} Master 未按预期拒绝: {done}")
+        workers = plain._request("/api/workers")["workers"]
+        w = next(x for x in workers if x["worker_id"] == wid)
+        check(w["allocated_cores"] == 0 and w["allocated_ram_gb"] == 0, f"{label} 远端算力未释放")
+        check(not manager.tick(), f"{label} 工作台同步失败")
+        view = manager.status()
+        synced = next(j for j in view["jobs"] if j["intentId"] == ticket)
+        check(synced["closed"] and synced["state"] == "FAILED" and not synced["fetched"]
+              and expected_text in synced["detail"] and not any(view["used"].values()),
+              f"{label} 工作台终态或资源释放不符: {synced}, used={view['used']}")
+        results[label] = dict(jobId=jid, status=synced["state"], code=expected_code)
+    return results
+
+
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
@@ -216,6 +310,7 @@ def run():
         tmp = Path(folder).resolve()
         with master(repo, tmp) as client:
             result = exercise(repo, tmp, client)
+            result["invalidReceipts"] = exercise_invalid_receipts(tmp, client)
     check(not tmp.exists(), "临时目录未清理")
     print(json.dumps(result, ensure_ascii=False))
 

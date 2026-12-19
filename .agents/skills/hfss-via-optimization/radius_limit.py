@@ -80,7 +80,18 @@ def calculate(data):
         oid = obj.get("id") if isinstance(obj, dict) else None
         if type(oid) not in (int, str) or not str(oid).strip():
             raise ValueError(f"obstacles[{index}] 需要对象 id")
-        gap = _number(obj.get("gap"), f"{oid} 的 gap", positive=True)
+        # 仅在同网地铜允许挖到已核实的地孔铜边时，开窗到地孔的留边可为零。
+        # 异网信号铜到地铜的最小净距仍须用实际铜形另行检查。
+        edge = obj.get("gndViaEdge", False)
+        if type(edge) is not bool:
+            raise ValueError(f"{oid} 的 gndViaEdge 必须为布尔值")
+        gap = _number(obj.get("gap"), f"{oid} 的 gap", positive=not edge)
+        if gap < 0:
+            raise ValueError(f"{oid} 的 gap 不能为负")
+        if edge and "distance" not in obj:
+            if "end" in obj:
+                raise ValueError(f"{oid} 的 gndViaEdge 只接受孔心和外半径或到铜外缘的距离")
+            _number(obj.get("radius"), f"{oid} 的地孔铜外半径", positive=True)
         try:
             tangent = _tangent(a, b, data["shape"], obj)
         except ValueError as exc:
