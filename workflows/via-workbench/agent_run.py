@@ -18,6 +18,9 @@ import round_plots
 import scoring
 
 ACTIONS = ("autoStart", "autoTrial", "autoRecord", "autoFinish")
+REFLECTION_RULE = ("回损按带符号的 dB 值比较，通常为负，越小越好。每段最差值取最大值。"
+                   "本轮最差值减对照值，负差为改善，正差为变差，零为持平。"
+                   "例如 -7.1 到 -7.8 dB 改善 0.7 dB。达标另判。此规则不用于 SDD21。")
 BINDING = ("cycleId", "roundStart", "signed", "frozen", "frozenHash")
 
 
@@ -93,7 +96,8 @@ def _prompt(t, revision, queue=None):
             "按状态决定是否追加 --dispatch。派发独立执行，返回后结束这次命令，不在同一工具调用里循环等待。"
             "随后分次查询原单，不要盲重试。按真实证据核实收敛、端口、"
             "扫频和 Diff1 原生 TDR，按 plotSources 从同一解只读补取缺少的曲线，不保存求解副本。按回损和 TDR 逐轮选方向、回读实铜并 Validate。"
-            "每次登记后重新读取 autoNext，达到目标或用尽预算由工作台自动归档。结束汇报最佳版、双图与残余风险。"
+            f"{REFLECTION_RULE}每次登记后重新读取 autoNext，按 best、resumeVersion 核对保留版和出发版。"
+            "达到目标或用尽预算由工作台自动归档。结束汇报最佳版、双图与残余风险。"
             "暂停、接手、任务/授权/配置变化、异常或无可信结果时保留现场，说明原因，禁止代签、清锁、重复提交或虚构数据。")
 
 
@@ -257,7 +261,8 @@ def next_action(wb, t, tasks=None):
                        "在 measurements 补齐 channel.s4p、Diff1_TDR.csv，登记 autoRecord 带 autoRunId,intentId,jobId,"
                        "verified=true,converged=true,dip(插损凹陷布尔),evidence,result,direction,"
                        "plotInputs={folder:本次intentId,ports:[输入P,输入N,输出P,输出N的编号]},tdrWindowPs=[起,止]。"
-                       "工作台自动计算指标并存双图。失败、状态不明、缺数据均禁止重投。")
+                       "工作台自动计算指标并存双图。result 写实测现象，direction 写调参建议，不预判保留或回退。"
+                       "回损越负越好，登记后核对 reflectionChange、decision 和 best。失败、状态不明、缺数据均禁止重投。")
 
 
 def _prepare(t, version, entry, detail):

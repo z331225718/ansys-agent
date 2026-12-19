@@ -87,6 +87,32 @@ class RoundCurvesTests(unittest.TestCase):
         self.assertAlmostEqual(keyed[1845][1], -60)
         self.assertIsNone(keyed[1846][1])
 
+    def test_compacted_marker_keeps_original_sample_or_its_two_immediate_neighbors(self):
+        for hit in (26560, math.nextafter(26560, math.inf), None):
+            with self.subTest(hit=hit):
+                with self.path.open("w") as stream:
+                    stream.write("# MHz S RI R 50\n")
+                    for mhz in range(25005, 29006):
+                        if mhz == 26560 and hit is None:
+                            continue
+                        # 目标附近为平坦段，标记点本身不会作为桶内峰谷被保留。
+                        matrix = {(1, 1): ".2 0", (3, 1): "1 0"}
+                        if hit is None and mhz in (26558, 26559):
+                            del matrix[1, 1]
+                        stream.write(block(hit if mhz == 26560 else mhz, matrix, multiline=False))
+                points = frequency(self.path, PORTS)
+                self.assertLessEqual(len(points), 1000)
+                keyed = {f: (a, b) for f, a, b in points}
+                self.assertEqual([p[0] for p in points], sorted(keyed))
+                if hit is None:
+                    self.assertNotIn(26.56, keyed)
+                    self.assertIsNone(keyed[26.559][0])
+                    self.assertAlmostEqual(keyed[26.561][0], -20)
+                    self.assertAlmostEqual(keyed[26.559][1], 20 * math.log10(.5))
+                else:
+                    self.assertAlmostEqual(keyed[hit / 1000][0], -20)
+                    self.assertAlmostEqual(keyed[hit / 1000][1], 20 * math.log10(.5))
+
     def test_diff1_native_time_units_quotes_and_variations(self):
         for unit, value in (("s", "3.5e-12"), ("ms", "3.5E-9"), ("us", "3.5e-6"), ("µs", ".0000035"),
                             ("ns", ".0035"), ("ps", "3.5"), ("fs", "3500")):
@@ -167,6 +193,10 @@ class RoundCurvesTests(unittest.TestCase):
             self.assertEqual((points[0], points[-1]), ([0, 90], [n - 1, 90]))
             self.assertIn([734, 69], points)
             self.assertIn([735, 121], points)
+            # 图上标记全曲线极值，评分仍只统计配置的时间窗。
+            score, automatic = measure_tdr(self.csv, [0, 60], 90)
+            self.assertEqual(automatic, points)
+            self.assertEqual((score["tdrOffset"], score["tdrRipple"]), (0, 0))
 
 
 if __name__ == "__main__":

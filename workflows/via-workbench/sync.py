@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from dag import queue_position
-from agent_run import ACTIONS
+from agent_run import ACTIONS, REFLECTION_RULE
 from scoring import current_rounds
 
 
@@ -109,6 +109,8 @@ def summary(state):
                              ("ready", "readyKeys", "nextKey", "issues", "xmlPath", "boardSignalCount", "stackupCounts")
                              if k in state["modelPlan"]}
     info.update(_comparison(t))
+    if phase in (3, 4, 5):
+        info["reflectionRule"] = REFLECTION_RULE
     def same_cycle(entry):
         return entry.get("cycleId", 1) == t.get("cycleId", 1)
 

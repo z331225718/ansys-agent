@@ -921,7 +921,8 @@ function renderPage(){
   ${stage==='trial'?currentNode().steps.map((s,i)=>`<div class="step ${s.state}"><b>${s.state==='done'?icon('check'):i+1}</b><div>${esc(s.label)}<small>${esc(t.trial[i])}</small></div></div>`).join(''):''}
   ${stage==='archive'?pair('结论',t.history.at(-1).detail):''}
   ${last?`<div class="last-round"><strong>第 ${esc(last.number)} 轮 · ${esc(last.version)} · 原判定</strong>
-    ${pair('改了什么',last.change)+pair('结果是什么',last.result)+pair('方向是什么',last.direction)+pair('决定',last.decision)+pair('理由',last.reason)}</div>`:''}
+    ${last.reflectionChange?pair('回损变化',last.reflectionChange):''}
+    ${pair('改了什么',last.change)+pair('结果说明',last.result)+pair('调参建议',last.direction)+pair('决定',last.decision)+pair('理由',last.reason)}</div>`:''}
   ${activeRounds().map(r=>pair('第 '+r.number+' 轮 · '+r.version,r.main+' / '+r.high+' dB · '+r.decision)).join('')}</div></section>
   <section class="panel">${head('已确认配置',btn('config','查看配置','settings','plain'))}<div class="inner">${pair('配置版本',t.frozen.slice(0,8))+pair('方向',t.direction)}${details()}</div></section></div>`
 }

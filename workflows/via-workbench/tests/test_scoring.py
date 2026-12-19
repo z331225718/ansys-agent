@@ -43,6 +43,19 @@ class ScoringTests(unittest.TestCase):
     def tdr(self, ripple, offset=0):
         return dict(tdrWindow="10–20 ps", tdrRipple=ripple, tdrOffset=offset)
 
+    def test_improved_negative_reflection_can_still_miss_limits(self):
+        self.add("A", -7.1, -5.9)
+        trial = self.add("B", -7.8, -6.4)
+        self.assertFalse(trial["mainOK"] or trial["highOK"])
+        self.assertEqual(trial["decision"], "更新保留版")
+        worse = self.add("C", -7.1, -6.4)
+        other = dict(worse, cycleId=2, version="D")
+        scoring.annotate_reflections([*self.task["rounds"], other])
+        self.assertEqual(trial["reflectionChange"], "较 A，主段改善 0.700 dB，高段改善 0.500 dB")
+        self.assertEqual(worse["reflectionChange"], "较 B，主段变差 0.700 dB，高段持平")
+        self.assertNotIn("reflectionChange", other)
+        self.assertEqual(self.task["best"]["version"], "B")
+
     def test_placeholder_baseline_cannot_be_kept_or_regraded(self):
         for value in ("TBD", " t.b.d ", "待确认"):
             with self.assertRaisesRegex(ValueError, "占位"):

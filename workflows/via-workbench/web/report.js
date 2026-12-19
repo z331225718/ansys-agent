@@ -42,6 +42,59 @@ function viaRoundPlots(plot,{download,buttons=false}={}){
     return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"${dash?' stroke-dasharray="6 3"':''}/>`
   }
   const source=[origin,pins].filter(Boolean).join(' · ');
+  function markers(key,rows,x,ys){
+    const labels=[],neutral='#38576b';
+    let svg='';
+    const position=v=>+(100*v).toFixed(5)+'%';
+    const label=(text,color=neutral)=>labels.push({text,color});
+    function point(time,value,axis,color,title,ring=false){
+      const cx=position(x.at(time)),cy=position(1-ys[axis].at(value));
+      svg+=`<circle cx="${cx}" cy="${cy}" r="${ring?6.5:4.5}" fill="${ring?'none':color}"
+        stroke="${ring?color:'white'}" stroke-width="2"><title>${title}</title></circle>`
+    }
+    if(key==='frequency'){
+      const target=26.56,tag='26.56 GHz';
+      const exact=rows.find(r=>finite(r?.[0])&&Math.abs(r[0]-target)<=1e-12);
+      const i=exact?-1:rows.findIndex(r=>finite(r?.[0])&&r[0]>target);
+      const a=exact||rows[i-1],b=exact||rows[i];
+      if(!exact&&!(finite(a?.[0])&&a[0]<target&&b?.[0]>target)){
+        label(tag+' 超出扫频范围');
+        return {labels,svg}
+      }
+      const px=position(x.at(exact?exact[0]:target));
+      svg+=`<line x1="${px}" x2="${px}" y2="100%" stroke="#577386" stroke-dasharray="4 3"/>`;
+      const values=ys.map((y,j)=>{
+        const l=a[j+1],r=b[j+1];
+        if(!y||!finite(l)||!finite(r))return null;
+        return exact?l:l+(r-l)*(target-a[0])/(b[0]-a[0])
+      });
+      label(tag+(!exact&&values.some(finite)?' · 线性插值':''));
+      values.forEach((v,j)=>{
+        const {name,color}=axes[j];
+        const text=name+' '+(finite(v)?v.toFixed(3)+' dB':'无有效值');
+        label((j?'○ ':'● ')+text,color);
+        if(finite(v))point(exact?exact[0]:target,v,j,color,labels[0].text+' · '+text,j===1)
+      })
+    }else{
+      let high,low;
+      for(const row of rows){
+        if(!finite(row?.[0])||!finite(row[1]))continue;
+        if(!high||row[1]>high[1])high=row;
+        if(!low||row[1]<low[1])low=row
+      }
+      function extremum(row,name,color){
+        const text=name+' '+row[1].toFixed(2)+' Ω @ '+Number(row[0].toPrecision(7))+' ps';
+        label('● '+text,color);
+        point(row[0],row[1],0,color,text)
+      }
+      if(high===low)extremum(high,'最高 = 最低',axes[2].color);
+      else{
+        extremum(high,'最高','#ac4319');
+        extremum(low,'最低','#1958a5')
+      }
+    }
+    return {labels,svg}
+  }
   function chart(key,channels,unit){
     const data=plot?.[key];
     const rows=Array.isArray(data)?data:[];
@@ -58,17 +111,20 @@ function viaRoundPlots(plot,{download,buttons=false}={}){
         <text x="${p}" y="100%" dy="18" text-anchor="middle" fill="#38576b"${i%2?' class="minor"':''}>${x.label(i)}</text>`
     }).join('');
     const lines=channels.map((c,j)=>ys[j]?series(rows,j+1,x,ys[j],c.color,j):'').join('');
-    const contents=`${grid}<svg viewBox="0 0 1000 500" preserveAspectRatio="none">${lines}</svg>`;
-    if(download)return `<svg xmlns="http://www.w3.org/2000/svg" width="936" height="360" viewBox="0 0 936 360"
+    const {labels,svg}=markers(key,rows,x,ys);
+    const contents=`${grid}<svg viewBox="0 0 1000 500" preserveAspectRatio="none">${lines}</svg>${svg}`;
+    if(download)return `<svg xmlns="http://www.w3.org/2000/svg" width="936" height="390" viewBox="0 0 936 390"
         font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="14" fill="#38576b">
-      <title>${names} · ${unit}</title><rect width="936" height="360" fill="white"/>
+      <title>${names} · ${unit}</title><rect width="936" height="390" fill="white"/>
       ${legend.map((s,j)=>`<text x="${68+j*220}" y="28" fill="${channels[j].color}" font-weight="bold">${s}</text>`).join('')}
       <text x="68" y="52">${source}</text>
-      <svg x="68" y="76" width="800" height="216" overflow="visible">${contents}</svg>
-      <text x="468" y="340" text-anchor="middle">${unit}</text></svg>`;
+      ${labels.map(({text,color},i)=>`<text x="${68+i*800/labels.length}" y="80" fill="${color}" font-weight="bold">${text}</text>`).join('')}
+      <svg x="68" y="106" width="800" height="216" overflow="visible">${contents}</svg>
+      <text x="468" y="370" text-anchor="middle">${unit}</text></svg>`;
     return `<figure class="wave"><figcaption>
       ${legend.map((s,j)=>`<span style="color:${channels[j].color}">${s}</span>`).join('')}
       ${buttons?`<button type="button" class="btn plain" data-wave="${key}" aria-label="下载 ${names} SVG">下载 SVG</button>`:''}</figcaption>
+      <div class="wave-markers">${labels.map(({text,color})=>`<span style="color:${color}">${text}</span>`).join('')}</div>
       <div class="wave-body"><svg width="100%" height="100%" role="img" aria-label="${names} · ${unit}">
         ${contents}
       </svg></div><div class="wave-unit">${unit}</div></figure>`
@@ -87,6 +143,8 @@ const viaPlotStyle=`
 .wave-origin{margin-top:10px;overflow-wrap:anywhere}
 .wave{margin:12px 0 0;break-inside:avoid}
 .wave figcaption{display:flex;flex-wrap:wrap;gap:3px 22px;font-weight:600;font-size:13px}
+.wave-markers{display:flex;align-items:center;flex-wrap:wrap;gap:3px 18px;margin-top:5px;padding:5px 9px;background:#f2f6f9;border-radius:5px;font:600 12px/1.5 'Segoe UI','Microsoft YaHei',sans-serif;font-variant-numeric:tabular-nums}
+.wave-markers span{overflow-wrap:anywhere}
 .wave-body{margin:14px 64px 22px;height:182px}
 .wave-body>svg{display:block;overflow:visible;font:12px 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums}
 .wave-unit{text-align:center}
@@ -188,7 +246,8 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={}}){
     function card(key,heading){
       const value=r=>key==='worst'?worst(r):r[key];
       const d=base&&value(best)-value(base);
-      const delta=finite(d)&&best.version!==base.version?'较基线 '+(d>0?'+':'')+fmt(d,'dB'):'';
+      const delta=finite(d)&&best.version!==base.version?'较基线 '+(d>0?'+':'')+fmt(d,'dB')+
+        (d<0?'（改善）':d>0?'（变差）':'（持平）'):'';
       return `<div><small>${heading}</small><strong>${fmt(value(best),'dB')}</strong>
         ${key==='worst'?'':freq(best,key)+'　'+verdict(best[key+'OK'])}<small>${delta}</small></div>`
     }
@@ -221,6 +280,7 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={}}){
     const job=r.jobId??a.jobId;
     return `<article><h3>${label(r,i)}　${text(r.version)} <small>${text(r.decision)}</small></h3>
       <div class="meta">${level('main')+level('high')}</div>
+      ${note('回损变化',r.reflectionChange)}
       <div class="meta">${mark('出发版',r.baseVersion)+mark('对照版',r.comparedVersion)+mark('后续版',r.resumeVersion)}
       ${mark('作业',job)+mark('快照',r.snapshot||a.snapshot)+mark('时间',r.time||a.closedAt)}</div>
       ${note('改动',r.change||step[2]||a.preparation)+geometry(a.adjustment||r.adjustment)}

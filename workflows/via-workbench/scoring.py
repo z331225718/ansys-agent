@@ -33,6 +33,29 @@ def metrics(body, v):
     return data
 
 
+def annotate_reflections(rounds):
+    """仅读取状态时补充与登记时对照版的比较。保留原记录、重评及文字说明。"""
+    def change(delta):
+        if delta == 0:
+            return "持平"
+        value = f"{abs(delta):.3f}" if abs(delta) >= 0.001 else f"{abs(delta):.3g}"
+        return ("改善 " if delta < 0 else "变差 ") + value + " dB"
+
+    versions = {}
+    for row in rounds:
+        if row.get("number") == 0:
+            versions.clear()
+        previous = versions.get(row.get("comparedVersion"))
+        if (previous and previous.get("cycleId") == row.get("cycleId")
+                and previous.get("snapshot") == row.get("snapshot")
+                and all(_finite(r.get(k)) for r in (previous, row) for k in ("main", "high"))):
+            main = change(row["main"] - previous["main"])
+            high = change(row["high"] - previous["high"])
+            row["reflectionChange"] = f"较 {previous['version']}，主段{main}，高段{high}"
+        if row.get("version"):
+            versions[row["version"]] = row
+
+
 def rank(r):
     if not r["mainOK"]:
         return (2, r["main"], r["high"])

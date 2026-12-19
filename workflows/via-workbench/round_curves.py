@@ -16,11 +16,12 @@ from opt_curves import differential, port_indices, sweep
 
 
 _MAX_POINTS = 1000
+_MARKER_GHZ = 26.56
 
 
-def _compact(rows, width):
+def _compact(rows, width, pinned):
     """以原样点序号分桶。每列分别取峰、谷及零幅值断点，保留整个对应行。"""
-    selected = {rows[0][0], rows[-1][0]}
+    selected = {rows[0][0], rows[-1][0], *pinned}
     for _, group in groupby(rows, lambda pair: pair[0] // width):
         bucket = list(group)
         for column in range(1, len(bucket[0][1])):
@@ -32,19 +33,23 @@ def _compact(rows, width):
     return [pair for pair in rows if pair[0] in selected]
 
 
-def _points(samples):
+def _points(samples, *, marker=None):
     # 先按原桶宽压缩新样点。只有余量不足时再翻倍合并相邻桶，避免长扫描退化为几个点。
     rows, width = [], 1
-    for pair in enumerate(samples):
-        rows.append(pair)
+    pinned = ()
+    for index, point in enumerate(samples):
+        # 在压缩前锁定原始点。若频率落在两点之间，保留两侧完整行，包括零幅值断点。
+        if marker is not None and not pinned and point[0] >= marker:
+            pinned = (index - 1, index) if index and point[0] > marker else (index,)
+        rows.append((index, point))
         if len(rows) > _MAX_POINTS:
             width = max(2, width)
-            rows = _compact(rows, width)
+            rows = _compact(rows, width, pinned)
             while len(rows) > _MAX_POINTS * 0.9:
                 width *= 2
-                rows = _compact(rows, width)
+                rows = _compact(rows, width, pinned)
     if width > 1:
-        rows = _compact(rows, width)
+        rows = _compact(rows, width, pinned)
     return [point for _, point in rows]
 
 
@@ -57,8 +62,9 @@ def frequency(path, ports, expected_hash=None):
     ip, inn, op, on = port_indices(ports)
     digest = sha256()
     with sweep(path, digest) as (_, matrices):
-        points = _points([f, _db(differential(s, ip, inn, ip, inn)),
-                          _db(differential(s, op, on, ip, inn))] for f, s in matrices)
+        samples = ([f, _db(differential(s, ip, inn, ip, inn)),
+                    _db(differential(s, op, on, ip, inn))] for f, s in matrices)
+        points = _points(samples, marker=_MARKER_GHZ)
     require(points, "S4P 没有频率样点")
     require(expected_hash is None or digest.hexdigest() == expected_hash, "S4P 摘要与本轮结果不一致")
     return points

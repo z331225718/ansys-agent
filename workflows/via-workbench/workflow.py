@@ -29,7 +29,7 @@ import task_removal
 from project_paths import resolve_project, storage_available, storage_root
 from dag import board_progress, project, STEP_IDS
 from evidence import evidence, require, text
-from scoring import record, regrade, valid_observation
+from scoring import annotate_reflections, record, regrade, valid_observation
 import result_storage
 import round_plots
 
@@ -666,6 +666,8 @@ class Workbench:
                                      prompt="仅核对本机原单 " + interruption["jobId"] +
                                      "。核对 autoNext.action=check 和 jobId，原样运行 argv 一次后报告回执与现有结果。"
                                      "不派发、不求解、不登记、不修改。由工程师决定是否一键解除中断。")
+        if task:
+            annotate_reflections(task["rounds"])
         return dict(**context, resourceRoot=str(self.root.resolve()), owner=owner, task=task, config=c, modelPlan=plan,
                     nativePlan=native, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
                     canPickProjectPath=sys.platform == "win32",

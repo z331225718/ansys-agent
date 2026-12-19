@@ -102,7 +102,10 @@ class AutoTests(unittest.TestCase):
         return act(self.wb, "autoTrial", **dict(args, **override))
 
     def test_baseline_trial_archive_without_manual_events(self):
+        self.assertIn("负差为改善", self.wb.state()["baselinePlan"]["prompt"])
+        self.assertIn("越小越好", self.wb.state()["baselinePlan"]["queuePrompt"])
         s = self.start()
+        self.assertIn("越负越好", s["autoNext"]["detail"])
         self.assertEqual(s["task"]["intent"]["number"], 0)
         self.assertEqual(s["task"]["used"], 0)
         self.dispatch()
@@ -120,6 +123,10 @@ class AutoTests(unittest.TestCase):
         self.assertEqual((t["phase"], t["used"], t["automation"]["archive"]["version"]), (5, 1, "R2"))
         self.assertEqual(len(self.client.jobs), 2)
         self.assertEqual([r["number"] for r in t["rounds"]], [0, 1])
+        info = self.info()
+        self.assertIn("负差为改善", info["reflectionRule"])
+        self.assertIn("主段改善", info["rounds"][-1]["reflectionChange"])
+        self.assertNotIn("reflectionChange", self.wb.read()["tasks"][self.ident]["rounds"][-1])
         for r in t["rounds"]:
             self.assertTrue((self.root / "round-plots" / (r["plotHash"]+".json")).is_file())
 

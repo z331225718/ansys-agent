@@ -32,6 +32,22 @@ class ReportUiTests(unittest.TestCase):
     def test_round_curves_keep_linear_coordinates_and_independent_axes(self):
         self.check_client(CURVES)
 
+    def test_exact_markers_on_screen_in_report_and_in_svg_downloads(self):
+        self.check_client(MARKER_HELPERS + EXACT_MARKERS)
+
+    def test_frequency_markers_interpolate_each_axis_without_crossing_gaps(self):
+        self.check_client(MARKER_HELPERS + INTERPOLATED_MARKERS)
+
+    def test_constant_tdr_has_one_shared_extremum(self):
+        self.check_client(MARKER_HELPERS + r"""
+const flat={tdr:[[-3,90],[0,90],[5,90]]};
+for(const chart of [charts(flat),charts(flat,{download:'tdr'})]){
+  assert.match(visible(chart),/最高 = 最低 90\.00 Ω @ -3 ps/);
+  assert.deepEqual(dots(chart).map(p=>p.x),[0]);
+}
+console.log('ok');
+""")
+
 
 REPORT = r"""
 vm.runInNewContext(fs.readFileSync('web/report.js','utf8'),context);
@@ -129,6 +145,81 @@ assert.match(partial,/Diff1 TDR · 曲线未留存/);
 assert.match(partial,/SDD11　无有效点/);
 assert.doesNotMatch(partial,/<img|undefined|NaN|Infinity/);
 assert.equal(charts({}, {download:'tdr'}),'');
+console.log('ok');
+"""
+
+MARKER_HELPERS = r"""
+const charts=context.viaRoundPlots;
+// The values must be visible without hovering over SVG tooltips.
+const visible=html=>html.replace(/<title>[^<]*<\/title>/g,'').replace(/<[^>]*>/g,' ');
+function dots(html){
+  assert.doesNotMatch(html,/NaN|Infinity|undefined/);
+  return Array.from(html.matchAll(/<circle\b([^>]*)><title>([^<]*)<\/title>/g),([,attrs,title])=>{
+    function coordinate(key){
+      const value=Number(attrs.match(new RegExp(key+'="([0-9.]+)%"'))?.[1]);
+      assert.ok(value>=0&&value<=100,attrs);
+      return value
+    }
+    return {x:coordinate('cx'),y:coordinate('cy'),title}
+  })
+}
+"""
+
+EXACT_MARKERS = r"""
+const data={...plot,frequency:[[0,-40,-4],[26.56+1e-14,-33.214,-2.403],[40,-20,-2]],
+  tdr:[[-10,90],[0,100.24],[10,78.12],[20,88],[30,100.24]]};
+const before=JSON.stringify(data);
+const ui=charts(data,{buttons:true}),report=render({task:sample,roundPlots:{intent2:data}});
+const figures=html=>html.match(/<figure class="wave">[^]*?<\/figure>/g);
+for(const [freq,tdr] of [figures(ui),figures(report),
+                        [charts(data,{download:'frequency'}),charts(data,{download:'tdr'})]]){
+  const labels=visible(freq);
+  assert.match(labels,/26\.56 GHz/);
+  assert.doesNotMatch(labels,/插值|超出扫频范围/);
+  assert.match(labels,/SDD11 -33\.214 dB/);
+  assert.match(labels,/SDD21 -2\.403 dB/);
+  const [left,right]=dots(freq);
+  assert.equal(left.x,66.4);
+  assert.equal(right.x,left.x);
+  assert.ok(left.y>50&&right.y<50);
+  assert.match(left.title,/SDD11 -33\.214 dB/);
+  assert.match(right.title,/SDD21 -2\.403 dB/);
+  assert.match(visible(tdr),/最高 100\.24 Ω @ 0 ps/);
+  assert.match(visible(tdr),/最低 78\.12 Ω @ 10 ps/);
+  const [high,low]=dots(tdr);
+  assert.equal(high.x,25); // First sample wins a tie.
+  assert.equal(low.x,50);
+  assert.ok(high.y<low.y);
+}
+assert.equal(JSON.stringify(data),before);
+console.log('ok');
+"""
+
+INTERPOLATED_MARKERS = r"""
+const frequency=rows=>charts({frequency:rows},{download:'frequency'});
+// The target is 20% of the way between the two neighbouring dB samples.
+const left=[26.4,-10,-5],right=[27.2,-16,-2];
+const interpolated=frequency([left,right]);
+assert.match(visible(interpolated),/26\.56 GHz · 线性插值/);
+assert.match(visible(interpolated),/SDD11 -11\.200 dB/);
+assert.match(visible(interpolated),/SDD21 -4\.400 dB/);
+assert.deepEqual(dots(interpolated).map(p=>p.x),[20,20]);
+for(const [rows,valid,missing] of [
+  [[[25,-18,-4],[26.4,null,-5],right], 'SDD21 -4.400 dB','SDD11'],
+  [[left,[27.2,-16,null],[30,-18,-1]], 'SDD11 -11.200 dB','SDD21'],
+  [[left,[26.56,null,-3],right], 'SDD21 -3.000 dB','SDD11']
+]){
+  const svg=frequency(rows);
+  assert.ok(visible(svg).includes(valid));
+  assert.ok(visible(svg).includes(missing+' 无有效值'));
+  assert.deepEqual(dots(svg).map(p=>p.title.includes(valid)),[true]);
+}
+for(const rows of [[left,[26.5,-11,-4]],[right,[40,-8,-3]]]){
+  const svg=frequency(rows);
+  assert.match(visible(svg),/26\.56 GHz 超出扫频范围/);
+  assert.deepEqual(dots(svg),[]);
+  assert.doesNotMatch(visible(svg),/插值|SDD(?:11|21) -/);
+}
 console.log('ok');
 """
 
