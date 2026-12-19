@@ -46,6 +46,8 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
+**2.1.2 · [复核旧版 Freq 取数失败](workflows/via-workbench/README.md#本机原单核验)**　保留原单、两次失败回执和日志。升级后仅当原单返回 canReprobe=true 时追加一次 --reprobe。工作台优先验证指定扫频的四端口数据，复核不会重新求解。
+
 **2.1.1 · [本机原单核验](workflows/via-workbench/README.md#本机原单核验)**　修复 PyAEDT 对 3D Layout 扫频状态的回读错误。遇到旧版 Setup3DLayout 缺少 post 时，可核验同一作业已保存的解，禁止重复求解。
 
 **2.1.1 · [同板跨层复用](.agents/skills/hfss-via-optimization/references/reuse.md)**　单案试调时，Agent 可只读参考同板同器件其它出线层的最佳版，核实孔距后沿用入口窗口、映射出线口挖空并推断 NFP 位置。

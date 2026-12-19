@@ -2,13 +2,21 @@
 
 ## 本机原单核验
 
-2.1.1 修复 3D Layout 求解完成后因 `Setup3DLayout` 缺少 `post` 而中断的问题。本机新作业在分析结束后先保存求解副本，再通过设计的 `app.post` 对指定 Setup 和 Sweep 读取实际 S 参数，记录表达式、频点数与频率范围。只读到作业日志、结果目录或 Setup 名不足以登记成功，收敛和曲线仍需单独核实。
+**2.1.2 处理「未返回可核对的 Freq 频率轴」**。这条错误可能来自空报告、缺少名义设计变量或主轴不符。工程与签收版摘要相同只能说明文件内容相同。仅凭这一点、成功日志或结果目录，无法判定指定扫频是否可读。
 
-**旧版显示 FAILED 但 AEDT 已完成时**，保留整个任务目录、测量文件、`local-solve.json` 和 `local-solve.log`。升级时沿用原工作台记录和原项目路径。打开原任务，点「继续优化」发送草稿。也可将下面一段发到原 DSH 会话，先只核验。
+**旧版显示 FAILED 但 AEDT 已完成时**，保留整个任务目录，包括 `measurements` 下的工程、结果、所有回执和日志。按[桌面版安装](dsh/README.md#桌面版安装)升级并沿用原记录和项目路径。打开原任务，发送下面这段到 DSH。
 
-> 请只核验当前工作台本机原单。调用 via_workbench_status({})，核对当前任务、submission 和 autoNext.action=check。原样执行 autoNext.argv。只有 FAILED 且 canRecover=true 时才给原命令追加一次 --recover。后续原样对账，禁止 --dispatch、autoStart、重投、删锁或手改回执。成功后报告设计、扫频、频率范围、样点数和原单编号，暂不启动新一轮。
+> 仅核验当前工作台的本机原单。调用 via_workbench_status({})，核对任务、submission 和 autoNext.action=check。原样执行 autoNext.argv。仅在 FAILED 时根据返回字段给原命令追加一个参数。canReprobe=true 用 --reprobe，canRecover=true 用 --recover，两者只选对应的一项，执行一次。随后只用原命令查询。没有许可字段或核验失败就停下并报告原因。禁止 --dispatch、autoStart、重投、删锁或手改回执。成功后报告设计、扫频、频率范围和样点数，停在核验结果。
 
-核验复用原编号和预算，在独立 AEDT 进程中重开已有求解副本，不执行分析或保存。原失败回执另存为 `local-solve.failed.json`，原日志保留，核验过程写入 `local-recovery.log`。核对进程已退出、无锁、签收版与求解输入摘要、结果文件及指定扫频真实样点后才允许生成成功回执。工程已改变、无可读解或核验失败时保留现场，不能仅凭成功日志补签。核验成功后继续原授权流程，从同一解提取 S4P 与原生 Diff1 TDR，收敛、端口、覆盖与曲线均已核实才登记。
+| 原单查询结果 | 允许的操作 | 证据 |
+|---|---|---|
+| `FAILED` 且 `canRecover=true` | 对旧版 `Setup3DLayout` 缺少 `post` 或已保存后读数失败的原单用一次 `--recover` | 保留 `local-solve.failed.json` 和 `local-solve.log`，另写 `local-recovery.log` |
+| `FAILED` 且 `canReprobe=true` | 仅 2.1.1 已执行核验、日志和两份回执符合该 Freq 错误时用一次 `--reprobe` | 保留前述文件，另存 `local-solve.recovery-failed.json` 和 `local-reprobe.log` |
+| 其它失败、暂停、状态不明或无许可字段 | 保留现场并核对进程、授权、锁和日志 | 不得删改文件绕过检查 |
+
+本机新作业沿用 2.1.1 的顺序，分析结束先保存副本再回读。核验和复核则只在独立 AEDT 进程打开同一求解副本，不调用分析或保存，不创建新作业、不追加轮次。工作台检查原单、授权、文件摘要、进程、工程锁和结果目录。优先为指定设计、Setup 和 Sweep 临时导出 S4P，逐频点核对完整四端口矩阵。无法导出时用报告接口带上名义设计变量，核对同一扫频的 S 样本。若导出的矩阵残缺、来源冲突或 AEDT 报错，核验停止。临时文件核验后移除。
+
+**`SUCCEEDED` 表明原单有可读数据。** 继续优化仍须在原授权范围内核实收敛、端口和频段覆盖，从同一解提取正式 `channel.s4p` 和原生 `Diff1_TDR.csv`，核实后才能登记基线或试调。复核失败时查看 `local-reprobe.log` 里的导出、报告和可见解信息，未经另行授权不得重新求解。
 
 ## 2.1.1 · 同板跨层复用
 

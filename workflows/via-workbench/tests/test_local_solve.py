@@ -1,5 +1,5 @@
 """本机自动求解的单意图、进程和回执保护。全程临时目录和模拟原生接口。"""
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -18,7 +18,7 @@ with patch.object(sys, "path", [str(HERE), str(HERE / "tests"), *sys.path]):
     import local_solve as local
     from test_via_queue import prepared
 
-real_native = local._native
+real_native, real_spawn = local._native, local._spawn
 
 
 class Example(unittest.TestCase):
@@ -248,10 +248,7 @@ class TestLocalSolve(Example):
         self.native.assert_not_called()
         self.assertEqual(self.spawn.call_count, 1)
 
-    def test_recovery_can_read_1341_points_without_analyze_or_save(self):
-        rec, entry = self.legacy_failure()
-        before = rec.read_bytes()
-        snapshot = self.wb.read()
+    def mock_layout(self, entry):
         desktop = Mock(aedt_process_id=12345, launched_by_pyaedt=True)
         app = Mock(project_file=str(entry), design_name="Test", desktop_class=desktop)
         app.odesktop.GetMessages.return_value = []
@@ -259,14 +256,22 @@ class TestLocalSolve(Example):
         sweep = Obj(name="W", props={"Sweeps": {"Data": "LINC 0GHz 67GHz 1341"}})
         app.setups = [Obj(name="S", props={}, sweeps=[sweep])]
         app.post.available_report_quantities.return_value = ["S(P1,P1)"]
-        app.post.get_solution_data.return_value = Obj(primary_sweep="Freq", units_sweeps={"Freq": "GHz"},
-            get_expression_data=lambda expr, formula: ([i/20 for i in range(1341)], [.01]*1341))
         api = Obj(Hfss3dLayout=Mock(return_value=app), settings=Obj(),
                   desktop=Obj(subprocess=Obj(), Desktop=Mock(return_value=desktop)))
-        with patch.dict(sys.modules, {"ansys.aedt.core": api}):
-            local.run(*self.args, recover=True)
-            self.native.side_effect = real_native
-            self.assertEqual(local._worker(*self.args), 0)
+        self.stack.enter_context(patch.dict(sys.modules, {"ansys.aedt.core": api}))
+        self.native.side_effect = real_native
+        return app
+
+    def test_recovery_can_read_1341_points_without_analyze_or_save(self):
+        rec, entry = self.legacy_failure()
+        before = rec.read_bytes()
+        snapshot = self.wb.read()
+        app = self.mock_layout(entry)
+        app.export_touchstone.return_value = False
+        app.post.get_solution_data.return_value = Obj(primary_sweep="Freq", units_sweeps={"Freq": "GHz"},
+            get_expression_data=lambda expr, formula: ([i/20 for i in range(1341)], [.01]*1341))
+        local.run(*self.args, recover=True)
+        self.assertEqual(local._worker(*self.args), 0)
         status = local.run(*self.args)
         self.assertEqual(status["state"], "SUCCEEDED")
         self.assertEqual(status["sweepEvidence"], dict(solution="S : W", expression="S(P1,P1)",
@@ -310,6 +315,177 @@ class TestLocalSolve(Example):
             local.completed(self.wb, self.task())
         self.assertEqual(self.task()["submission"]["intentId"], self.args[2])
         self.native.assert_called_once()
+
+    def failed_211(self, candidate=False):
+        """按 2.1.1 留下的实际字段构造现场，不调用新版 --recover。"""
+        rec, entry = self.legacy_failure(candidate)
+        original = rec.with_name("local-solve.failed.json")
+        original.write_bytes(rec.read_bytes())
+        row = json.loads(original.read_bytes())
+        local._write(rec, row, recoveryOf=local.workflow.sha(original), recoveryInput=agent_run.digest(entry),
+                     probeFailed=True, workerPid=10101121, desktopPid=10101122,
+                     step="原单核验失败，保留原回执，检查 local-recovery.log，禁止重发")
+        rec.with_name("local-recovery.log").write_bytes(
+            ('  File "solve_probe.py", in verify\r\n'
+             'ValueError: S : W 原生取数核验失败，保留已有解并核对原单，勿重投。'
+             '未返回可核对的 Freq 频率轴\r\n').encode())
+        return rec, entry
+
+    def test_reprobe_211_via_cli_reads_touchstone_once_and_preserves_original_job(self):
+        rec, entry = self.failed_211()
+        before = self.wb.read()
+        history = {p: p.read_bytes() for p in rec.parent.iterdir() if p.is_file() and p != rec}
+        failed = rec.read_bytes()
+        failed_hash = local.workflow.sha(rec)
+        app = self.mock_layout(entry)
+        app.post.get_solution_data.return_value = False
+
+        def spawn(argv, **options):
+            self.assertEqual(argv[-1], "--worker")
+            options["stdout"].write(b"reprobe")
+            return Obj(pid=os.getpid())
+
+        def export(*, setup, sweep, output_file, renormalization):
+            rows = (f"{i / 20}" + " 0.01 0" * 16 + "\n" for i in range(1341))
+            with Path(output_file).open("x", encoding="ascii") as out:
+                out.write("! Design: Test\n# GHz S RI R 50\n")
+                out.writelines(rows)
+            return output_file
+
+        app.export_touchstone.side_effect = export
+        for flags in ({}, {"recover": True}, {"dispatch": True}):
+            status = local.run(*self.args, **flags)
+            self.assertTrue(status["canReprobe"])
+            self.assertFalse(status.get("canRecover"))
+        self.spawn.assert_called_once()
+        args = ["local_solve.py", "--root", str(self.wb.root), "--id", self.args[1],
+                "--intent", self.args[2], "--reprobe"]
+        for flag in ("--dispatch", "--recover", "--worker"):
+            with patch.object(sys, "argv", [*args, flag]), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                local.main()
+        self.spawn.side_effect = real_spawn
+        with patch.object(local, "_copy", side_effect=AssertionError("不可复制覆盖")), \
+             patch.object(local.workflow, "submit", side_effect=AssertionError("不可重投")), \
+             patch.object(local.subprocess, "Popen", side_effect=spawn), \
+             patch.object(sys, "argv", args), redirect_stdout(StringIO()) as out:
+            self.assertEqual(local.main(), 0)
+            running = json.loads(out.getvalue())
+            self.assertEqual(running["state"], "RUNNING")
+            self.assertEqual(rec.with_name("local-reprobe.log").read_bytes(), b"reprobe")
+            self.assertEqual(local.run(*self.args, reprobe=True), running)
+            self.assertEqual(local._worker(*self.args), 0)
+        status = local.run(*self.args, reprobe=True)
+        self.assertEqual(status["state"], "SUCCEEDED")
+        evidence = status["sweepEvidence"]
+        self.assertEqual(evidence["method"], "export_touchstone")
+        self.assertRegex(evidence["sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual([evidence[k] for k in ("solution", "points", "startGHz", "stopGHz")],
+                         ["S : W", 1341, 0., 67.])
+        app.export_touchstone.assert_called_once()
+        export_args = app.export_touchstone.call_args.kwargs
+        self.assertEqual((export_args["setup"], export_args["sweep"]), ("S", "W"))
+        self.assertIs(export_args["renormalization"], False)
+        self.assertFalse(Path(export_args["output_file"]).exists())
+        app.post.get_solution_data.assert_not_called()
+        app.odesign.ValidateCircuit.assert_not_called()
+        app.analyze_setup.assert_not_called()
+        app.save_project.assert_not_called()
+        self.assertEqual(self.spawn.call_count, 2)
+        self.assertEqual(self.wb.read(), before)
+        self.assertEqual(local.completed(self.wb, self.task()), entry)
+        self.assertEqual(rec.with_name("local-solve.recovery-failed.json").read_bytes(), failed)
+        row = json.loads(rec.read_bytes())
+        self.assertEqual(row["recoveryOf"], json.loads(failed)["recoveryOf"])
+        self.assertEqual(row["reprobeOf"], failed_hash)
+        for path, original in history.items():
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_reprobe_requires_known_211_error_and_matching_job_in_both_receipts(self):
+        rec, _ = self.failed_211()
+        row = json.loads(rec.read_bytes())
+        log = rec.with_name("local-recovery.log")
+        message = log.read_bytes()
+        backup = rec.with_name("local-solve.failed.json")
+        raw = backup.read_bytes()
+        log.unlink()
+        self.assertFalse(local.run(*self.args).get("canReprobe"))
+        log.write_bytes(b"ValueError: Freq")
+        self.assertFalse(local.run(*self.args).get("canReprobe"))
+        log.write_bytes(message)
+        prior = rec.with_name("local-reprobe.log")
+        prior.touch()
+        self.assertFalse(local.run(*self.args).get("canReprobe"))
+        prior.unlink()
+        for change in ({"probeFailed": False}, {"probeVersion": "2.1.2"}, {"reprobeOf": "a" * 64},
+                     {"recoveryInput": {"other.aedt": "1" * 64}}, {"step": "AEDT 意外退出 1"}):
+            local._write(rec, row.copy(), **change)
+            self.assertFalse(local.run(*self.args).get("canReprobe"))
+        local._write(rec, row)
+        backup.write_bytes(raw + b" ")
+        self.assertFalse(local.run(*self.args).get("canReprobe"))
+        backup.write_text(json.dumps(dict(json.loads(raw), baselineSweep="Other")), encoding="utf-8")
+        local._write(rec, row, recoveryOf=local.workflow.sha(backup))
+        self.assertFalse(local.run(*self.args, reprobe=True).get("canReprobe"))
+        self.spawn.assert_called_once()
+        self.native.assert_not_called()
+
+    def test_reprobe_stops_on_lock_process_change_or_pause_before_start(self):
+        rec, entry = self.failed_211()
+        before = rec.read_bytes()
+        lock = entry.with_suffix(".aedt.lock")
+        lock.touch()
+        with self.assertRaisesRegex(ValueError, "锁"):
+            local.run(*self.args, reprobe=True)
+        lock.unlink()
+        with patch.object(local.capacity, "running", return_value=True), self.assertRaisesRegex(ValueError, "进程"):
+            local.run(*self.args, reprobe=True)
+        data = entry.read_bytes()
+        entry.write_bytes(b"different project")
+        with self.assertRaises(ValueError):
+            local.run(*self.args, reprobe=True)
+        entry.write_bytes(data)
+        with patch.object(local.capacity, "acquire", return_value=False):
+            self.assertTrue(local.run(*self.args, reprobe=True)["canReprobe"])
+        db = self.wb.read()
+        db["tasks"][self.args[1]]["automation"]["state"] = "paused"
+        self.wb.write(db)
+        with self.assertRaisesRegex(ValueError, "暂停"):
+            local.run(*self.args, reprobe=True)
+        self.spawn.assert_called_once()
+        self.assertEqual(rec.read_bytes(), before)
+
+    def test_failed_reprobe_preserves_budget_and_never_retries(self):
+        rec, _ = self.failed_211(candidate=True)
+        before = self.wb.read()
+        self.assertEqual(self.task()["used"], 1)
+        failed = rec.read_bytes()
+        self.native.side_effect = ValueError("无可核对的原始扫频")
+        local.run(*self.args, reprobe=True)
+        with patch.object(local.traceback, "print_exc"):
+            self.assertEqual(local._worker(*self.args), 1)
+        for flags in ({}, {"dispatch": True}, {"recover": True}, {"reprobe": True}):
+            status = local.run(*self.args, **flags)
+            self.assertEqual(status["state"], "FAILED")
+            self.assertFalse(status.get("canReprobe") or status.get("canRecover"))
+        self.assertEqual(rec.with_name("local-solve.recovery-failed.json").read_bytes(), failed)
+        self.assertEqual(self.spawn.call_count, 2)
+        self.native.assert_called_once()
+        with self.assertRaises(ValueError):
+            local.completed(self.wb, self.task())
+        self.assertFalse(local.capacity.snapshot(self.wb.root)["entries"])
+        self.assertEqual(self.wb.read(), before)
+
+    def test_reprobe_worker_rechecks_recovery_backup_after_launch(self):
+        rec, _ = self.failed_211()
+        self.assertEqual(local.run(*self.args, reprobe=True)["state"], "RUNNING")
+        backup = rec.with_name("local-solve.recovery-failed.json")
+        backup.write_bytes(backup.read_bytes() + b" ")
+        with patch.object(local.traceback, "print_exc"):
+            self.assertEqual(local._worker(*self.args), 1)
+        self.native.assert_not_called()
+        self.assertFalse(local.capacity.snapshot(self.wb.root)["entries"])
+        self.assertEqual(local.run(*self.args, reprobe=True)["state"], "FAILED")
+        self.assertEqual(self.spawn.call_count, 2)
 
 
 class TestWorkerCLI(Example):
@@ -396,6 +572,7 @@ class TestNativeContract(unittest.TestCase):
             self.assertEqual(row["sweepEvidence"]["solution"], "S : W")
             self.assertEqual(app.post.get_solution_data.call_args.kwargs["setup_sweep_name"], "S : W")
             calls = [c[0] for c in app.mock_calls]
+            self.assertLess(calls.index("save_project"), calls.index("export_touchstone"))
             self.assertLess(calls.index("save_project"), calls.index("post.get_solution_data"))
             app.post.get_solution_data.return_value = None
             with self.assertRaisesRegex(ValueError, "取数核验"):

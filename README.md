@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**2.1.1 · 本机原单核验与同板跨层复用**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.1.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**2.1.2 · 本机扫频取数与原单复核**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.2.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+如果 2.1.1 核验时报「未返回可核对的 Freq 频率轴」，保留原单、失败回执和日志。升级后按[原单复核步骤](workflows/via-workbench/README.md#本机原单核验)检查指定扫频的四端口数据。符合条件的旧单可复核一次，不重新求解。
+
+**2.1.1 · 本机原单核验与同板跨层复用**　[下载 2.1.1 离线包](downloads/HFSS-Via-Workbench-2.1.1.zip?raw=true)
 
 修复 PyAEDT 读取 3D Layout 扫频时出现的 `Setup3DLayout` 缺少 `post` 异常。已在旧版完成求解的任务，先保留原目录，升级后按[原单核验步骤](workflows/via-workbench/README.md#本机原单核验)读取原解，不要重新派发。
 

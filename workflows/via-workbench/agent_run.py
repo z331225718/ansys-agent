@@ -248,7 +248,8 @@ def next_action(wb, t, tasks=None):
                 intentId=p["intentId"], jobId=p.get("jobId"),
                 measurements=str(Path(t["directory"]) / "measurements" / p["intentId"]),
                 detail="先原样运行 argv 对账。仅 PREPARED 或 WAITING 且仍在授权范围内才追加 --dispatch。"
-                       "本机 FAILED 且 canRecover=true 时，可按授权仅追加 --recover 一次核验同一解，后续只查原单，绝不重投。"
+                       "本机 FAILED 时按授权只核验原单。canRecover=true 才可追加一次 --recover，"
+                       "canReprobe=true 才可追加一次 --reprobe 复核旧版 Freq 错误。二者互斥，后续只查原单。"
                        "派发后只查同一单，运行中等待。回读最新状态，仅 SUCCEEDED（队列须 fetched）后从同一解核对收敛和曲线。"
                        "在 measurements 补齐 channel.s4p、Diff1_TDR.csv，登记 autoRecord 带 autoRunId,intentId,jobId,"
                        "verified=true,converged=true,dip(插损凹陷布尔),evidence,result,direction,"
