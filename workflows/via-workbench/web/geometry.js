@@ -119,8 +119,8 @@
       return group;
     }
     const tabs = options("预览层", layers.map(l => l.name), i => { layer = layers[i]; });
-    const modes = options("开窗形状", ["原避空", "拟加桥"], i => { bridge = i === 1; });
-    header.append(el("h2", "title", "开窗预览"), tabs);
+    const modes = options("反焊盘形状", ["原避空", "拟加桥"], i => { bridge = i === 1; });
+    header.append(el("h2", "title", "反焊盘预览"), tabs);
     canvas.append(frame, modes, el("span", "note", "几何预估 · 未修改工程"));
     panel.append(header, canvas, readout);
     host.replaceChildren(panel);

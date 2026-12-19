@@ -36,7 +36,8 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     dsh/README.md dsh/package.json dsh/cordis.patch.yml dsh/client.js dsh/index.js
     dsh/install.py dsh/test_install.py dsh/test_host.mjs
     tests/test_boards.py tests/test_project_paths.py tests/test_board_jobs.py tests/test_board_native.py tests/test_radius_limit.py
-    tests/test_handoff.py tests/test_scoring.py tests/test_server.py tests/test_workflow.py tests/test_configs.py tests/test_dag.py""".split()
+    tests/test_handoff.py tests/test_scoring.py tests/test_server.py tests/test_workflow.py tests/test_configs.py tests/test_dag.py
+    tests/test_geometry_ui.py""".split()
 SKILLS = {
     "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
         references/源板与裁剪.md references/建模接口.md references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
@@ -46,6 +47,8 @@ SKILLS = {
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**2.1.12 · 反焊盘预览**　任务页几何预览正式更名为「反焊盘预览」，模式组改为「反焊盘形状」，保留逐层切换、原避空与拟加桥展示。升级请更新桌面插件并重启 DSH，保留原记录目录。
 
 **2.1.11 · [建模优先与预算实时生效](workflows/via-workbench/README.md#建模优先与预算实时生效)**　求解申报的 CPU / 内存峰值不再阻挡建模；并发数与许可仍共享，求解继续按全部申报核对。修改本机预算即时用于后续准入且不终止在途作业。升级请更新桌面插件并重启 DSH，保留原记录目录与账本。
 
