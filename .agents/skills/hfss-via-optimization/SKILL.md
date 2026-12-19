@@ -15,9 +15,17 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 - 改善和达标分开报告。若门限为 ≤ −15 dB，上例虽改善，仍未达标。SDD21 是传输量，不能套用回损的判据。26.56 GHz 标记只供读图，不能代替分段最差值。
 - 先写实测现象与调参建议。登记后回读工作台的判定、保留版和下轮出发版，核对与文字是否一致。不得凭预判写死回退或覆盖选版。
 
+## 确认出发版和几何限制
+
+- 在途作业以本轮 `submission.baseVersion` 或 `intent.baseVersion` 为准。下一轮读最新 `resumeVersion`，观察期内它可以与最佳版不同。上一轮的方向文字只作历史建议，不能据此回退或换版。
+- **NFP 最小直径和首次加盘直径均取目标信号孔的功能 Pad 外径。** 从目标工程回读，不能用钻孔直径、旧 NFP 直径或其他案例的尺寸代替，不要求用户填写下限。实测上限或配置上限小于该外径时跳过该候选。
+- 最小铜间距量同一物理层上异网铜边之间的最短距离。用实际铜形核对，另查开窗对邻近对象的影响、同网留铜和回流。见[几何与选层](references/geometry.md)。
+
 ## 同板跨出线层借鉴
 
 选层前按[同板跨层复用](references/reuse.md)主动查同一板次、器件和界面的历史最佳版。核实对应孔段 P/N 孔心距、拓扑和真实铜形。入口窗口保留物理层，出线挖空保持相对侧别，孔身 NFP 按有效孔深和本案 TDR 推断。用 [reuse_layers.py](reuse_layers.py) 提出候选。照常建立目标案基线，不能借用其它层的结果。没有可靠参考时按原流程继续。
+
+单案 `autoTrial` 调整 NFP 时，随回读证据提交 `padDiameterMil`，取自本次出发版中对应信号孔的功能 Pad 外径，单位 mil。先核对 P/N 各自的 Pad。如两极外径不同而拟使用同一直径，须同时满足两极下限和净距。无法核实外径时跳过该候选，不填猜测值。`beforeMil=0` 仅表示原层无 NFP。
 
 ## 2.1.0 · 单案连续自动优化
 
@@ -27,7 +35,7 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 收到工程师从工作台发送的第 4 至 6 步自动优化授权后，保持同一会话循环至归档，沿用签收版和冻结配置，不逐轮询问。仅查看状态、初始建模和多案例总控不适用此授权。
 
-1. DSH 用 `via_workbench_status({})` 读当前单案，勿带 id 或认领。事件通过 `via_workbench_update({event:JSON字符串})` 提交，带最新顶层 id、revision。独立模式用草稿指定的 sync.py。执行前和回执后均回读，核对签收版本、冻结配置、周期、模式和权限。先在独立副本核实实际 design、setup、sweep，按授权草稿补齐并发送一次 `autoStart`。已有自动流程只续办原 runId。收到重复请求、超时或意外断开时先查状态，禁止重发旧事件。
+1. DSH 在普通根会话首次按工程师草稿原样传 `handoff` 调用 `via_workbench_status`，之后用 `via_workbench_status({})` 读原任务。每次核对 `revisionScope=task`、原任务编号和最新顶层 revision。工程师可以切页或新建任务。交接失效时停止，禁止跟随页面换案、改用 workspaceRevision 或自行认领。事件通过 `via_workbench_update({event:JSON字符串})` 提交，带最新顶层 id、revision。独立模式用草稿指定的 sync.py。执行前和回执后均回读，核对签收版本、冻结配置、周期、模式和权限。先在独立副本核实实际 design、setup、sweep，按授权草稿补齐并发送一次 `autoStart`。已有自动流程只续办原 runId。收到重复请求、超时或意外断开时先查状态，禁止重发旧事件。
 2. 只按 `autoNext` 操作。dispatch / check 时核实参数指向本机安装的 local_solve.py 或 via_queue.py 和本案，按 argv 参数数组执行，不拼接 shell 命令。首次先查，只有 PREPARED 或 WAITING 且本轮仍授权时追加 `--dispatch`。提交由脚本绑定，不另做 submit。对运行中作业每隔 15–60 秒查询原单，直至明确终态。不得全局调度、复制令牌或切换求解端。失败、状态不明、暂停、接手或授权变化即停下，保留作业与证据。
 3. SUCCEEDED 后先核实指定解与收敛，队列还须 fetched。按[原生取数](references/measurement.md)在同一解核实端口顺序、扫频、TDR 工况和时间窗，检查插损凹陷与回流。仅读求解副本，避免重新保存或改动结果文件。队列缺少的曲线或本机曲线导出到 autoNext.measurements 下的 channel.s4p 和 Diff1_TDR.csv。用 `autoRecord` 提交 autoNext 指定的实际依据。回损和 TDR 值由工作台从曲线计算。缺证据先从原解补取，禁止重新派发或用模拟曲线填补。
 4. autoTrial 时先看 `autoNext.references` 中的同板历史线索，按上面的跨层规则核验，再对照本案最佳版、出发版和最近轮次选方向。仅复制本案 baseEntry 的 .aedt 和同名 .aedb 到 candidates/新版号 下，版号用英文字母、数字、下划线或短横线。用官方原生接口修改一项、量实铜和间距、保存重开并 Validate，关闭后按 autoNext 字段登记 `autoTrial`，确认新意图后回到第 2 项。达标或用尽预算后自动归档。仅在确认无可行调整时才可用 `autoFinish` 提交实测限制和停止原因，缺数据或工具报错不能作为提前归档理由。

@@ -46,6 +46,10 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
+**2.1.7 · [多任务交接与状态回写](workflows/via-workbench/README.md#多任务交接与状态回写)**　交接后可切页和新建任务。建模和自动优化回执写回原任务，切回原任务可查看进度。升级后重新生成待发送的草稿，在途作业先核对原单。
+
+**2.1.6 · [本轮出发版和几何约束](workflows/via-workbench/README.md#本轮出发版和几何约束)**　试调时显示本轮出发版、候选版和实际改动。配置页说明同层铜间距，NFP 以功能 Pad 外径为下限。原 XML 无需修改。
+
 **2.1.5 · [逐轮曲线标记与回损比较](workflows/via-workbench/OPTIMIZATION.md#逐轮曲线)**　频域图标出 26.56 GHz 的 SDD11 与 SDD21，TDR 标出最高、最低阻抗和时间。负 dB 回损越小越好，改善与达标分别判断。
 
 **2.1.4 · [自定义任务名称](workflows/via-workbench/README.md#自定义任务名称)**　新建时可以直接命名。已有任务在「任务总控」点「改名」，系统名称会显示在自定义名称下方。清空后保存即可恢复系统名称。

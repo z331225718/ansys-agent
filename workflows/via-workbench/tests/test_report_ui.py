@@ -38,6 +38,21 @@ class ReportUiTests(unittest.TestCase):
     def test_frequency_markers_interpolate_each_axis_without_crossing_gaps(self):
         self.check_client(MARKER_HELPERS + INTERPOLATED_MARKERS)
 
+    def test_report_shows_measured_pad_and_in_flight_source(self):
+        self.check_client(r"""
+const pendingTask={...sample,submission:{version:'T02',baseVersion:'T01'},
+  frozenValues:{...sample.frozenValues,'调整 NFP':'是','NFP 最大直径':15,'最小铜间距':4},
+  rounds:[...sample.rounds,{...trial,version:'T01',submission:{intentId:'new',adjustment:{
+    layer:'L4',kind:'nfp',beforeMil:0,afterMil:11,limitMil:13,gapMil:4.2,padDiameterMil:11}}}]};
+const html=render({task:pendingTask});
+assert.match(html,/同层异网最小铜间距[^]*4 mil/);
+assert.match(html,/下限取功能 Pad 外径，配置上限 15 mil/);
+assert.match(html,/本轮出发版[^]*T01/);
+assert.match(html,/功能 Pad 外径 11 mil/);
+assert.doesNotMatch(html,/下轮出发版/);
+console.log('ok');
+""")
+
     def test_constant_tdr_has_one_shared_extremum(self):
         self.check_client(MARKER_HELPERS + r"""
 const flat={tdr:[[-3,90],[0,90],[5,90]]};

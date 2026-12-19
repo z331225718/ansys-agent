@@ -248,6 +248,12 @@ def adjustment(body, values):
     before, after = result["beforeMil"], result["afterMil"]
     require(after > 0 and (before > 0 or not anti), "尺寸须为正，首次添加 NFP 时原直径可填 0")
     require(before != after or bridge, "尺寸无变化，请检查实铜差异")
+    # 这是目标信号孔的实际回读值，不是 XML 选项。旧版在途回执可继续收尾。
+    if not anti and "padDiameterMil" in body:
+        pad = body["padDiameterMil"]
+        require(type(pad) in (int, float) and 0 < pad < float("inf"), "请核对目标信号孔功能 Pad 外径（mil）")
+        require(after >= pad, f"NFP 直径不得小于该信号孔功能 Pad 外径 {pad} mil")
+        result["padDiameterMil"] = pad
     cap = values[name + " 最大" + size]
     limit = result["limitMil"] if cap == "自动" else min(result["limitMil"], cap)
     require(max(before, after) <= limit, f"{name} {size}超过实测或配置上限")
@@ -453,6 +459,11 @@ def _native_validated(task, folder):
 
 
 class Workbench:
+    target = None
+    task_drafts = False
+    selection = None
+    view_revision = None
+
     def __init__(self, root: Path, context: Path | None = None, *, project_root: Path | None = None):
         self.project_root = project_root.resolve() if project_root else None
         require(not self.project_root or (self.project_root.is_dir() and self.project_root.parent != self.project_root),
@@ -655,7 +666,8 @@ class Workbench:
             if task and task["phase"] == 2 and c.get("ready") and not owner:
                 context["autoQueueLabel"] = agent_run.queue_label(self.root)
             if task and task["phase"] in (3, 4):
-                context["baselinePlan"] = agent_run.plan(self, db, task, owner)
+                draft = dict(db, revision=cases.version(db, ident)) if self.task_drafts else db
+                context["baselinePlan"] = agent_run.plan(self, draft, task, owner)
             if task and task.get("automation"):
                 context["autoNext"] = agent_run.next_action(self, task, db["tasks"])
             if interruption:
@@ -756,9 +768,44 @@ class Workbench:
         if scored:
             result_storage.sweep(self, db)
 
+    def _finish_local_build(self, body):
+        """只接收原任务仍在执行的单案建模批次。页面选择和其他任务可以独立推进。"""
+        import optimizer
+        db = self.refreshed()
+        task = cases.lookup(db, body)
+        ident = task["id"]
+        require(body["action"] == "builtModel" and "caseId" not in body and "claimKey" not in body
+                and type(body.get("revision")) is int and 0 <= body["revision"] <= db["revision"]
+                and type(body["buildCaseRevision"]) is int and body["buildCaseRevision"] == cases.version(db, ident),
+                "原任务版本已改变，请核对建模记录")
+        require(not cases.holder(db, ident) and task["mode"] == "active" and task["phase"] == 0,
+                "任务归属或阶段已变化，不能登记本批次")
+        optimizer.guard(db, ident, "builtModel")
+        board = db["boards"].get(task.get("boardId"))
+        require(board and body.get("boardId", board["id"]) == board["id"], "任务和源板不一致")
+        boards.check_binding(task, board)
+        folder, _ = self.locations(task)
+        lock = folder / "modeling" / "build.lock"
+        try:
+            with lock.open(encoding="utf-8") as stream:
+                run = stream.readline(64).strip()
+        except OSError:
+            raise ValueError("未找到本批次建模锁，请核对原任务") from None
+        require(run and run == body.get("run"), "建模批次已变化，不能登记旧回读")
+        self.change(task, body, "builtModel", self.board_signal_count(db, task), board)
+        db["revision"] += 1
+        self.write(db)
+        return self.state(ident)
+
     def act(self, body):
         require(type(body) is dict and isinstance(body.get("action"), str), "请提供工作台操作")
         op = body["action"]
+        if self.target:
+            require(body.get("id") == self.target and not {"caseId", "claimKey", "buildCaseRevision"}.intersection(body)
+                    and (op in agent_run.ACTIONS or op in cases.EVENTS - {"builtModel"}),
+                    "仅可登记原交接任务的工作记录")
+        if "buildCaseRevision" in body:
+            return self._finish_local_build(body)
         if op in ("optimizeStatus", "optimizeRun"):
             import optimizer
             return optimizer.action_locked(self, body)
@@ -786,6 +833,18 @@ class Workbench:
         # 已开启的上传只操作自己的暂存文件。完成时在锁内向最新记录追加板次。
         if op in ("boardChunk", "boardOffset", "boardFinish"):
             require(0 <= body["revision"] <= db["revision"], "上传修订号无效")
+        elif self.target:
+            require(cases.version(db, self.target) == body["revision"], "该任务版本已变化，请重新读取原任务")
+        elif self.selection and op in ("select", "boardHome", "boardOpen", "new", "boardTarget"):
+            # 导航和新增基于最新列表，仍要检查板次归属、引脚和项目路径。
+            require(0 <= body["revision"] <= db["revision"], "记录已更新，请刷新后重试")
+        elif (self.view_revision is not None and db["current"] and self.selection == "task/" + db["current"]
+              and body.get("id") == db["current"] and op in (
+                  "modelInputs", "modelImport", "stackupUpload", "boardCut", "boardBox", "editTarget",
+                  "note", "direction", "approve", "return", "back", "upload", "freeze", "pause", "manual",
+                  "resume", "step", "prepare", "submit", "abort", "record", "finish")):
+            require(0 <= body["revision"] <= db["revision"] and cases.version(db, db["current"]) == self.view_revision,
+                    "本任务已更新，请刷新后核对，勿重复提交")
         else:
             require(db["revision"] == body["revision"], "记录已更新，请刷新后重试")
         if op in ("boardCut", "boardBox", "editTarget"):

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- 复制为任务目录下的 config.xml。用记事本编辑引号内的值，以 UTF-8 保存。
-     首次使用请填写三处空值，核对其他示例值。数值不带单位。
+     首次使用请填写标有“必填”的项目，核对其他示例值。数值不带单位。
      本文件只用于过孔优化，叠层仍使用板厂或工程师提供的独立 XML。 -->
 <viaOptimization version="1">
   <!-- 差分回损。频率单位 GHz，门限填负数，单位 dB。
@@ -11,14 +11,16 @@
     <high op="le" limitDb="-10"/>
   </bands>
 
-  <!-- 必填 2　最小铜间距，单位 mil。若同网留铜另有规则，请单独说明。 -->
+  <!-- 必填 2　最小铜间距（mil）量同层异网铜边之间的最短距离。
+       例如 NFP 外缘到 GND 铜边，或 Anti-pad 内信号铜边到周围参考铜边。
+       孔心距、开窗半径和同网留铜宽度另计。扩大开窗还需核对邻孔、邻线和剩余铜桥。 -->
   <geometry minCopperGapMil="">
     <!-- enabled 可填 true 或 false。至少启用一种调整。
          racetrack 为跑道形，circles 为双圆形。Anti-pad 按半径调整。
          auto 按实际版图计算，填正数只会收紧上限。 -->
     <antiPad enabled="true" shape="racetrack" maxRadiusMil="auto" stepMil="1"/>
-    <!-- 必填 3　启用 NFP 时填最大直径，初始直径从信号孔焊盘读取。
-         NFP 的上限和步长均按直径计算，单位 mil。 -->
+    <!-- 必填 3　启用 NFP 时填最大直径 maxDiameterMil。最小直径和首次加盘直径
+         均取目标信号孔的功能 Pad 外径，无需填写。上限和步长按直径计算，单位 mil。 -->
     <nfp enabled="true" maxDiameterMil="" stepMil="0.5"/>
   </geometry>
 

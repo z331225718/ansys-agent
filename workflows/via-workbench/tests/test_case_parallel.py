@@ -180,6 +180,8 @@ class CaseParallelTests(unittest.TestCase):
             digest = current["task"]["modelInputHash"]
             with self.assertRaises(ValueError):
                 fast.run(self.left, self.a, page["revision"], digest)
+            with self.assertRaisesRegex(ValueError, "认领"):
+                fast.run(self.left, self.a, page["revision"], digest, case_revision=current["revision"])
             with self.assertRaises(ValueError):
                 fast.run(self.left, self.a, current["revision"], digest, claim_key=loser[2])
             native.assert_not_called()
@@ -219,6 +221,68 @@ class CaseParallelTests(unittest.TestCase):
         self.assertEqual(result["task"]["verification"], "manual")
         self.assertNotIn("signed", result["task"])
 
+    def fake_build(self, task, out, mark):
+        source, _ = fast.sources(task, out.parent.parent)
+        self.assertEqual((source / "edb.def").read_text(), task["p"])
+        (out / "Initial.aedt").write_text(task["id"])
+        db = out / "Initial.aedb"
+        db.mkdir()
+        (db / "edb.def").write_text(task["p"])
+        mark("并行回读 " + task["p"])
+        return dict(details=list(fast.FIELDS), validated=True, solved=False)
+
+    def test_unclaimed_build_waits_across_focus_change_and_commits_only_original_case(self):
+        # B 占用本机许可时 A 开始排队，另一个宿主切换焦点并更新其他任务。
+        root = self.wb.root
+        (root / "capacity.local.json").write_text('{"limits":{"licenses":1}}')
+        self.assertTrue(fast.capacity.acquire(root, "occupant", self.b, "solve"))
+        initial = call(self.left, dict(action="select", id=self.a, revision=self.wb.read()["revision"]))
+        a = state(self.left, self.a)
+
+        def switch(_):
+            self.assertIn("等待", state(self.right, self.a)["nativePlan"]["reason"])
+            b = call(self.right, dict(action="select", id=self.b, revision=initial["revision"]))
+            call(self.right, dict(action="note", id=self.b, revision=b["revision"], detail="B 的独立记录"))
+            finish_cut(self.pending)
+            fast.capacity.release(root, "occupant")
+
+        def api(port, body=None):
+            if body and body["action"] == "builtModel":
+                self.assertEqual(body["revision"], initial["revision"])
+                self.assertEqual(body["buildCaseRevision"], a["revision"])
+                current = call(self.right)
+                self.assertEqual(current["task"]["id"], self.b)
+                # 模拟最后一次回读和登记之间再次切换页面。
+                call(self.right, dict(action="select", id=self.c, revision=current["revision"]))
+            return call(port, body)
+
+        with patch.object(fast.time, "sleep", switch), patch.object(fast.sync, "call", api), \
+                patch.object(fast, "build", self.fake_build):
+            result = fast.run(self.left, self.a, initial["revision"], a["task"]["modelInputHash"])
+        current = call(self.right)
+        self.assertEqual(current["task"]["id"], self.c)
+        self.assertTrue(current["task"]["cut"]["autoVerified"])
+        self.assertEqual(result["revision"], current["revision"])
+        self.assertEqual(result["caseRevision"], a["revision"] + 1)
+        self.assertEqual(state(self.left, self.a)["task"]["phase"], 1)
+        self.assertEqual(Path(result["model"]).read_text(), self.a)
+        b = state(self.right, self.b)["task"]
+        self.assertEqual((b["phase"], b["history"][-1]["detail"]), (0, "B 的独立记录"))
+        self.assertFalse(fast.capacity.snapshot(root)["entries"])
+
+    def test_dsh_snapshot_survives_switch_before_worker_starts_without_claiming(self):
+        initial = call(self.left, dict(action="select", id=self.a, revision=self.wb.read()["revision"]))
+        a = state(self.left, self.a)
+        call(self.right, dict(action="select", id=self.b, revision=initial["revision"]))
+        args = self.left, self.a, initial["revision"], a["task"]["modelInputHash"]
+        with patch.object(fast, "build", self.fake_build):
+            with self.assertRaises(ValueError):
+                fast.run(*args)  # 旧入口仍必须先核对页面当前目标。
+            result = fast.run(*args, case_revision=a["revision"])
+        self.assertEqual(result["id"], self.a)
+        self.assertEqual(call(self.right)["task"]["id"], self.b)
+        self.assertFalse(state(self.right, self.a)["owner"])
+
     def parallel(self, during, *, pause=False):
         a = self.claim(self.left, self.a, "alpha", "a" * 64)
         b = self.claim(self.right, self.b, "beta", "b" * 64)
@@ -228,16 +292,10 @@ class CaseParallelTests(unittest.TestCase):
         resume = threading.Event()
 
         def build(task, out, mark):
-            source, _ = fast.sources(task, out.parent.parent)
-            self.assertEqual((source / "edb.def").read_text(), task["p"])
-            (out / "Initial.aedt").write_text(task["id"])
-            db = out / "Initial.aedb"
-            db.mkdir()
-            (db / "edb.def").write_text(task["p"])
-            mark("并行回读 " + task["p"])
+            result = self.fake_build(task, out, mark)
             arrived.wait()
             self.assertTrue(resume.wait(30))
-            return dict(details=list(fast.FIELDS), validated=True, solved=False)
+            return result
 
         with patch.object(fast, "build", build), ThreadPoolExecutor(2) as pool:
             jobs = [pool.submit(fast.run, port, s["caseId"], s["revision"],

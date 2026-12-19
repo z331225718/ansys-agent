@@ -68,6 +68,115 @@ test("单案第 4 步复用已签收配置。启动仅登记一次意图，暂�
   await assert.rejects(update({...start,revision:after.revision+1}),/暂停/);
 });
 
+async function panel(local,selection,body,viewRevision,expected=200){
+  const req={method:body?"POST":"GET",url:"/api/hfss-via/ui/api/"+(body?"action":"state"),
+    socket:{remoteAddress:"127.0.0.1"},headers:{host:"localhost","x-via-workbench":"1",
+      "x-via-selection":selection,"content-type":"application/json"},
+    async *[Symbol.asyncIterator](){yield Buffer.from(JSON.stringify(body))}};
+  if(viewRevision!==undefined)req.headers["x-via-revision"]=String(viewRevision);
+  const res={writeHead(status){this.status=status},end(raw){this.body=raw}};
+  await handler(local)(req,res);
+  assert.equal(res.status,expected,res.body.toString());
+  return JSON.parse(res.body);
+}
+
+test("另一任务更新时可保存本案表单，同案过期表单不得覆盖",async t=>{
+  const local=await fixture(t);
+  await local.start();
+  const data={action:"new",...t.project,name:"同名",interface:"BGA",refdes:"U1",p:"P",n:"N"};
+  const a=await panel(local,"home",{...data,revision:0});
+  const b=await panel(local,"home",{...data,revision:a.revision});
+  const view="task/"+a.task.id,version=a.cases[0].revision;
+  const form={action:"note",id:a.task.id,detail:"输入中",revision:a.revision};
+  const saved=await panel(local,view,form,version);
+  assert.equal(saved.task.history.at(-1).detail,"输入中");
+  const rejected=await panel(local,view,{...form,detail:"过期"},version,400);
+  assert.match(rejected.error,/本任务已更新/);
+  assert.equal((await panel(local,view)).task.history.at(-1).detail,"输入中");
+  assert.equal((await local.summary()).id,b.task.id);
+});
+
+test("单案交接按任务登记，切页、新建、同名任务和两路并发不串写",async t=>{
+  const local=await fixture(t);
+  await local.start();
+  const create=(revision,refdes)=>panel(local,"home",{action:"new",...t.project,
+    revision,name:"同名",interface:"BGA",refdes,p:"P",n:"N"});
+  const a=await create(0,"U1"),b=await create(a.revision,"U2");
+  const registry=new Map();
+  registerTools({tools:{register(tool){registry.set(tool.name,tool)}}},local);
+  const root=id=>({agent:{id,session:{id,header:{origin:"user"}}}});
+  const left=root("a"),right=root("b");
+  const call=async(exec,tool,args)=>JSON.parse(await registry.get("via_workbench_"+tool).execute(args,exec));
+  const status=(exec,handoff)=>call(exec,"status",{handoff});
+  const note=(exec,{id,revision},detail)=>call(exec,"update",{event:JSON.stringify({id,revision,action:"note",detail})});
+  const first=await status(left,a.handoff),second=await status(right,b.handoff);
+  assert.equal(first.revisionScope,"task");
+  assert.equal(first.id,a.task.id);
+  assert.equal((await status(root("a"))).id,a.task.id);
+  assert.equal(second.id,b.task.id);
+  assert.notEqual(first.revision,first.workspaceRevision);
+  const c=await create(b.revision,"U3");
+  await Promise.all([note(left,first,"来自 A"),note(right,second,"来自 B")]);
+  for(const [src,exec,msg] of [[a,left,"来自 A"],[b,right,"来自 B"]]){
+    const state=await panel(local,"task/"+src.task.id);
+    assert.equal(state.task.id,src.task.id);
+    assert.equal(state.task.history.at(-1).detail,msg);
+    const own=await status(exec);
+    assert.equal(own.id,src.task.id);
+    assert.equal(own.revision,2);
+    assert.equal((await local.summary()).id,c.task.id);
+    assert.equal(state.cases.length,3);
+  }
+  assert.equal((await panel(local,"home")).task,null);
+  const stale=await status(left);
+  await panel(local,"task/"+stale.id,{id:stale.id,revision:stale.workspaceRevision,action:"pause"});
+  await assert.rejects(note(left,stale,"旧写入"),/变化|暂停/);
+  assert.equal((await status(left)).mode,"paused");
+  assert.equal((await local.summary()).id,c.task.id);
+  await assert.rejects(status(root("other"),a.handoff),/变化/);
+  await assert.rejects(status(root("other")),/交接未确认/);
+  await assert.rejects(status(root("other"),b.handoff.replace(b.task.id,c.task.id)),/失效/);
+  await assert.rejects(status({agent:{id:"x",session:{id:"x",header:{origin:"subagent"}}}},c.handoff),/根会话/);
+  assert.equal((await status(right,c.handoff)).id,c.task.id);
+  assert.equal((await status(right)).id,c.task.id);
+});
+
+test("自动优化按交接版本登记，切去别案后仍只能核对原意图",async t=>{
+  const local=await fixture(t);
+  await local.start();
+  const dir=t.project.projectPath;
+  await mkdir(join(dir,"signed.aedb"),{recursive:true});
+  await writeFile(join(dir,"signed.aedt"),"fixture");
+  await writeFile(join(dir,"signed.aedb","edb.def"),"fixture");
+  const create={action:"new",...t.project,interface:"BGA",refdes:"U1",p:"P",n:"N",name:"A"};
+  const first=await panel(local,"home",{...create,revision:0,reviewed:true,version:"V0",evidence:"合成签收",
+    design:"Test",model:join(dir,"signed.aedt")});
+  const id=first.task.id,view="task/"+id;
+  const xml=(await readFile(new URL("../../../.agents/skills/hfss-via-optimization/config.example.xml",import.meta.url),"utf8"))
+    .replace('limitDb=""','limitDb="-17"').replace('minCopperGapMil=""','minCopperGapMil="4"').replace('maxDiameterMil=""','maxDiameterMil="15"');
+  const uploaded=await panel(local,view,{action:"upload",id,revision:first.revision,filename:"config.xml",data:Buffer.from(xml).toString("base64")});
+  const b=await panel(local,"home",{...create,revision:uploaded.revision,name:"B"});
+  const ready=await panel(local,view,{action:"freeze",id,revision:b.revision,hash:uploaded.config.hash});
+  const event={...JSON.parse(ready.baselinePlan.prompt.match(/\{"action":\s*"autoStart"[^\n]*?\}/)[0]),
+    design:"Test",setup:"Setup1",sweep:"Sweep1"};
+  assert.notEqual(event.revision,ready.revision);
+  const registry=new Map(),exec={agent:{id:"root",session:{id:"root",header:{origin:"user"}}}};
+  registerTools({tools:{register(tool){registry.set(tool.name,tool)}}},local);
+  const call=async(name,params)=>JSON.parse(await registry.get("via_workbench_"+name).execute(params,exec));
+  const before=await call("status",{handoff:ready.handoff});
+  assert.equal(before.id,id);
+  assert.equal(before.revision,event.revision);
+  const c=await panel(local,"home",{...create,revision:ready.revision,name:"C"});
+  const result=await call("update",{event:JSON.stringify(event)});
+  assert.equal(result.autoNext.action,"dispatch");
+  assert.equal(result.intent.number,0);
+  assert.equal((await call("status",{})).autoNext.intentId,result.intent.intentId);
+  assert.equal((await panel(local,view)).task.intent.intentId,result.intent.intentId);
+  assert.equal((await local.summary()).id,c.task.id);
+  assert.ok(!(await panel(local,"task/"+b.task.id)).task.intent);
+  await assert.rejects(call("update",{event:JSON.stringify(event)}),/同一会话/);
+});
+
 test("two hosts cannot publish the same revision twice", async t => {
   const hosts = await fixture(t,2);
   await Promise.all(hosts.map(host=>host.start()));

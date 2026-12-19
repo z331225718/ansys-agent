@@ -20,9 +20,9 @@ python check_config.py --run-dir "D:\任务\本次优化" --model "D:\模型\已
 | XML 元素 | 需要确认的内容 |
 |---|---|
 | `bands`、`primary`、`high` | 核对起点、分界、终点和各段的 `op`、`limitDb`。示例主段 0–28 GHz 用 `lt`（严格小于），`bands.primary.limitDb` 待填。高段 28–40 GHz 用 `le`（小于等于），门限 −10 dB。 |
-| `geometry` | 填写 `geometry.minCopperGapMil`，同网最小留铜若另有要求则另记。两类调整分别设 `enabled="true"` 或 `enabled="false"`，至少开启一项。以下尺寸均为 mil。 |
+| `geometry` | `geometry.minCopperGapMil` 指同层异网铜边之间的最小净距。检查修改区域内的 NFP、信号焊盘、走线和邻近铜面。同网留铜和禁挖范围另核。两类调整至少启用一项。以下尺寸均为 mil。 |
 | `antiPad` | 核对 `shape` 和半径步长 `stepMil`。默认建议跑道形 `racetrack`，与 Allegro 实际避让核对，也可选双圆形 `circles`。`maxRadiusMil` 省略、留空或填 `auto` 时由几何决定，正数只收紧上限。 |
-| `nfp` | 开启时填写 `geometry.nfp.maxDiameterMil` 并核对直径步长 `stepMil`。初始直径从本模型信号焊盘读取。 |
+| `nfp` | 开启时填写 `geometry.nfp.maxDiameterMil` 并核对直径步长 `stepMil`。下限与初值均取本模型目标信号孔功能 Pad 外径，无需另填。 |
 | `tdr` | 差分目标阻抗、TDR 允许偏差、扫频上限。示例 90 Ω、±5%、67 GHz，百分数写作 `tolerancePct="5"`。实际扫频上限与考核频段终点分别核对。 |
 | `budget` | 试调总轮数 `maxTrials` 和 TDR 改善时可额外等待的轮数 `patience`。10 和 3 仅为示例，等待不增加总预算。 |
 

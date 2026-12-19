@@ -293,6 +293,7 @@ def report_for(task, folder, body):
     data = json.loads(report.read_text(encoding="utf-8"))
     require(isinstance(data, dict) and data.get("cutSha256") == task["cut"]["aedbSha256"]
             and data.get("xmlSha256") == task["stackupFile"]["sha256"] and data.get("id") == task["id"] and data.get("revision") == body["revision"]
+            and data.get("buildCaseRevision") == body.get("buildCaseRevision")
             and data.get("modelInputHash") == body.get("modelInputHash") == task.get("modelInputHash")
             and data.get("validated") is True and data.get("solved") is False
             and isinstance(data.get("details"), list) and len(data["details"]) == len(FIELDS)
@@ -301,7 +302,10 @@ def report_for(task, folder, body):
     return data, report
 
 
-def run(port, ident, revision, input_hash, *, claim_key=None):
+def run(port, ident, revision, input_hash, *, claim_key=None, case_revision=None):
+    require(type(revision) is int and revision >= 0, "建模版本无效")
+    require(case_revision is None or (claim_key is None and type(case_revision) is int and case_revision >= 0),
+            "请核对建模任务版本，不能与认领凭据混用")
     start = time.monotonic()
     timeline = []
 
@@ -313,15 +317,28 @@ def run(port, ident, revision, input_hash, *, claim_key=None):
         print(f"[{elapsed:g}s] {step}", file=sys.stderr, flush=True)
 
     def current():
-        if claim_key is None:
-            state = sync.call(port)
-            require(not state.get("owner"), "该任务已由其他会话认领")
-        else:
+        nonlocal case_revision
+        if claim_key is not None:
             state = sync.call(port, dict(action="caseState", id=ident, claimKey=claim_key))
             require(state.get("caseId") == ident and state.get("ownsClaim") is True,
                     "任务归属已变化，请核对工作台记录")
+            expected = revision
+        elif case_revision is None:
+            # 旧入口只给出页面快照，必须在同一次读取中核实当前任务并绑定其独立版本。
+            state = sync.call(port)
+            case_revision = next((row["revision"] for row in state["cases"] if row["id"] == ident), None)
+            require(type(case_revision) is int and case_revision >= 0, "请核对建模任务版本")
+            expected = revision
+        else:
+            # DSH 已核实目标，后续排队、启动和回读均不跟随页面切换。
+            state = sync.call(port, dict(action="caseState", id=ident))
+            require(state.get("caseId") == ident and state["workspaceRevision"] >= revision,
+                    "任务或工作台版本已改变，请重新读取状态")
+            expected = case_revision
+        if claim_key is None:
+            require(not state.get("owner"), "该任务已由其他会话认领")
         task = state.get("task") or {}
-        require((task.get("id"), state["revision"], task.get("modelInputHash")) == (ident, revision, input_hash),
+        require((task.get("id"), state["revision"], task.get("modelInputHash")) == (ident, expected, input_hash),
                 "任务、配置或工作台版本已改变，本次不登记，请重新读取状态")
         eligibility = plan(task, state.get("modelPlan"))
         require(eligibility["available"], eligibility["reason"])
@@ -344,17 +361,26 @@ def run(port, ident, revision, input_hash, *, claim_key=None):
             recheck()
             data.update(id=ident, revision=revision, modelInputHash=input_hash, timings=timeline,
                         sha256=artifacts(out), cutSha256=t["cut"]["aedbSha256"], xmlSha256=t["stackupFile"]["sha256"])
+            if claim_key is None:
+                data["buildCaseRevision"] = case_revision
             report.write_text(json.dumps(data, ensure_ascii=False, default=str, indent=2, allow_nan=False), encoding="utf-8")
             event = dict(action="builtModel", id=ident, revision=revision, modelInputHash=input_hash,
                          run=out.name, reportSha256=digest(report))
             if claim_key is not None:
                 event.update(caseId=ident, claimKey=claim_key)
+            else:
+                event.update(buildCaseRevision=case_revision)
             state = sync.call(port, event)
             task = state["task"]
             require(task["id"] == ident and task["phase"] == 1 and task["model"] == str(out / "Initial.aedt"),
                     "请在工作台核对审模状态")
-            return dict(ok=True, id=ident, revision=state["revision"], model=task["model"], report=str(report),
-                        warnings=data.get("messages", [])[:5], validated=True, solved=False, elapsed=round(time.monotonic() - start, 2))
+            result = dict(ok=True, id=ident, revision=state["revision"], model=task["model"], report=str(report),
+                          warnings=data.get("messages", [])[:5], validated=True, solved=False, elapsed=round(time.monotonic() - start, 2))
+            if claim_key is None:
+                require(state.get("caseId") == ident and state["revision"] == case_revision + 1
+                        and state["workspaceRevision"] > revision, "请核对原任务的建模回执和版本")
+                result.update(revision=state["workspaceRevision"], caseRevision=state["revision"])
+            return result
         except Exception as exc:
             failure = out / "failure.txt"
             try:
@@ -382,7 +408,9 @@ def main():
     try:
         # Consume before starting AEDT so neither the secret nor a command line reaches the solver.
         key = os.environ.pop("VIA_CASE_CLAIM_KEY", None)
-        result = run(args.port, args.id, args.revision, args.hash, claim_key=key)
+        bound = os.environ.pop("VIA_BUILD_CASE_REVISION", None)
+        result = run(args.port, args.id, args.revision, args.hash, claim_key=key,
+                     case_revision=int(bound) if bound is not None else None)
     except Exception as exc:
         result = dict(ok=False, id=args.id, error=str(exc))
     print("VIA_RESULT " + json.dumps(result, ensure_ascii=True), flush=True)

@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**2.1.5 · 逐轮曲线标记与回损比较**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.5.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**2.1.7 · 多任务交接与状态回写**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.7.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+交给 DSH 后可以切到其他任务或新建任务。建模排队、Validate、自动优化和回执都[跟随原任务](workflows/via-workbench/README.md#多任务交接与状态回写)。本版一并包含[本轮出发版和几何约束](workflows/via-workbench/README.md#本轮出发版和几何约束)，NFP 下限取功能 Pad 外径。
+
+**2.1.5 · 逐轮曲线标记与回损比较**　[下载 2.1.5 离线包](downloads/HFSS-Via-Workbench-2.1.5.zip?raw=true)
 
 [逐轮曲线](workflows/via-workbench/OPTIMIZATION.md#逐轮曲线)标出 26.56 GHz 的 SDD11、SDD21 和 Diff1 TDR 的最高、最低阻抗及时间。工作台按原始分段指标计算变化。回损采用带符号的反射 dB 值，越负越好。
 

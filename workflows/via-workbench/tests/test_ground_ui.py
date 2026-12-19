@@ -30,6 +30,9 @@ const box=[2,2,6,6], data={bounds:[0,0,50,50],p:'P',n:'N',pins:[{x:3,y:5},{x:5,y
 const via={x:3.25,y:4.75,start:'<TOP>',stop:'L5',net:'GND<A>'};
 const ready={revision:50,groundState:'ready',groundTotal:3,groundVias:[via,{...via,x:6.5},{...via,y:2}]};
 const plot=ui.preview(data,box,false,ready);
+for(const bounds of [undefined,[],[0,1,2,NaN]]){
+  assert.match(ui.preview({...data,bounds},box,false,ready),/缺少源板范围/);
+}
 assert.match(ui.mapPanel(data,box),/<input[^>]*class="ground-toggle"[^>]*checked/);
 assert.match(plot,/GND&lt;A&gt;/);
 assert.match(plot,/&lt;TOP&gt;[^<]*L5/);

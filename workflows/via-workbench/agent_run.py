@@ -237,7 +237,8 @@ def next_action(wb, t, tasks=None):
                         "不匹配或证据不足则跳过，继续本案。" if refs else ""),
                     candidates=str(Path(t["directory"]) / "candidates"),
                     remaining=t["frozenValues"]["最大试调轮数"] - t["used"],
-                    detail="从 baseEntry 复制独立候选到 candidates/<新版号>/，仅在新副本按配置改一项并回读 Validate。"
+                    detail="以本次 baseVersion 和 baseEntry 为准，历史建议不决定出发版。复制独立候选到 candidates/<新版号>/，仅在新副本按配置改一项并回读 Validate。"
+                           "gapMil 为改后同层异网铜边最小净距。NFP 由你从目标工程读取功能 Pad 外径 padDiameterMil，作为初值和下限，不让用户填。"
                            "登记 autoTrial 带 autoRunId,baseVersion,version,entry(绝对路径),direction,preview,detail,"
                            "kind(antiPad/nfp),layer,bridge,beforeMil,afterMil,limitMil,gapMil,netChanged=true,"
                            "validated=true,readback。无可行几何时用 autoFinish 带 autoRunId,reason=limit,evidence,detail。")
@@ -339,6 +340,8 @@ def _trial(t, b, folder):
     require(before == (row.get("entryHash") or t["automation"]["signedHash"]), "出发工程已变化")
     require(digest(entry)[entry.stem + ".aedb/edb.def"] != before[Path(source).stem + ".aedb/edb.def"],
             "候选 EDB 与出发版相同，请先核实实铜变化")
+    if b.get("kind") == "nfp":
+        require("padDiameterMil" in b, "请从出发工程回读对应信号孔功能 Pad 外径，随本次 NFP 证据返回 padDiameterMil（mil）")
     t["adjustment"] = workflow.adjustment(b, t["frozenValues"])
     if t.get("verification") != "reviewed":
         names = [x["name"] for x in t.get("layers", []) if isinstance(x, dict) and x.get("name")]

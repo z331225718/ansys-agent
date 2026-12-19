@@ -77,6 +77,9 @@ dialog .error{font-size:13px;padding:10px 20px;color:#983511;background:#fff0e7;
 .step.current b{background:var(--accent);border-color:var(--accent);color:white}
 .last-round{border-block:1px solid var(--line);padding:15px 0 6px;margin-top:14px}
 .last-round strong,.decisions,.banner,.sheet,.head h2,.versions p,#toast{overflow-wrap:anywhere}
+.geometry-help{margin:12px 0;padding:10px 13px;background:#f4f8fa;border-radius:7px;line-height:1.6}
+.geometry-help summary{font-size:13px;font-weight:600;color:#21566a;cursor:pointer}
+.geometry-help p{margin:7px 0 0;font-size:12px;color:#385568;line-height:1.65}
 .decisions summary{padding:12px 0;cursor:pointer;font-weight:600;color:#1a5364}
 .decisions .gap{color:#935504}
 .plot-panel select{font-variant-numeric:tabular-nums}

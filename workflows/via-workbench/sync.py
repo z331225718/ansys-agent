@@ -88,6 +88,10 @@ def summary(state):
         elif state.get("boards"):
             info.update(stage="项目首页", next="请选择一个源板或已有任务后再登记。")
         return info
+    if not state.get("caseId"):
+        row = next((r for r in state.get("cases", []) if r["id"] == t["id"]), None)
+        if row:
+            info["caseRevision"] = row["revision"]
     if t.get("boardId"):
         info.update({k: t.get(k) for k in (
             "boardId", "sourceFilename", "sourceSha256", "pPin", "nPin", "anchorPins", "bbox", "cut")})
@@ -109,6 +113,11 @@ def summary(state):
                              ("ready", "readyKeys", "nextKey", "issues", "xmlPath", "boardSignalCount", "stackupCounts")
                              if k in state["modelPlan"]}
     info.update(_comparison(t))
+    if dag and dag.get("trialContext"):
+        context = dag["trialContext"]
+        info["direction"] = context["direction"]
+        if phase == 4:
+            info["trialContext"] = context
     if phase in (3, 4, 5):
         info["reflectionRule"] = REFLECTION_RULE
     def same_cycle(entry):

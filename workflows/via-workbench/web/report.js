@@ -210,6 +210,8 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={}}){
     return `<div class="meta">
       ${band('主频段',v['起始频率'],v['分界频率'])+band('高频段',v['分界频率'],v['截止频率'])}
       ${finite(v['目标差分阻抗'])?mark('差分阻抗',fmt(v['目标差分阻抗'],'Ω')+(finite(v['TDR 允许偏差'])?' ± '+fmt(100*v['TDR 允许偏差'],'%'):'')):''}
+      ${finite(v['最小铜间距'])?mark('同层异网最小铜间距',fmt(v['最小铜间距'],'mil')):''}
+      ${v['调整 NFP']==='是'?mark('NFP 直径','下限取功能 Pad 外径，配置上限 '+fmt(v['NFP 最大直径'],'mil')):''}
       ${mark('冻结快照',t.frozen)}
     </div>`
   }
@@ -259,13 +261,14 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={}}){
       ${missing?'<p class="warn">该版的本机求解文件已清理，仅保留评分记录。交付前需重新取得结果。</p>':''}
       <div class="meta">${mark('评分快照',best.gradedSnapshot||best.snapshot)+mark('对照版',best.gradedAgainst??best.comparedVersion)}
       ${mark('作业',best.jobId??best.submission?.jobId)}
-      ${mock?'':mark('下轮出发版',t.resumeVersion)+mark('观察期',t.observation==null?'':'剩余 '+t.observation+' 轮')}
+      ${mock?'':(t.submission||t.intent?mark('本轮出发版',(t.submission||t.intent).baseVersion||'未记录'):t.phase===4?mark('下轮出发版',t.resumeVersion):'')+mark('观察期',t.observation==null?'':'剩余 '+t.observation+' 轮')}
       ${storage(identity(best))}</div></div>`
   }
   function geometry(a){
     if(!a)return '';
     const kind=a.kind==='antiPad'?'Anti-pad 半径':a.kind==='nfp'?'NFP 直径':'尺寸';
-    return note('几何',`${a.layer} · ${kind} ${num(a.beforeMil)} → ${num(a.afterMil)} mil${a.bridge?' · 加桥':''} · 可达上限 ${fmt(a.limitMil,'mil')} · 最小铜间距 ${fmt(a.gapMil,'mil')}`)
+    const pad=a.kind==='nfp'&&finite(a.padDiameterMil)?' · 功能 Pad 外径 '+fmt(a.padDiameterMil,'mil'):'';
+    return note('几何',`${a.layer} · ${kind} ${num(a.beforeMil)} → ${num(a.afterMil)} mil${a.bridge?' · 加桥':''}${pad} · 可达上限 ${fmt(a.limitMil,'mil')} · 同层异网最小铜间距 ${fmt(a.gapMil,'mil')}`)
       +note('回读',a.readback)
   }
   function timeDomain(r){
@@ -285,7 +288,7 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={}}){
       ${mark('作业',job)+mark('快照',r.snapshot||a.snapshot)+mark('时间',r.time||a.closedAt)}</div>
       ${note('改动',r.change||step[2]||a.preparation)+geometry(a.adjustment||r.adjustment)}
       ${note('TDR',timeDomain(r))+note('插损',r.dip?'凹陷待排查':'')+note('结果',r.result)}
-      ${note('判定理由',r.reason)+note('全带依据',r.bandEvidence)+note('下一步',r.direction)}
+      ${note('判定理由',r.reason)+note('全带依据',r.bandEvidence)+note('登记时建议',r.direction)}
       ${note('结果依据',r.evidence)}
       <div class="meta">${mark('采样点',receipt.samples)+mark('指标',receipt.metric)+storage(id)}</div>
       <div class="hash">${mark('工程摘要',receipt.projectHash)+mark('曲线摘要',receipt.curveHash||plot?.curveHash)}

@@ -121,18 +121,25 @@ class CapacityTests(unittest.TestCase):
     def simulate(self, native, *, pause=False):
         folder = self.root / "external-project" / "tasks" / "target"
         folder.mkdir(parents=True, exist_ok=True)
-        state = dict(resourceRoot=str(self.root), revision=7, task=dict(id="target", directory=str(folder),
-                                                                       modelInputHash="input", mode="active"))
+        state = dict(resourceRoot=str(self.root), revision=2, caseId="target", workspaceRevision=7, owner="",
+                     task=dict(id="target", directory=str(folder), modelInputHash="input", mode="active"))
+
+        def api(port, body=None):
+            if body is None:
+                return dict(state, revision=7, cases=[dict(id="target", revision=2)])
+            self.assertEqual(body, dict(action="caseState", id="target"))
+            return state
 
         def resume(_):
             rows = capacity.snapshot(self.root)["entries"]
             self.assertEqual(rows[-1]["state"], "waiting")
             self.assertIn("等待", fast.progress(folder))
             capacity.release(self.root, "occupant")
+            state["workspaceRevision"] += 1
             if pause:
                 state["revision"] += 1
 
-        with patch.object(fast.sync, "call", return_value=state), \
+        with patch.object(fast.sync, "call", api), \
                 patch.object(fast, "plan", return_value=dict(available=True, reason="")), \
                 patch.object(fast.time, "sleep", side_effect=resume), patch.object(fast, "build", native):
             fast.run(1, "target", 7, "input")

@@ -1,5 +1,5 @@
 // DSH host. Only the installation manifest selects Python, the project and data directory.
-import {createHash, randomBytes, randomUUID} from "node:crypto";
+import {createHash, createHmac, randomBytes, randomUUID, timingSafeEqual} from "node:crypto";
 import {spawn} from "node:child_process";
 import {readFileSync} from "node:fs";
 import {request} from "node:http";
@@ -24,10 +24,13 @@ const autoActions = new Set(["autoStart", "autoTrial", "autoRecord", "autoFinish
 const actions = new Set(["note", "step", "prepare", "submit", "record", "abort", ...autoActions]);
 const limit = 6 * 1024 * 1024;
 
-function localRequest(port, path, data, signal,hostKey) {
+function localRequest(port, path, data, signal,hostKey,{selection,target,viewRevision}={}) {
   return new Promise((resolve, reject) => {
     const headers = data ? {"content-type":"application/json", "content-length":data.length} : {};
-    if(data&&hostKey)headers["X-Via-Host"]=hostKey;
+    if((data||target)&&hostKey)headers["X-Via-Host"]=hostKey;
+    if(target)headers["X-Via-Task"]=target;
+    if(selection)headers["X-Via-Selection"]=selection;
+    if(viewRevision!==undefined)headers["X-Via-Revision"]=viewRevision;
     // 只给人操作的目录选择器延长等待，其他工作台请求仍快速超时。
     let timeout = 15000;
     if (data && data.length < 2048) {
@@ -49,13 +52,15 @@ function localRequest(port, path, data, signal,hostKey) {
 }
 
 // A fixed entry point and service-owned interpreter/port keep tool arguments out of the shell.
-function launchBuild(python,cwd,port,{id,revision,modelInputHash,claimKey}) {
+function launchBuild(python,cwd,port,{id,revision,modelInputHash,claimKey,caseRevision}) {
   const args=["-B","-X","utf8","-u","fast_model.py","--port",String(port),
     "--id",id,"--hash",modelInputHash,"--revision",String(revision)];
   return new Promise((resolve,reject)=>{
     const env={...process.env};
     delete env.VIA_JOBQUEUE_TOKEN;
     delete env.VIA_CASE_CLAIM_KEY;
+    delete env.VIA_BUILD_CASE_REVISION;
+    if(caseRevision!==undefined)env.VIA_BUILD_CASE_REVISION=String(caseRevision);
     if(claimKey)env.VIA_CASE_CLAIM_KEY=claimKey;
     const child=spawn(python,args,{cwd,env,windowsHide:true,shell:false,stdio:["ignore","pipe","ignore"]});
     let pending="",overflow=false,last,settled=false,drainTimer;
@@ -188,12 +193,12 @@ export function service(spec) {
     });
     return opening;
   }
-  async function call(path, data, signal) {
-    return localRequest(await start(),path,data,signal,hostKey);
+  async function call(path, data, signal,scope) {
+    return localRequest(await start(),path,data,signal,hostKey,scope);
   }
-  async function summary(signal) {
-    const response=await call("/api/summary",undefined,signal);
-    if (response.status!==200) throw new Error("读取工作台任务失败");
+  async function summary(signal,target) {
+    const response=await call("/api/summary",undefined,signal,{target});
+    if (response.status!==200) throw new Error(target?"读取原交接任务失败，请核对原任务，勿重派":"读取工作台任务失败");
     return JSON.parse(response.body);
   }
   async function build(args){
@@ -210,6 +215,22 @@ function reply(res,status,value) {
   res.end(JSON.stringify(value));
 }
 
+// A draft identifies an exact task snapshot. Looking up an arbitrary ID still grants no writes.
+const handoffKeys=new WeakMap();
+function handoffFor(local,id,revision){
+  if(!handoffKeys.has(local))handoffKeys.set(local,randomBytes(32));
+  const ref=id+"."+revision;
+  return ref+"."+createHmac("sha256",handoffKeys.get(local)).update(ref).digest("hex").slice(0,32);
+}
+function verifyHandoff(local,token){
+  if(typeof token==="string"&&/^[0-9a-f]{14}\.\d{1,16}\.[0-9a-f]{32}$/.test(token)){
+    const [id,version]=token.split(".");
+    if(Number.isSafeInteger(+version)&&timingSafeEqual(Buffer.from(token),Buffer.from(handoffFor(local,id,version))))
+      return {id,revision:+version,token};
+  }
+  throw new Error("任务交接已失效，请从原任务重新生成草稿，勿重复派发");
+}
+
 export function handler(local) {
   return async (req,res)=>{
     try {
@@ -224,12 +245,11 @@ export function handler(local) {
       const path=(req.url||"").split("?")[0];
       const post=req.method==="POST";
       if (path===API+"/status" && req.method==="GET") {
-        const s=local.running ? await local.summary() : null;
-        return reply(res,200,{running:local.running,hostVersion,summary:s && {dag:s.dag,stage:s.stage,revision:s.revision}});
+        return reply(res,200,{running:local.running,hostVersion});
       }
       if (path===API+"/start" && post && req.headers["x-via-workbench"]==="1") {
-        const s=await local.summary();
-        return reply(res,200,{running:true,hostVersion,summary:{dag:s.dag,stage:s.stage,revision:s.revision}});
+        await local.start();
+        return reply(res,200,{running:true,hostVersion});
       }
       const sub=path.startsWith(API+"/ui/")?path.slice((API+"/ui").length):"";
       let data;
@@ -257,7 +277,16 @@ export function handler(local) {
         return reply(res,404,{error:"未知的过孔工作台操作"});
       }
       if(!local.running)return reply(res,503,{error:"请重新打开过孔工作台"});
-      const out=await local.call(sub,data);
+      const selection=req.headers["x-via-selection"]||"current";
+      const out=await local.call(sub,data,undefined,{selection,viewRevision:req.headers["x-via-revision"]});
+      if((sub==="/api/state"||sub==="/api/action")&&out.status===200){
+        const state=JSON.parse(out.body);
+        const row=state.cases?.find(x=>x.id===state.task?.id);
+        if(row&&state.task&&!state.owner&&Number.isSafeInteger(row.revision)){
+          state.handoff=handoffFor(local,row.id,row.revision);
+          return reply(res,200,state);
+        }
+      }
       if(sub==="/api/version"&&out.status===200){
         return reply(res,200,{...JSON.parse(out.body),hostVersion,hostFingerprint});
       }
@@ -293,22 +322,32 @@ export function registerTools(ctx,local) {
     }});
   }
   const seen = new WeakMap();
+  // DSH can reconstruct the agent object in the same conversation.
+  const handoffs = new Map();
+  const boundTask=agent=>isRootSession(agent)?handoffs.get(agent.id):undefined;
   const claims = new WeakMap(), scoped = new WeakSet(), changing = new WeakSet();
   const building = new Set();
   const caseId = {type:"string",pattern:"^[0-9a-f]{14}$"};
   function checkId(id) {
     if(typeof id!=="string"||!/^[0-9a-f]{14}$/.test(id))throw new Error("请提供完整的任务 ID");
   }
-  async function post(body,signal) {
-    const r=await local.call("/api/action",Buffer.from(JSON.stringify(body)),signal);
+  async function post(body,signal,target) {
+    const r=await local.call("/api/action",Buffer.from(JSON.stringify(body)),signal,{target});
     const raw=r.body.toString();
     if(body.claimKey&&raw.includes(body.claimKey))throw new Error("工作台响应异常，请核对认领状态");
     const s=JSON.parse(raw);
     if(r.status!==200)throw new Error(s.error||"工作台操作失败");
     return s;
   }
-  async function read(agent,id,signal) {
-    if(id===undefined)return local.summary(signal);
+  async function read(agent,id,signal,binding=boundTask(agent)) {
+    if(id===undefined){
+      if(binding===null)throw new Error("原交接未确认，请重新核对原任务草稿，勿使用页面上的其他任务");
+      const state=await local.summary(signal,binding?.id);
+      if(binding&&(state.id!==binding.id||state.revision!==state.caseRevision||
+          !Number.isSafeInteger(state.revision)||!Number.isSafeInteger(state.workspaceRevision)))
+        throw new Error("原交接任务或版本不匹配，禁止切换到其他任务");
+      return state;
+    }
     checkId(id);
     const claim=claims.get(agent);
     const key=claim?.id===id ? claim.claimKey : undefined;
@@ -325,7 +364,7 @@ export function registerTools(ctx,local) {
     if(prior.owner&&!prior.claim)return "此任务已被认领，请由负责人按 ID 核对，勿重复分派。";
     if(!scoped.has(agent)){
       if(!prior.caseId)return "";
-      return "按 ID 查询未认领任务只可查看。单案「交给 DSH」请用 via_workbench_status({}) 重读页面当前任务，核对顶层 id、revision 和 modelInputHash。勿混用 workspaceRevision 或自行认领。";
+      return "按 ID 查询未认领任务只可查看。单案按工程师草稿交接后用 via_workbench_status({}) 重读原任务，核对顶层 id、revision 和 modelInputHash。勿混用 workspaceRevision 或自行认领。";
     }
     const claim=claims.get(agent);
     if(!claim||claim!==prior.claim||claim.id!==prior.caseId)
@@ -334,17 +373,20 @@ export function registerTools(ctx,local) {
   }
   function authorization(agent,prior) {
     if(changing.has(agent))throw new Error("正在更改任务归属，请稍后重新读取");
+    if(!prior.caseId&&prior.binding!==boundTask(agent))throw new Error("交接已变化，请重新读取原任务");
     const reason=readOnlyReason(agent,prior);
     if(reason)throw new Error(reason);
     return prior.caseId ? {caseId:prior.caseId,claimKey:prior.claim.claimKey} : {};
   }
   function acknowledge(exec,s,statusRead=false) {
     const buildHash=statusRead&&!building.has(s.id)&&s.nativePlan?.available===true ? s.modelInputHash : undefined;
-    const prior={id:s.id,revision:s.revision,buildHash,caseId:s.caseId,owner:s.owner,
+    const binding=s.caseId?undefined:boundTask(exec.agent);
+    const prior={id:s.id,revision:s.revision,buildHash,caseId:s.caseId,owner:s.owner,binding,
+      caseRevision:s.caseRevision,workspaceRevision:s.workspaceRevision,
       claim:s.ownsClaim===true ? claims.get(exec.agent) : undefined};
     if(exec.agent)seen.set(exec.agent,prior);
     const reason=readOnlyReason(exec.agent,prior);
-    const result={...s,revisionScope:s.caseId?"case":"workspace"};
+    const result={...s,revisionScope:s.caseId?"case":binding?"task":"workspace"};
     if(reason){
       result.readOnly=true;
       result.writeHint=reason;
@@ -383,6 +425,7 @@ export function registerTools(ctx,local) {
       if(changing.has(agent))throw new Error("正在更改任务归属，请勿重复操作");
       if(building.has(id))throw new Error("快速建模正在进行，请先核对回执");
       scoped.add(agent);
+      handoffs.delete(agent.id);
       changing.add(agent);
       seen.delete(agent);
       try{
@@ -418,10 +461,10 @@ export function registerTools(ctx,local) {
     }
   });
   register({
-    name:"via_workbench_status",description:"单案「交给 DSH」用 via_workbench_status({})，省略 id，核对页面当前目标和顶层 revision（全局版本）。按 id 返回本案 revision，勿混用 workspaceRevision。分派任务须同一 Agent 认领后按 id 重读，readOnly 为真时禁止写入。按用户要求读取源板、目标、裁剪、DAG、轮次、派发和配置。建模看 modelInputs、stackupFile、modelPlan 和 nativePlan。config 只供后续优化，已提交轮次按 frozenValues 收尾。不运行 AEDT。",
-    parameters:{type:"object",properties:{id:caseId},additionalProperties:false},output,
+    name:"via_workbench_status",description:"单案按工程师草稿首次传 handoff，之后用空对象持续读取原任务，不跟随页面。未交接的旧版空对象读取当前工作台。始终用顶层 id、revision，不换用 workspaceRevision。按 id 查询未认领任务只读。分派任务须同一 Agent 认领后按 id 重读，readOnly 为真时禁止写入。读取源板、裁剪、DAG、轮次、派发和配置。建模看 modelInputs、stackupFile、modelPlan 和 nativePlan。已提交轮次按 frozenValues 收尾。不运行 AEDT。",
+    parameters:{type:"object",properties:{id:caseId,handoff:{type:"string",description:"仅逐字使用工程师单案草稿中的交接标识，不与 id 混用"}},additionalProperties:false},output,
     isConcurrencySafe:()=>true,
-    async execute({id}={},exec){
+    async execute({id,handoff}={},exec){
       if(changing.has(exec.agent))throw new Error("正在更改任务归属，请稍后重新读取");
       // A case lookup alone never grants write access or claims a task. Only a
       // root that has not attempted a claim may read the active selection afresh.
@@ -432,14 +475,26 @@ export function registerTools(ctx,local) {
       const header=exec.agent?.session?.header;
       if(exec.agent && (header?.parentSession || header?.origin==="subagent" ||
          (id!==undefined&&!isRootSession(exec.agent))))scoped.add(exec.agent);
-      const state=await read(exec.agent,id,exec.signal);
+      let binding=boundTask(exec.agent);
+      if(handoff!==undefined){
+        if(id!==undefined||!isRootSession(exec.agent)||scoped.has(exec.agent))
+          throw new Error("单案交接仅限未参与认领的根会话，不能与分派任务混用");
+        handoffs.set(exec.agent.id,null);
+        binding=verifyHandoff(local,handoff);
+      }
+      const state=await read(exec.agent,id,exec.signal,binding);
       if(exec.agent&&seen.get(exec.agent)!==pending)throw new Error("会话读取范围已更新，请重新核对任务");
+      if(handoff!==undefined){
+        if(state.owner||state.revision!==binding.revision)
+          throw new Error("交接任务已变化或被认领，请从原任务核对新版本，禁止重复派发");
+        handoffs.set(exec.agent.id,binding);
+      }
       return acknowledge(exec,state,true);
     }
   });
   register({
     name:"via_workbench_build",
-    description:"仅在用户要求建立过孔初始模型时使用。单案「交给 DSH」先用 via_workbench_status({})，分派任务认领后用 via_workbench_status({id})。核对目标和 nativePlan.available，readOnly 为真时停止。按刚读到的顶层 id、revision、modelInputHash 调用一次。新任务默认内置 112G SerDes 设置。仅生成副本并 Validate，不求解，不代替审模。自动登记回读，结束后核对状态，异常时禁止重复启动。",
+    description:"仅在用户要求建立过孔初始模型时使用。单案先按交接草稿调用 via_workbench_status，分派任务认领后用 via_workbench_status({id})。核对目标和 nativePlan.available，readOnly 为真时停止。按刚读到的顶层 id、revision、modelInputHash 调用一次。仅生成副本并 Validate，不求解，不代替审模。自动登记回原任务，结束后核对状态，异常时禁止重复启动。",
     parameters:{type:"object",properties:{
       id:{type:"string"},revision:{type:"integer",minimum:0},modelInputHash:{type:"string"}
     },required:["id","revision","modelInputHash"],additionalProperties:false},
@@ -456,22 +511,31 @@ export function registerTools(ctx,local) {
         throw new Error("请先在同一会话重新核对 via_workbench_status 返回的顶层 revision 和 modelInputHash，勿替换为 workspaceRevision");
       building.add(prior.id);
       try{
-        const current=await read(exec.agent,prior.caseId,exec.signal);
+        const pinned=!prior.caseId&&Number.isSafeInteger(prior.caseRevision);
+        const current=pinned?await read(exec.agent,prior.id,exec.signal):await read(exec.agent,prior.caseId,exec.signal);
         if(seen.get(exec.agent)!==prior)throw new Error("会话记录已更新，请重新核对");
         seen.delete(exec.agent);
-        if(current.id!==prior.id||current.revision!==prior.revision||current.modelInputHash!==prior.buildHash||
+        const workspaceRevision=prior.binding?prior.workspaceRevision:prior.revision;
+        if(current.id!==prior.id||current.revision!==(pinned?prior.caseRevision:prior.revision)||
+          (pinned&&!(current.workspaceRevision>=workspaceRevision))||current.modelInputHash!==prior.buildHash||
           (!prior.caseId&&current.owner)||current.mode!=="active"||current.dag?.current!=="model"||current.nativePlan?.available!==true)
           throw new Error("目标、版本、建模参数或就绪状态已变化，请重新读取 via_workbench_status");
         exec.signal?.throwIfAborted();
         // A cancelled chat must not interrupt native file writes after launch.
-        const result=await local.build({id:prior.id,revision:prior.revision,modelInputHash:prior.buildHash,...auth});
+        const result=await local.build({id:prior.id,revision:workspaceRevision,modelInputHash:prior.buildHash,...auth,
+          ...(pinned?{caseRevision:prior.caseRevision}:{})});
         if(result.ok===false)
-          return JSON.stringify({...result,warning:"请用 via_workbench_status 只读核对任务和建模占位，勿重复启动"});
+          return JSON.stringify({...result,warning:"请用 via_workbench_status 只读核对原任务 "+prior.id+" 和建模占位，勿重复启动"});
+        if(prior.binding){
+          result.workspaceRevision=result.revision;
+          result.revision=result.caseRevision;
+        }
         let after;
-        try{after=await read(exec.agent,prior.caseId)}
+        try{after=await read(exec.agent,pinned?prior.id:prior.caseId)}
         catch{return JSON.stringify({...result,warning:"工作台回读失败，请重新读取状态，勿重复启动"})}
-        const state={id:after.id,revision:after.revision,mode:after.mode,currentStep:after.dag?.currentStep};
-        if(result.ok&&(after.id!==result.id||after.revision!==result.revision||
+        const state={id:after.id,revision:pinned&&!prior.binding?after.workspaceRevision:after.revision,
+          mode:after.mode,currentStep:after.dag?.currentStep};
+        if(result.ok&&(after.id!==result.id||after.revision!==(pinned?result.caseRevision:result.revision)||
            after.model!==result.model||after.dag?.current!=="review"))
           return JSON.stringify({...result,state,warning:"回执与当前任务状态不同，请核对原任务，勿重复启动"});
         return JSON.stringify({...result,state});
@@ -499,7 +563,7 @@ export function registerTools(ctx,local) {
       seen.delete(exec.agent);
       if(s.id!==prior.id || s.revision!==prior.revision || (!prior.caseId&&s.owner) || s.mode!=="active" || s.dag?.status==="archived")
         throw new Error("任务已变化、暂停、接手或归档，请重新核对");
-      await post({...event,...auth},exec.signal);
+      await post({...event,...auth},exec.signal,prior.binding?.id);
       // The global selection can change between the POST and this GET.
       let after;
       try {after=await read(exec.agent,prior.caseId,exec.signal)}

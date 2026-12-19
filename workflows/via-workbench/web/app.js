@@ -28,7 +28,27 @@ const pair=(key,v)=>`<div class="pair"><span>${esc(key)}</span><strong>${esc(v==
 const head=(title,right='')=>`<div class="head"><h2>${title}</h2>${right}</div>`;
 let db,t,c,busy=false,toastTimer;
 const modal=$('#modal');
-let disconnected=false;
+let disconnected=false,watching=false,refreshOnReturn=false;
+// The view follows this window, independently of work dispatched to an Agent.
+function initialSelection(){
+  try{
+    const saved=inDSH?window.frameElement?.dataset?.viaSelection:window.history?.state?.viaSelection;
+    return typeof saved==='string'&&/^(?:home|(?:board|task)\/[A-Za-z0-9_-]{1,80})$/.test(saved)?saved:''
+  }catch{return ''}
+}
+let selection=initialSelection();
+const selectionHeaders=()=>selection?{'X-Via-Selection':selection}:{};
+const selectionOf=state=>state.task?.id?'task/'+state.task.id:state.board?.id?'board/'+state.board.id:'home';
+function showState(state){
+  db=state;t=db.task;c=db.config;disconnected=false;
+  const next=selectionOf(state);
+  if(selection===next)return;
+  selection=next;
+  if(!inDSH&&window.history){
+    try{window.history.replaceState({...window.history.state,viaSelection:selection},'')}
+    catch{ /* Continue with the in-memory selection if history is unavailable. */ }
+  }
+}
 function notify(msg){
   if(modal.open){
     let warn=modal.querySelector('.error');
@@ -38,9 +58,41 @@ function notify(msg){
   const el=$('#toast');el.textContent=msg;el.classList.add('show');clearTimeout(toastTimer);
   toastTimer=setTimeout(()=>el.classList.remove('show'),4000)
 }
+// Bound the whole GET, including the response body. Never replay a write on timeout.
+async function timedRead(read){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),15000);
+  try{return await read(controller.signal)}
+  catch(err){
+    if(controller.signal.aborted)throw Error('读取本机工作台超时，请稍后重试。');
+    throw err
+  }finally{clearTimeout(timer)}
+}
+function readState(){
+  return timedRead(async signal=>{
+    const response=await fetch('api/state',{cache:'no-store',signal,headers:selectionHeaders()});
+    const state=await response.json();
+    if(!response.ok||!state)throw Error(state?.error||'无法读取记录');
+    return state
+  })
+}
+function recovery(title,err){
+  disconnected=true;
+  $('#root').innerHTML=`<main><section class="panel" role="alert">${head(title)}
+    <div class="inner"><p>${esc(err.message)}</p>
+      <p>可重新读取记录，或进入任务总控查看其他任务。刷新不会重新派发作业。</p>
+      <div class="actions">${btn('reload','重新读取','sync','primary')}${btn('cases-recover','进入任务总控','cases')}
+        <a class="btn plain" href="">重新加载页面</a></div>
+    </div></section></main>`
+}
 async function apiAction(action,fields={},revision=db.revision){
   if(action==='step'&&t?.phase===0&&t.modelInputHash)fields={modelInputHash:t.modelInputHash,...fields};
-  const response=await fetch('api/action',{method:'POST',headers:{'Content-Type':'application/json','x-via-workbench':'1'},
+  const headers={'Content-Type':'application/json','x-via-workbench':'1',...selectionHeaders()};
+  if(t?.id&&selection==='task/'+t.id&&revision===db.revision){
+    const current=db.cases?.find(row=>row.id===t.id);
+    if(Number.isSafeInteger(current?.revision)&&current.revision>=0)headers['X-Via-Revision']=String(current.revision)
+  }
+  const response=await fetch('api/action',{method:'POST',headers,
     body:JSON.stringify({id:t?.id,revision,action,...fields})});
   const result=await response.json();
   if(!response.ok)throw Error(result.error||'无法保存');
@@ -58,17 +110,13 @@ async function request(action=null,fields={},success=''){
       // Keep the dialog open until the refreshed table is ready for the next click.
       controlSaved=true
     }else if(action)state=await apiAction(action,fields);
-    if(!state){
-      const response=await fetch('api/state');
-      state=await response.json();
-      if(!response.ok)throw Error(state.error||'无法读取记录')
-    }
+    if(!state)state=await readState();
     const moved=t?.id!==state.task?.id || db?.board?.id!==state.board?.id || db?.dag?.currentStep!==state.dag?.currentStep ||
       db?.dag?.status!==state.dag?.status || db?.dag?.round!==state.dag?.round;
-    db=state;t=db.task;c=db.config;disconnected=false;
+    showState(state);
     if(action==='select')caseDesk.leave();
     if(modal.open)modal.close();
-    render();
+    if(!render())return;
     if(action && (moved||action==='select'))window.scrollTo(0,0);
     if(state.removalWarning)box('已删记录，文件未全部清理','<p>'+esc(state.removalWarning)+'</p>');
     else if(success)notify(success)
@@ -79,7 +127,7 @@ async function request(action=null,fields={},success=''){
       disconnected=true;
       return notify('任务状态已保存，列表刷新失败。请刷新核对，勿重复提交。')
     }
-    if(!db)$('#root').innerHTML='<main><h2>无法连接本机工作台</h2><p>请检查启动窗口后刷新。</p>'+btn('reload','刷新','sync')+'</main>';
+    if(!db)return recovery('无法读取本机工作记录',err);
     notify(err.message)
   }finally{busy=false}
 }
@@ -108,9 +156,12 @@ function inspectBuild(){
   if(checkingVersion)return checkingVersion;
   checkingVersion=(async()=>{
     try{
-      const res=await fetch('api/version',{cache:'no-store'});
-      buildInfo=res.ok?await res.json():null;
-      buildWarning=res.status===404?(inDSH?'DSH 插件或服务版本较旧。请从新版工作台目录重新安装插件并重启 DSH。':'当前服务不提供版本检查。请确认已更新并重启独立工作台服务。'):versionIssue(buildInfo)
+      const status=await timedRead(async signal=>{
+        const res=await fetch('api/version',{cache:'no-store',signal});
+        buildInfo=res.ok?await res.json():null;
+        return res.status
+      });
+      buildWarning=status===404?(inDSH?'DSH 插件或服务版本较旧。请从新版工作台目录重新安装插件并重启 DSH。':'当前服务不提供版本检查。请确认已更新并重启独立工作台服务。'):versionIssue(buildInfo)
     }catch{buildInfo=null;buildWarning=versionIssue(null)}
     finally{checkingVersion=null}
     const message=$('#build-warning');
@@ -520,6 +571,11 @@ const caseDesk=(()=>{
   }
   function leave(){active=false;picks.clear();optimizationDesk.clear();filter='all'}
   function click(op,button){
+    if(op==='recover'){
+      active=true;
+      if(!Array.isArray(db?.cases))return request();
+      return render()
+    }
     if(op==='toggle'){
       if(active)leave();else active=true;
       render();window.scrollTo(0,0);return
@@ -572,10 +628,18 @@ function frame(){
     ${window.viaDag(db.dag,esc,icon,!t.boardId||t.steps.length>0)}
     ${versionSummary()}
     ${t.mode!=='active'&&current!==5&&!localInterruption()?`<div class="banner">${esc(stageStatus())}，恢复前只读。工作台不控制外部求解器。</div>`:''}
-    ${t.direction?`<div class="banner">当前方向 · ${esc(t.direction)}</div>`:''}
+    ${directionBanner()}
     ${renderPage()}
     <section class="panel latest">${head('工作记录',btn('history','全部记录','clock','plain'))}${history(3)}</section>
     </main></div>`
+}
+function directionBanner(){
+  const ctx=db.dag?.trialContext;
+  if(!ctx)return '';
+  if(!ctx.active)return ctx.direction?`<div class="banner">指定方向 · ${esc(ctx.direction)}</div>`:'';
+  const source=ctx.baseVersion||'出发版未记录';
+  const path=ctx.version?source+' → '+ctx.version:'从 '+source+' 出发';
+  return `<div class="banner">${esc(['本轮试调',path,ctx.geometry||ctx.direction].filter(Boolean).join(' · '))}</div>`
 }
 function stageStatus(){
   if(t.phase===5)return '已归档';
@@ -590,6 +654,10 @@ function stageStatus(){
   return ['第 '+(t.steps.length+1)+' / 7 步','等待审模',c.ready?'待确认':c.preview?'待导入配置':'有待补项','待跑基线','已用 '+t.used+' 轮'][currentNode().phase]
 }
 function render(){
+  try{renderFrame();return true}
+  catch(err){recovery('工作台页面显示失败',err);return false}
+}
+function renderFrame(){
   if(caseDesk.active&&$('#case-center')){
     caseDesk.update();
     return
@@ -597,12 +665,12 @@ function render(){
   $('#root').innerHTML=frame();
   if(caseDesk.active){
     caseDesk.bind();
-    if(inDSH)window.parent.postMessage({type:'hfss-via-location',headline:'任务总控',detail:'按任务 ID 分工，跟踪负责人、进度和异常。'},location.origin);
+    if(inDSH)window.parent.postMessage({type:'hfss-via-location',selection,headline:'任务总控',detail:'按任务 ID 分工，跟踪负责人、进度和异常。'},location.origin);
     return
   }
   boards.bind();
   if($('#mi-root'))modelInputs.bind();
-  if(inDSH)window.parent.postMessage({type:'hfss-via-location',headline:t?.storageError?'项目目录不可用':db.dag?.headline||boards.headline(),
+  if(inDSH)window.parent.postMessage({type:'hfss-via-location',selection,headline:t?.storageError?'项目目录不可用':db.dag?.headline||boards.headline(),
     detail:t?.storageError||db.dag?.detail||boards.next()},location.origin);
   if($('#diagram'))window.renderViaGeometry($('#diagram'),t.layers);
   if($('#tasks'))$('#tasks').onchange=e=>{
@@ -655,6 +723,7 @@ function configPanel(){
    <div class="sheet">${icon('file')}<div><strong>${esc(c.filename)}</strong><small>${c.preview?'示例预览 · 尚未导入正式配置':c.source==='model'?'已读取工程目录的配置':'已绑定任务目录的配置'}</small></div>${btn('values','查看','', 'plain')}</div>
    ${manualConfig?`<div class="discovery"><p>网页只记录工程路径。可授权 DSH 先查工程同目录的 <b>config.xml</b>，或在这里直接选择已有的优化配置。请勿导入叠层 XML。</p>${act?btn('upload','导入 XML','upload','primary'):''}</div>`:''}
    ${rows?`<div class="issues">${rows}</div>`:`<div class="issues">${pair('主频段回损',band(false))+pair('高频段回损',band(true))+pair('试调预算',c.values['最大试调轮数']+' 轮')}</div>`}
+   ${geometryHelp(c.preview)}
    <p class="hint">${configHint()}</p>
    ${c.changed?.length?`<p>已变化 · ${esc(c.changed.join('、'))}</p>`:''}
    <div class="configFoot">${act&&c.ready?btn('freeze','确认配置','check','primary'):''}${act&&!manualConfig?btn('upload',c.preview?'导入 XML':'更换 XML','upload',c.ready?'':'primary'):''}
@@ -664,11 +733,21 @@ function band(high){
  const v=c.values,key=high?'高频段':'主频段';
  return (high?v['分界频率']:v['起始频率'])+'–'+(high?v['截止频率']:v['分界频率'])+' GHz '+v[key+'比较符']+' '+v[key+'门限']+' dB'
 }
-function geometryLimits(){
-  const v=c.values,limit=v['Anti-pad 最大半径'];
-  return pair('最小铜间距',v['最小铜间距']+' mil')+
-    pair('Anti-pad',v['调整 Anti-pad']==='是'?v['开窗形状']+' · 最大半径 '+(limit==='自动'?limit:limit+' mil'):'不调整')+
-    pair('NFP',v['调整 NFP']==='是'?'最大直径 '+v['NFP 最大直径']+' mil':'不调整')
+function geometryHelp(open=false){
+  return `<details class="geometry-help" ${open?'open':''}>
+    <summary>最小铜间距量哪里？NFP 最小直径是多少？</summary>
+    <p><b>最小铜间距</b>　量同一层不同网络之间最近的两条铜边。比如 NFP 外缘到 GND 铺铜边缘。单位为 mil。</p>
+    <p><b>Anti-pad 开窗</b>　量窗内信号铜边到周围参考铜边。若同心圆 Pad 直径 12 mil，最小间距 4 mil，则开窗半径至少 6 + 4 = 10 mil。扩大开窗还要保护邻孔、走线和剩余铜桥。</p>
+    <p><b>NFP 非功能焊盘</b>　最小直径和首次加盘直径都取该信号孔的功能 Pad 外径。最大直径还受本层净距限制。这里的步长按直径计算。</p>
+    <p>P/N 孔心距、上下层距离和同网铜桥宽度分别核对。</p>
+  </details>`
+}
+function geometryLimits(v){
+  if(!v||!Number.isFinite(v['最小铜间距']))return '';
+  const mil=n=>Number.isFinite(n)?n+' mil':'自动';
+  return pair('同层异网最小铜间距',mil(v['最小铜间距']))+
+    pair('Anti-pad',v['调整 Anti-pad']==='是'?v['开窗形状']+' · 最大半径 '+mil(v['Anti-pad 最大半径']):'不调整')+
+    pair('NFP',v['调整 NFP']==='是'?'最小直径取功能 Pad 外径 · 最大直径 '+mil(v['NFP 最大直径']):'不调整')
 }
 function versionSummary(){
   const last=activeRounds().at(-1),grade=t.regrades?.filter(currentSeries).filter(g=>[t.frozen,t.best?.gradedSnapshot].includes(g.snapshot)).at(-1);
@@ -678,10 +757,11 @@ function versionSummary(){
     return `<section class="panel versions"><b>合成模拟 · 保留版 ${esc(mock.best||'待判定')}</b>
       ${btn('plots','逐轮曲线','list','plain')+reportButton('plain')}</section>`
   }
+  const ctx=db.dag?.trialContext;
   const items=[
     ['最佳版',t.best?.version],
     ['最近试调',last?.number>0?last.version:null],
-    ['下一步出发版',t.resumeVersion],
+    ctx?.active?['本轮出发版',ctx.baseVersion||'未记录']:['下一步出发版',t.phase===4?t.resumeVersion:null],
     ['观察期',t.observation==null?'未启用':`剩余 ${t.observation} 轮`]
   ];
   return `<section class="panel versions" aria-label="版本交接">
@@ -723,7 +803,7 @@ function decisions(){
     ${r.tdrOffset!=null?pair('有符号偏移',r.tdrOffset+' Ω'):''}
     ${r.tdrRipple!=null?pair('起伏',r.tdrRipple+' Ω'):''}
     ${r.bandEvidence?pair('全带证据',r.bandEvidence):''}
-    ${pair('证据位置',r.evidence)+pair('下一步方向',r.direction)}
+    ${pair('证据位置',r.evidence)+pair('登记时建议',r.direction)}
     </details>`).join('');
   return `<div class="decisions">${grades}${rounds}</div>`
 }
@@ -747,8 +827,9 @@ function adjustmentFields(){
     <label>调整对象<select name="kind" required><option value="">选择已启用项</option>${kinds.map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
     <div class="layer-field">${field('物理层','layer','例如 L2_GND')}</div>
     ${num('原尺寸 (mil)','beforeMil')+num('重开后尺寸 (mil)','afterMil')}
-    ${num('本层可达上限 (mil)','limitMil')+num('实际最小铜间距 (mil)','gapMil')}
-    </div><p>按实际板图核距，最小铜间距要求为 ${esc(v['最小铜间距'])} mil。新增 NFP 的原直径填 0。</p>
+    ${num('本层可达上限 (mil)','limitMil')+num('同层异网铜边最小净距 (mil)','gapMil')}
+    </div><p>修改后同层异网铜边净距至少 ${esc(v['最小铜间距'])} mil。新增 NFP 时原直径填 0，新直径取目标孔功能 Pad 外径，后续不得缩到该外径以下。</p>
+    ${geometryHelp()}
     ${kinds.some(([k])=>k==='antiPad')&&v['开窗形状']==='跑道形'?check('bridge','同半径双圆加桥，已核实中段净距'):''}
     ${area('重开回读记录及证据位置','readback')}
     ${check('netChanged','已核实目标层有实际铜形变化',true)}
@@ -784,6 +865,7 @@ function submissionInfo(managed){
     ${tag(t.intent?'待核对外部派发 · 未计次':label,t.intent||interrupted?'amber':'green')}
     ${managed?tag('JobQueue 托管 · '+managed.mode):''}
     ${t.intent?pair('派发记录号',job.intentId):pair('外部作业编号',job.jobId)}
+    ${t.phase===4?pair('本轮出发版',job.baseVersion||'未记录'):''}
     ${pair('版本',job.version)+pair('配置快照',job.snapshot||t.frozen)+pair('依据',job.detail)}
     ${interrupted?'':`<p>${hint}</p>`}
     </div>`
@@ -850,10 +932,15 @@ function autoPanel(){
     ${queue?btn('auto-queue',autoTitle(true),'list'):''}</div>
     ${queue?pair('JobQueue 服务器',plan.queueLabel):''}`
 }
+function taskRead(){
+  const start=db.handoff?JSON.stringify({handoff:db.handoff}):'{}';
+  return `先调用 via_workbench_status(${start})，后续只用 via_workbench_status({}) 复查原任务，不带 id，不认领任务。`+
+    (db.handoff?'每次确认 revisionScope=task 和原任务编号。切页或新建不影响本案。交接失效时停止，禁止改用当前页面或重复派发。':'')
+}
 function autoHandoff(queue){
   if(busy||disconnected||!autoReady(queue))return notify('当前无法自动优化，请刷新并核对任务状态。');
   const plan=db.baselinePlan;
-  const read=inDSH?'先调用 via_workbench_status({})，复查也传空对象，不带 id，不认领任务。':
+  const read=inDSH?taskRead():
     `在 workflows/via-workbench 目录运行 python sync.py --port ${location.port}。`;
   const update=localInterruption()?'':inDSH?'用 via_workbench_update 记录事件，event 为 JSON 字符串。':'用同一命令加 --event <事件文件> 记录事件。';
   const prompt=`请用 hfss-via-optimization 处理本机工作台单案 ${t.id}。${read}${update}每次核对最新的顶层 id 和 revision，任务不符立即停止。
@@ -862,7 +949,7 @@ ${queue?plan.queuePrompt:plan.prompt}`;
   return handoffBox(autoTitle(queue),prompt,summary,autoAgent)
 }
 function progressHandoff(){
-  const read=inDSH?'仅调用 via_workbench_status({})，不带 id，不认领任务。':
+  const read=inDSH?taskRead():
     `仅在 workflows/via-workbench 目录运行 python sync.py --port ${location.port}。`;
   const prompt=`请用 hfss-via-optimization 查看本机工作台单案 ${t.id}。${read}任务编号不符立即停止。
 只核对并报告基线、试调、最佳版和在途作业进度。不得登记事件、派发、修改、求解或归档。`;
@@ -922,9 +1009,9 @@ function renderPage(){
   ${stage==='archive'?pair('结论',t.history.at(-1).detail):''}
   ${last?`<div class="last-round"><strong>第 ${esc(last.number)} 轮 · ${esc(last.version)} · 原判定</strong>
     ${last.reflectionChange?pair('回损变化',last.reflectionChange):''}
-    ${pair('改了什么',last.change)+pair('结果说明',last.result)+pair('调参建议',last.direction)+pair('决定',last.decision)+pair('理由',last.reason)}</div>`:''}
+    ${pair('改了什么',last.change)+pair('结果说明',last.result)+pair('决定',last.decision)+pair('理由',last.reason)}</div>`:''}
   ${activeRounds().map(r=>pair('第 '+r.number+' 轮 · '+r.version,r.main+' / '+r.high+' dB · '+r.decision)).join('')}</div></section>
-  <section class="panel">${head('已确认配置',btn('config','查看配置','settings','plain'))}<div class="inner">${pair('配置版本',t.frozen.slice(0,8))+pair('方向',t.direction)}${details()}</div></section></div>`
+  <section class="panel">${head('已确认配置',btn('config','查看配置','settings','plain'))}<div class="inner">${pair('配置版本',t.frozen.slice(0,8))+geometryLimits(t.frozenValues)}${details()}</div></section></div>`
 }
 
 function box(title,content,submit='',action=''){
@@ -1141,14 +1228,14 @@ function click(op,button){
     if(db.nativePlan?.interrupted)return notify(db.nativePlan.reason);
     if(db.nativePlan?.running)return notify('快速建模进行中 · '+db.nativePlan.reason+'，请勿重复启动');
     const fast=initial&&db.nativePlan?.available===true&&t.modelInputHash;
-    const read=inDSH?'这是页面当前任务的单案交接。先调用 via_workbench_status({})，复查也传空对象，不带 id，不认领任务。核对返回的顶层 id 和 revision，勿使用任务列表的版本或 workspaceRevision。'+(fast?'':'仅在授权后用 via_workbench_update 同步真实证据。'):`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
+    const read=inDSH?taskRead()+'核对返回的顶层 id 和 revision，勿使用 workspaceRevision。'+(fast?'':'仅在授权后用 via_workbench_update 同步真实证据。'):`先读 workflows/via-workbench/README.md，在该目录运行 python sync.py --port ${location.port}，核对当前任务、版本和人工指令。`;
     const lead=`请用 ${skill} 跟进本机过孔工作台任务 ${t.id}。当前节点为 ${db.dag.currentStep}。\n${boards.handoff()}${read}任务编号不匹配时请停止。`;
     const optimization=`核对审模周期、派发记录（intent）、最佳版、最近试调版、下一步出发版（resumeVersion）、观察期和在途作业，以最新状态为准。若存在派发计划，请先核实外部作业，禁止重复派发。\n配置优先使用用户指定文件，否则只在授权范围内依次检查任务目录和初始工程同目录的 config.xml。只询问缺项。请先报告进度，暂不修改模型或发起求解。`;
     let instruction=optimization;
     if(t.mode!=='active'||t.phase===5)instruction='只核对状态，暂停、接手或归档的任务不得继续执行。';
     else if(t.phase===1)instruction='请给出已生成的 .aedt 路径和 Validate 回读，等待我在工作台审模。请勿代为确认或求解。';
     else if(fast){
-      const target={id:t.id,revision:db.revision,modelInputHash:t.modelInputHash};
+      const target={id:t.id,revision:inDSH&&db.handoff?db.cases.find(row=>row.id===t.id).revision:db.revision,modelInputHash:t.modelInputHash};
       const run=inDSH?`只调用一次 via_workbench_build，参数为 ${JSON.stringify(target)}。`:
         `在 workflows/via-workbench 目录仅运行一次 python fast_model.py --port ${location.port} --id ${t.id} --hash ${t.modelInputHash} --revision ${db.revision}。`;
       instruction=`请在本任务副本建立初始模型。确认 nativePlan.available 为真，且状态中的 id、revision 和 modelInputHash 与下列参数完全一致，否则停止并提示变化。\n${run}\n工具会自动建模和登记证据，请勿重复逐项搭建或登记。完成后重新读取状态，给出 .aedt 路径、Validate 结果和报告，等待我审模。异常或超时请先核对状态，禁止重复启动。不要代替审模或启动求解。`;
@@ -1196,9 +1283,14 @@ function click(op,button){
     chooser.dataset.revision=String(db.revision);
     return chooser.click()
   }
-  if(op==='values')return box(c.preview?'模板示例值 · 未确认':'配置字段',Object.entries(c.values).map(([k,v])=>pair(k,k==='TDR 允许偏差'?Number((v*100).toPrecision(15))+' %':String(v))).join('')+pair('文件',c.path));
-  if(op==='freeze')return box('确认本次配置',pair('主频段',band(false))+pair('高频段',band(true))+geometryLimits()+pair('试调轮数',c.values['最大试调轮数'])+
-    '<p>请确认频段、制造约束和方向适用于本模型。</p>'+c.impacts.map(v=>`<p>${esc(v)}</p>`).join('')+afterFreezeOptions(),'确认配置','freeze');
+  if(op==='values')return box(c.preview?'模板示例值 · 未确认':'配置字段',Object.entries(c.values).map(([k,v])=>{
+    const unit=k.includes('频率')||k==='扫频上限'?' GHz':k.endsWith('门限')?' dB':k==='目标差分阻抗'?' Ω':
+      /直径|半径|铜间距/.test(k)&&Number.isFinite(v)?' mil':'';
+    const item=pair(k,k==='TDR 允许偏差'?Number((v*100).toPrecision(15))+' %':String(v)+unit);
+    return k==='调整 NFP'&&v==='是'?item+pair('NFP 最小直径','目标信号孔功能 Pad 外径'):item
+  }).join('')+geometryHelp()+pair('文件',c.path));
+  if(op==='freeze')return box('确认本次配置',pair('主频段',band(false))+pair('高频段',band(true))+geometryLimits(c.values)+pair('试调轮数',c.values['最大试调轮数'])+
+    geometryHelp()+'<p>请确认频段、制造约束和方向适用于本模型。</p>'+c.impacts.map(v=>`<p>${esc(v)}</p>`).join('')+afterFreezeOptions(),'确认配置','freeze');
   if(op==='prepare')return box(t.phase===3?'准备第 0 轮基线':'登记派发计划',
     '<p>先记录本次授权和工况，再到外部派发。这里只保存计划，不提交作业，也不扣预算。</p>'+
     pair('出发版',t.phase===3?t.signed:t.resumeVersion)+pair('配置快照',t.frozen)+
@@ -1330,19 +1422,21 @@ $('#xml').onchange=e=>{
   reader.onerror=()=>notify('无法读取 XML 文件');reader.readAsDataURL(file)
 };
 async function watch(){
-  if(busy||modal.open||document.hidden||!db)return;
-  const observed=db,revision=db.revision;
+  if(watching||busy||modal.open||document.hidden)return;
+  if(!db)return request();
+  const observed=db,revision=db.revision,view=selection;
+  const outdated=()=>busy||document.hidden||refreshOnReturn||db!==observed||db.revision!==revision||selection!==view;
+  watching=true;
   try{
-    const response=await fetch('api/state');
-    if(!response.ok)throw Error();
-    const fresh=await response.json();
-    if(busy||modal.open||hasModelEdits()||db!==observed||db.revision!==revision)return;
+    const fresh=await readState();
+    if(outdated()||modal.open||hasModelEdits())return;
     const casesChanged=caseDesk.active?JSON.stringify(db.cases)!==JSON.stringify(fresh.cases):
       fresh.tasks?.some((x,i)=>x.nameVersion!==db.tasks?.[i]?.nameVersion);
     const autoChanged=JSON.stringify(db.baselinePlan)!==JSON.stringify(fresh.baselinePlan)||
       JSON.stringify(db.localInterruption)!==JSON.stringify(fresh.localInterruption);
-    if(disconnected||revision!==fresh.revision||casesChanged||autoChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
-      db=fresh;t=db.task;c=db.config;disconnected=false;render();
+    if(disconnected||view!==selectionOf(fresh)||revision!==fresh.revision||casesChanged||autoChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
+      showState(fresh);
+      if(!render())return;
       if(!caseDesk.active)notify('已同步本机工作记录');
     }else{
       if(JSON.stringify(db.queue)!==JSON.stringify(fresh.queue)){
@@ -1358,11 +1452,20 @@ async function watch(){
       }
     }
   }catch{
-    if(db!==observed)return;
+    if(outdated())return;
     disconnected=true;const status=$('.local');if(status)status.textContent='本机服务已断开';
     if(caseDesk.active){updateQueue();optimizationDesk.update()}
+  }finally{
+    watching=false;
+    if(refreshOnReturn){refreshOnReturn=false;watch()}
   }
 }
+function refreshVisible(){
+  if(document.hidden)return;
+  if(watching)refreshOnReturn=true;else watch()
+}
+document.addEventListener('visibilitychange',refreshVisible);
+window.addEventListener?.('pageshow',e=>{if(e.persisted)refreshVisible()});
 if(canDraft)window.addEventListener('message',e=>{
   if(e.source!==window.parent||e.origin!==location.origin||e.data?.type!=='hfss-via-draft-result'||!modal.open||!$('#handoff'))return;
   if(e.data.ok)modal.close();

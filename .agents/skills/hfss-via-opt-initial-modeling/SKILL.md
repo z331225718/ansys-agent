@@ -17,9 +17,9 @@ description: 在 HFSS 3D Layout 中为高速差分过孔优化建立初始模型
 
 生成模型交工程师审查。工程师可在原路径修改后保存、关闭并点击「审模通过」。`verification=reviewed` 表示已签收手改版。原始 Validate 回读只对应生成版，不能套用到手改模型。不要自行恢复已删的信号线或叠层。
 
-## 1.6.1 · 单案建模与任务版本
+## 2.1.7 · 单案建模与任务版本
 
-收到页面「交给 DSH」的单案指令时，在普通根会话用 `via_workbench_status({})` 读取当前任务，复查也传空对象。核对顶层 `id`、`revision`、`modelInputHash` 和草稿。按 ID 查询的 `revision` 仅适用于已认领的分派任务，禁止换用 `workspaceRevision` 或自行认领。误按 ID 查询时，未参与认领的普通根会话可用空对象重读。若仍为只读、版本变化或归属不符，停止写入并说明原因。
+收到单案「交给 DSH」指令时，普通根会话按草稿原样传 `handoff` 调用 `via_workbench_status`，后续用 `via_workbench_status({})` 复查原任务。每次确认 `revisionScope=task` 和原任务编号。建模前核对顶层 `id`、`revision`、`modelInputHash` 和草稿。用户可以随时切页或新建任务。禁止切换到其他任务登记、改用 `workspaceRevision` 或自行认领。建模结束只回读原任务的审模状态和证据。交接失效、只读、暂停、原任务版本或归属不符时，停止写入并说明原因，禁止重派。
 
 ## 1.6.0 · 审模后交接
 

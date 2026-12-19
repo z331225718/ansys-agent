@@ -14,6 +14,7 @@ with patch.dict(sys.modules), patch.object(sys, "path", [str(here), str(here / "
     for name in ("dag", "configs", "workflow", "sync"):
         sys.modules.pop(name, None)
     import plot_fixture
+    import dag
     import workflow
     import sync
 
@@ -138,6 +139,75 @@ class DagTests(unittest.TestCase):
                 self.assertIn("回到 V0", decision["detail"])
         self.assertEqual(self.position("trial.direction", "blocked")["round"], 2)
         self.assertNotIn("next", sync.summary(self.wb.state()))
+
+    def test_bound_trial_replaces_last_advice_on_screen_and_in_agent_summary(self):
+        self.reviewed()
+        self.upload()
+        self.freeze()
+        self.result("V0", main=-13)
+        self.do("step", detail="先看 L2")
+        self.do("step", detail="核实参考面")
+        self.readback()
+        self.do("prepare", version="T01", detail="测试授权")
+        self.submit("job1", "T01")
+        self.do("step", detail="核对曲线")
+        self.do("record", version="T01", main=-14, mainFreq=10, high=-11, highFreq=35,
+                verified=True, evidence="合成结果", result="试调完成", direction="回退到 V0",
+                plotInputs=plot_fixture.inputs())
+        idle = sync.summary(self.wb.state())
+        self.assertEqual((idle["best"], idle["resumeVersion"], idle["direction"]), ("T01", "T01", ""))
+        self.assertEqual(idle["rounds"][-1]["direction"], "回退到 V0")
+        self.assertFalse(idle["trialContext"]["active"])
+        self.do("step", detail="核对本轮 L3")
+        active = sync.summary(self.wb.state())
+        self.assertEqual(active["direction"], "核对本轮 L3")
+        self.assertEqual(active["trialContext"]["baseVersion"], "T01")
+        self.assertIsNone(active["trialContext"]["version"])
+        self.do("step", detail="核对实际间距")
+        self.readback()
+        self.do("prepare", version="T02", detail="测试授权")
+        for key in ("intent", "submission"):
+            if key == "submission":
+                self.submit("job2", "T02")
+            state = workflow.Workbench(self.wb.root).state()
+            info = sync.summary(state)
+            ctx = state["dag"]["trialContext"]
+            self.assertTrue(ctx["active"])
+            self.assertEqual(ctx, info["trialContext"])
+            self.assertEqual((ctx["baseVersion"], ctx["version"]), ("T01", "T02"))
+            self.assertEqual(info[key]["baseVersion"], ctx["baseVersion"])
+            self.assertEqual(info["direction"], "核对本轮 L3")
+            self.assertIn("L3 · Anti-pad 半径 9 → 10 mil", ctx["geometry"])
+            self.assertNotIn("trialContext", self.wb.read()["tasks"][info["id"]])
+
+    def test_explicit_direction_survives_notes_but_not_regrade_or_archive(self):
+        self.baseline()
+        self.do("direction", detail="手动调整 L4")
+        self.do("note", detail="待核对")
+        self.assertEqual(sync.summary(self.wb.state())["direction"], "手动调整 L4")
+        self.upload(limit=-19)
+        self.freeze()
+        after = sync.summary(self.wb.state())
+        self.assertTrue(after["lastRegrade"])
+        self.assertEqual(after["direction"], "")
+        self.assertEqual(after["trialContext"]["baseVersion"], after["resumeVersion"])
+        self.do("direction", detail="复核入口")
+        self.do("finish", detail="不再试调")
+        archived = sync.summary(self.wb.state())
+        self.assertEqual(archived["direction"], "")
+        self.assertNotIn("trialContext", archived)
+
+    def test_old_submission_never_infers_source_from_best_or_observation(self):
+        task = dict(phase=4, best={"version": "V0"}, resumeVersion="T03", observation=1,
+                    trial=[], submission={"version": "T04"}, direction="上一轮建议")
+        ctx = dag.direction_context(task)
+        self.assertEqual((ctx["direction"], ctx["version"], ctx["baseVersion"]), ("", "T04", None))
+        task["submission"]["baseVersion"] = "T01"
+        self.assertEqual(dag.direction_context(task)["baseVersion"], "T01")
+        task.update(submission=None, cycleId=2,
+                    history=[dict(cycleId=1, title="调整方向", detail=task["direction"])])
+        self.assertEqual(dag.direction_context(task)["baseVersion"], "T03")
+        self.assertEqual(dag.direction_context(task)["direction"], "")
 
     def test_config_change_before_or_after_collection(self):
         self.baseline()

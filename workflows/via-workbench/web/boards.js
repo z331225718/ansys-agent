@@ -537,8 +537,9 @@ const boards=(()=>{
   function candidate({pins,bounds},margin){
     return extent(pins).map((v,i)=>i<2?Math.max(bounds[i],+(v-margin).toFixed(8)):Math.min(bounds[i],+(v+margin).toFixed(8)))
   }
+  const hasBounds=bounds=>Array.isArray(bounds)&&bounds.length===4&&bounds.every(Number.isFinite);
   function problem({pins,other,bounds,p},box){
-    if(!Array.isArray(bounds)||bounds.length!==4||!bounds.every(Number.isFinite))return '缺少源板范围，请重新核对板次与索引。';
+    if(!hasBounds(bounds))return '缺少源板范围，请重新核对板次与索引。';
     if(!box.every(Number.isFinite))return '请填写四边的毫米坐标。';
     if(box[0]>=box[2]||box[1]>=box[3])return '最小坐标必须小于最大坐标。';
     if(box.some((x,i)=>i<2?x<bounds[i]:x>bounds[i]))return '裁剪框越出源板范围。';
@@ -601,7 +602,7 @@ const boards=(()=>{
   function preview(data,box,all=false,ground=null){
     const {pins,other,bounds,p}=data;
     const error=problem(data,box);
-    if(!box.every(Number.isFinite)||box[0]>=box[2]||box[1]>=box[3])return `<p class="banner">${esc(error)}</p>`;
+    if(!hasBounds(bounds)||!box.every(Number.isFinite)||box[0]>=box[2]||box[1]>=box[3])return `<p class="banner">${esc(error)}</p>`;
     const [l,b,r,u]=box;
     const pad=ground?groundMargin:0;
     const [x0,y0,x1,y1]=extent([...pins,...(all?other:[]),{x:l-pad,y:b-pad},{x:r+pad,y:u+pad}]);

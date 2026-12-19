@@ -299,7 +299,16 @@ class AutoTests(unittest.TestCase):
         self.start()
         self.dispatch()
         act(self.wb, "autoRecord", **self.measurements())
-        self.trial(kind="nfp", beforeMil=0, afterMil=9)
+        self.assertIn("padDiameterMil", self.info()["autoNext"]["detail"])
+        before = self.wb.read()
+        for version, original, fields in (("missing", 0, {}), ("small", 0, {"padDiameterMil": 9.5}),
+                                          ("shrink", 10, {"padDiameterMil": 9.5}),
+                                          ("invalid", 0, {"padDiameterMil": True})):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "功能 Pad 外径"):
+                self.trial(version, kind="nfp", beforeMil=original, afterMil=9, **fields)
+            self.assertEqual(before, self.wb.read())
+        self.trial(kind="nfp", beforeMil=0, afterMil=9, padDiameterMil=9)
+        self.assertEqual(self.info()["intent"]["adjustment"]["padDiameterMil"], 9)
         self.dispatch()
         source = act(self.wb, "autoRecord", **self.measurements(.5))["task"]
         source.update(boardId="same", sourceSha256="a"*64)

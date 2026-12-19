@@ -52,6 +52,37 @@ def _config_position(task, config):
     return 2, "waiting", "预检通过，等待工程师确认配置快照。"
 
 
+def direction_context(task):
+    """按当前作业和本轮回读显示方向，不把上次评分前的建议当作派发依据。"""
+    phase = task["phase"]
+    job = task.get("submission") or task.get("intent")
+    trial = task.get("trial") or []
+    active = phase == 4 and bool(job or trial)
+    base = job.get("baseVersion") if job else task.get("resumeVersion")
+    context = dict(active=active, baseVersion=base if phase == 4 else None,
+                   version=job.get("version") if active and job else None, direction="")
+    if active:
+        context["direction"] = trial[0] if trial else ""
+        change = (job or {}).get("adjustment") or task.get("adjustment") or {}
+        label = {"antiPad": "Anti-pad 半径", "nfp": "NFP 直径"}.get(change.get("kind"))
+        if label and all(k in change for k in ("layer", "beforeMil", "afterMil")):
+            context["geometry"] = (f"{change['layer']} · {label} {change['beforeMil']} → {change['afterMil']} mil"
+                                   + (" · 加桥" if change.get("bridge") else ""))
+    elif phase != 5 and task.get("direction"):
+        # 旧任务共用 direction 保存上轮建议和手动输入；仅展示本周期明确指定的方向。
+        for event in reversed(task.get("history", [])):
+            if event.get("cycleId", 1) != task.get("cycleId", 1):
+                break
+            title = event.get("title", "")
+            if title == "调整方向":
+                if event.get("detail") == task["direction"]:
+                    context["direction"] = task["direction"]
+                break
+            if title.startswith(("第 ", "中断试调", "按新门限重评", "配置变更")):
+                break
+    return context
+
+
 def _trial_position(task, trial):
     """提交时扣预算。旧版已取数记录也已扣过，两者都允许收尾。"""
     step = len(task["trial"])
@@ -265,4 +296,4 @@ def project(task, config, phases, modeling, trial, interruption=None):
         detail = interruption["reason"] + "。可先核对原单，或一键解除中断。"
     return dict(current=current["id"], currentStep=item["id"], status=status,
                 headline=headline, detail=detail, round=number, nodes=nodes,
-                edges=_edges(nodes, imported, stop))
+                edges=_edges(nodes, imported, stop), trialContext=direction_context(task))

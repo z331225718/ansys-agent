@@ -19,6 +19,219 @@ class CaseUiTests(unittest.TestCase):
     def test_dispatch_and_control(self):
         self.check_client(CLIENT_CHECK)
 
+    def test_selection_follows_navigation_and_not_a_late_poll(self):
+        self.check_client(r"""
+const history=context.window.history={state:{keep:1},replaceState(value){this.state=value}};
+context.boards.taskLabel=x=>x.name;
+const calls=[],revisions=[],events={},original=context.fetch;
+context.document.addEventListener=(event,fn)=>{events[event]=fn};
+const taskView=x=>({...state,tasks:[a,b],task:{...x,storageError:'offline'}});
+let snapshot=taskView(a),pause=false,resume;
+context.fetch=async(path,options)=>{
+  if(path==='api/version')return original(path,options);
+  const action=options.body?JSON.parse(options.body).action:'read';
+  calls.push([action,options.headers['X-Via-Selection']]);
+  revisions.push(options.headers['X-Via-Revision']);
+  const current=snapshot;
+  if(pause){pause=false;await new Promise(resolve=>{resume=resolve})}
+  return {ok:true,json:async()=>current}
+};
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(async()=>{
+  assert.equal(history.state.viaSelection,'task/case-A');
+  pause=true;
+  const previous=context.watch();
+  snapshot=taskView(b);
+  await context.request('select',{id:b.id});
+  resume();await previous;
+  assert.equal(history.state.viaSelection,'task/case-B');
+  assert.equal(vm.runInNewContext('t.id',context),b.id);
+  await context.watch();
+  snapshot={...state,task:null,board:null};
+  await context.request('boardHome');
+  snapshot={...snapshot,board:{id:'brd1'}};
+  await context.request('boardOpen',{boardId:'brd1'});
+  await context.watch();
+  snapshot=taskView(a);
+  await context.request('new');
+  assert.equal(history.state.keep,1);
+  assert.deepEqual(calls,[
+    ['read',undefined],['read','task/case-A'],['select','task/case-A'],['read','task/case-B'],
+    ['boardHome','task/case-B'],['boardOpen','home'],['read','board/brd1'],['new','board/brd1']
+  ]);
+  assert.deepEqual(revisions,[undefined,undefined,'3',undefined,'8',undefined,undefined,undefined]);
+  pause=true;
+  const stale=context.watch();
+  context.document.hidden=true;events.visibilitychange();
+  context.document.hidden=false;events.visibilitychange();
+  snapshot={...snapshot,revision:51};
+  resume();await stale;await new Promise(setImmediate);
+  assert.deepEqual(calls.slice(8),[['read','task/case-A'],['read','task/case-A']]);
+  assert.equal(vm.runInNewContext('db.revision',context),51);
+  await context.apiAction('note',{detail:'current'});
+  await context.apiAction('note',{detail:'stale'},50);
+  vm.runInNewContext('t=db.tasks[1]',context);
+  await context.apiAction('note',{detail:'different view'});
+  assert.deepEqual(revisions.slice(-3),['3',undefined,undefined]);
+  snapshot={...state,revision:51,task:null,board:null};
+  await context.watch();
+  assert.equal(history.state.viaSelection,'home');
+  console.log('ok')
+});
+""")
+
+    def test_reopened_dsh_frame_reads_saved_location_without_session_identifier(self):
+        self.check_client(r"""
+const posted=[],fetch=context.fetch;
+context.location.search='?agent=dsh';
+context.window.frameElement={dataset:{viaSelection:'board/board-A'}};
+context.window.parent={postMessage:data=>posted.push(data)};
+context.window.history={state:{viaSelection:'task/unrelated'}};
+state.board={id:'board-A'};
+context.fetch=async(path,options)=>{
+  if(path==='api/state')assert.equal(options.headers['X-Via-Selection'],'board/board-A');
+  return fetch(path,options)
+};
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(()=>{
+  assert.equal(posted[0].type,'hfss-via-location');
+  assert.equal(posted[0].selection,'board/board-A');
+  assert.equal(context.window.history.state.viaSelection,'task/unrelated');
+  console.log('ok')
+});
+""")
+
+    def test_host_status_cannot_replace_the_frames_heading(self):
+        self.check_client(r"""
+const storage=new Map(),origin='https://dsh.local',frame={current:{contentWindow:{}}};
+let target,component,listener,health,first,cursor,values;
+const react={
+  createElement:(type,props,...children)=>({type,props,children}),
+  useRef:()=>frame,useReducer:()=>[0,()=>{}],
+  useState:initial=>{const n=cursor++;return [values[n]??initial,x=>values[n]=typeof x==='function'?x(values[n]):x]},
+  useEffect:fn=>{if(first)fn()}
+};
+const host={
+  window:{
+    __ModuleLoader__:{load:mod=>{target=mod}},
+    sessionStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
+    addEventListener:(name,fn)=>{listener=fn}
+  },
+  location:{origin},AbortController,setTimeout:fn=>{health=fn},
+  fetch:async path=>{assert.doesNotMatch(path,/secret/);return {ok:true,json:async()=>({
+    running:true,summary:{dag:{headline:'其他会话的任务'}}
+  })}}
+};
+vm.runInNewContext(fs.readFileSync('dsh/client.js','utf8'),host);
+target.factory(()=>react).apply({inject(){},slots:{
+  inject:(name,fn)=>{if(name==='main')fn()},register:(_,fn)=>{component=fn}
+}});
+function render(sessionKey){cursor=0;return component({sessionKey})}
+async function mount(key){
+  values=[];first=true;render(key);first=false;
+  await new Promise(setImmediate);
+  const el=render(key).children.at(-1);
+  assert.equal(el.type,'iframe');
+  assert.doesNotMatch(el.props.src,/secret/);
+  return el.props['data-via-selection']
+}
+setImmediate(async()=>{
+  assert.equal(await mount('secret-A'),'');
+  listener({source:frame.current.contentWindow,origin,data:{
+    type:'hfss-via-location',selection:'task/case-A',headline:'本案 A',detail:'建模'
+  }});
+  await health();
+  const label=key=>render(key).children[0].children[0].children[0];
+  assert.equal(label('secret-A'),'本案 A');
+  assert.equal(label('secret-B'),'本机工作台');
+  assert.equal(await mount('secret-B'),'');
+  assert.equal(await mount('secret-A'),'task/case-A');
+  console.log('ok')
+});
+""")
+
+    def test_first_read_timeout_can_open_desk_and_refresh_without_writes(self):
+        self.check_client(r"""
+const html=()=>element('#root').innerHTML;
+const index=fs.readFileSync('web/index.html','utf8');
+assert.match(index,/正在读取本机工作记录[^]*<a [^>]*href="">重新加载页面<\/a>/);
+element('#root').innerHTML=index;
+const fetch=context.fetch;
+let expire,reads=0;
+context.setTimeout=(fn,ms)=>{if(ms===15000)expire=fn};
+context.fetch=async(path,options)=>{
+  if(path!=='api/state')return fetch(path,options);
+  reads++;
+  const {signal}=options;
+  // The response headers arrive, but the service stalls before sending JSON.
+  return {ok:true,json:()=>new Promise((_,reject)=>{
+    signal.addEventListener('abort',()=>reject(new Error('aborted')))
+  })}
+};
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(async()=>{
+  await context.watch();
+  assert.equal(reads,1);
+  expire();
+  await new Promise(setImmediate);
+  assert.match(html(),/role="alert"[^]*超时[^]*重新读取[^]*进入任务总控/);
+  assert.doesNotMatch(html(),/正在读取本机工作记录/);
+  context.fetch=fetch;
+  await context.click('cases-recover');
+  assert.match(html(),/id="case-center"/);
+  assert.match(element('#case-list').innerHTML,/case-A[^]*case-B/);
+  assert.deepEqual(requests,[]);
+  console.log('ok')
+});
+""")
+
+    def test_first_render_failure_can_bypass_task_or_retry_same_revision(self):
+        self.check_client(r"""
+const html=()=>element('#root').innerHTML;
+context.boards.home=()=>{throw Error('损坏的任务 <A>')};
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(async()=>{
+  assert.match(html(),/页面显示失败[^]*损坏的任务 &lt;A&gt;[^]*进入任务总控/);
+  context.click('cases-recover');
+  assert.match(html(),/id="case-center"/);
+  assert.match(element('#case-list').innerHTML,/case-B/);
+  context.click('cases-toggle');
+  assert.match(html(),/页面显示失败/);
+  context.boards.home=()=>'<main>恢复成功</main>';
+  await context.watch();
+  assert.match(html(),/恢复成功/);
+  assert.deepEqual(requests,[]);
+  console.log('ok')
+});
+""")
+
+    def test_watch_only_one_read_at_a_time_and_recovers_unchanged_revision(self):
+        self.check_client(r"""
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(async()=>{
+  const fetch=context.fetch;
+  let expire,reads=0;
+  context.setTimeout=(fn,ms)=>{if(ms===15000)expire=fn};
+  context.fetch=(path,options)=>new Promise((_,reject)=>{
+    assert.equal(path,'api/state');
+    reads++;
+    options.signal.addEventListener('abort',()=>reject(new Error('aborted')))
+  });
+  const first=context.watch();
+  await context.watch();
+  assert.equal(reads,1);
+  expire();
+  await first;
+  assert.equal(element('.local').textContent,'本机服务已断开');
+  context.fetch=fetch;
+  context.boards.home=()=>'<main>正常</main>';
+  await context.watch();
+  assert.match(element('#root').innerHTML,/正常/);
+  assert.deepEqual(requests,[]);
+  console.log('ok')
+});
+""")
+
     def test_rename_from_task_list_uses_row_id_and_keeps_system_name_searchable(self):
         self.check_client(r"""
 Object.assign(b,{systemName:'TX1_P · U21',nameVersion:4});
@@ -68,7 +281,7 @@ setImmediate(async()=>{
     def test_current_task_draft_uses_workspace_status_even_when_case_version_differs(self):
         self.check_client(r"""
 context.location.search='?agent=dsh&draft=1';
-context.window.parent={};
+context.window.parent={postMessage(){}};
 context.window.addEventListener=()=>{};
 context.boards.handoff=()=>'';
 vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
@@ -83,6 +296,11 @@ setImmediate(()=>{
   assert.match(draft,/via_workbench_status\(\{\}\)/);
   assert.doesNotMatch(draft,/via_workbench_status\(\{id|via_workbench_cases/);
   assert.match(draft,/via_workbench_build.*"id":"aabbccddee1122","revision":42,"modelInputHash":"hash"/);
+  vm.runInNewContext("db.handoff='draft-token';click('handoff')",context);
+  const bound=element('#modal').innerHTML.replaceAll('&quot;','"');
+  assert.match(bound,/via_workbench_status\(\{"handoff":"draft-token"\}\)/);
+  assert.match(bound,/revisionScope=task/);
+  assert.match(bound,/via_workbench_build.*"id":"aabbccddee1122","revision":1,"modelInputHash":"hash"/);
   console.log('ok')
 });
 """)
@@ -90,7 +308,7 @@ setImmediate(()=>{
     def test_j13_connector_selects_port_and_hands_off_without_reclassification(self):
         self.check_client(r"""
 context.location.search='?agent=dsh&draft=1';
-context.window.parent={};
+context.window.parent={postMessage(){}};
 context.window.addEventListener=()=>{};
 context.boards.handoff=()=>'J13 · 连接器';
 for(const file of ['web/model-inputs.js','web/app.js'])
@@ -143,6 +361,70 @@ setImmediate(()=>{
 
     def test_single_case_automation_draft(self):
         self.check_client("const embedded=true;\n" + AUTO_CHECK)
+
+    def test_geometry_explanation_uses_functional_pad_without_new_input(self):
+        self.check_client(r"""
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(()=>{
+  const settings={values:{'最小铜间距':4,'调整 NFP':'是','NFP 最大直径':15,'NFP 直径步长':.5}};
+  context.settings=settings;
+  vm.runInNewContext('t={phase:2};c=settings',context);
+  context.click('values');
+  const html=element('#modal').innerHTML;
+  assert.match(html,/NFP 最小直径[^]*功能 Pad 外径[^]*15 mil[^]*0.5 mil/);
+  assert.match(html,/同一层不同网络[^]*6 \+ 4 = 10 mil/);
+  assert.doesNotMatch(html,/minDiameterMil|name="padDiameterMil"|undefined/);
+  console.log('ok')
+});
+""")
+
+    def test_direction_banner_and_job_use_bound_version_not_previous_advice(self):
+        self.check_client(r"""
+Object.assign(context.boards,{taskLabel:t=>t.name,origin:()=>''});
+context.window.viaDag=()=>'';
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(()=>{
+  const run=script=>vm.runInNewContext(script,context);
+  const render=()=>run('frame()');
+  run(`
+    const last={number:1,version:'T01',direction:'回退至旧基线',decision:'更新保留版'};
+    t={id:'case-A',phase:4,mode:'active',name:'测试',signed:'V0',frozen:'原配置',
+       frozenValues:{'最大试调轮数':5,'最小铜间距':4},steps:[],checks:[],history:[],
+       trial:[],rounds:[last],best:last,resumeVersion:'T01',used:1,direction:last.direction};
+    c={values:{'最小铜间距':99}};
+    const ctx={active:false,baseVersion:'T01',direction:''};
+    db={task:t,tasks:[t],dag:{current:'trial',trialContext:ctx,nodes:[{id:'trial',phase:4,steps:[]}]}};
+  `);
+  assert.match(render(),/下一步出发版[^]*T01/);
+  assert.doesNotMatch(render(),/回退至旧基线|99 mil/);
+  assert.match(render(),/最小铜间距[^]*4 mil/);
+  context.click('decisions');
+  assert.match(element('#modal').innerHTML,/登记时建议[^]*回退至旧基线/);
+  element('#modal').close();
+  run("ctx.direction='手工 <方向>'");
+  assert.match(render(),/指定方向 · 手工 &lt;方向&gt;/);
+  run("t.trial=['选择 L4'];Object.assign(ctx,{active:true,direction:t.trial[0]})");
+  assert.match(render(),/本轮试调 · 从 T01 出发 · 选择 L4/);
+  run(`
+    t.trial.push('核对预览','保存回读');
+    t.intent={intentId:'plan',version:'T02',baseVersion:'T01'};
+    t.resumeVersion='其他版本';
+    Object.assign(ctx,{version:'T02',geometry:'L4 <实测> · Anti-pad 半径 9 → 10 mil'});
+  `);
+  for(const submitted of [false,true]){
+    if(submitted)run("t.submission={...t.intent,jobId:'job-2'};t.intent=null");
+    const html=render();
+    assert.match(html,/本轮试调 · T01 → T02 · L4 &lt;实测&gt; · Anti-pad 半径 9 → 10 mil/);
+    assert.match(html,/本轮出发版[^]*T01[^]*本轮出发版[^]*T01/);
+    assert.doesNotMatch(html,/回退至旧基线|其他版本|下一步出发版|<实测>/);
+  }
+  run("delete t.submission.baseVersion;ctx.baseVersion=null");
+  assert.match(render(),/出发版未记录 → T02/);
+  assert.doesNotMatch(render(),/本轮试调 · T01|其他版本/);
+  assert.equal(requests.length,0);
+  console.log('ok')
+});
+""")
 
     def test_release_local_interruption_without_handoff_or_resubmission(self):
         self.check_client(r"""
@@ -242,8 +524,9 @@ const a={...task,id:'case-A',revision:3,p:'TX0_P'},b={...task,id:'case-B',revisi
 const state={revision:50,cases:[a,b,{...task,id:'case-C',revision:9,owner:'<worker>'}]};
 const requests=[];
 const context={
-  document:{querySelector:element,querySelectorAll:()=>[],body:element('body'),addEventListener(){}},
-  location:{search:''},window:{scrollTo(){}},URLSearchParams,boards:{home:()=>'',details:()=>''},
+  document:{querySelector:s=>['#mi-root','#diagram'].includes(s)?null:element(s),querySelectorAll:()=>[],body:element('body'),addEventListener(){}},
+  location:{search:''},window:{scrollTo(){}},URLSearchParams,AbortController,
+  boards:{home:()=>'',details:()=>'',headline:()=>'',next:()=>'',bind(){}},
   setInterval(){},setTimeout(){},clearTimeout(){},
   async fetch(path,options){
     if(path==='api/action'){
@@ -274,6 +557,7 @@ vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
 setImmediate(()=>{
   const run=script=>vm.runInNewContext(script,context);
   const page=()=>run('renderPage()'),modal=element('#modal'),click=context.click;
+  if(embedded)assert.equal(messages.shift()?.msg.type,'hfss-via-location');
   const open=op=>{modal.close();click(op);assert.ok(modal.open);return modal.innerHTML};
   run(`
     t={id:'case-A',phase:3,mode:'active',name:'case-A',signed:'rev1',frozen:'config-A',

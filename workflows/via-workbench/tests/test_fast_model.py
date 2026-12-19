@@ -43,6 +43,7 @@ class FastModelTests(unittest.TestCase):
             trace=dict(mode="existing", impedanceOhm="95", reference="L2", trim="keep")))
         self.assertTrue(self.state["nativePlan"]["available"], self.state["nativePlan"])
         self.task = self.state["task"]
+        self.case_rev = next(x["revision"] for x in self.state["cases"] if x["id"] == self.task["id"])
         self.args = (8770, self.task["id"], self.state["revision"], self.task["modelInputHash"])
 
     def api(self, port, body=None):
@@ -153,6 +154,8 @@ class FastModelTests(unittest.TestCase):
         with patch.object(fast.sync, "call", self.api), patch.object(fast, "build", self.fake_build):
             result = fast.run(*self.args)
             self.assertEqual(result["revision"], self.args[2] + 1)
+            self.assertEqual(result["caseRevision"], self.case_rev + 1)
+            self.assertEqual(json.loads(Path(result["report"]).read_bytes())["buildCaseRevision"], self.case_rev)
             with self.assertRaises(ValueError):
                 fast.run(*self.args)
         t = self.wb.state()["task"]
@@ -224,8 +227,20 @@ class FastModelTests(unittest.TestCase):
         self.assertEqual(signed["verification"], "native")
         self.assertEqual(signed["sha256"], t["sha256"])
 
+    def test_dsh_binding_rejects_mixed_claim_stale_target_and_rollback(self):
+        case_rev = self.case_rev
+        with patch.object(fast.sync, "call", self.api), patch.object(fast, "_admitted_build") as admitted:
+            with self.assertRaisesRegex(ValueError, "混用"):
+                fast.run(*self.args, claim_key="a"*64, case_revision=case_rev)
+            with self.assertRaisesRegex(ValueError, "版本已改变"):
+                fast.run(self.args[0], self.args[1], self.args[2] + 1, self.args[3], case_revision=case_rev)
+            self.act("note", detail="同一任务已变更，输入摘要不变")
+            with self.assertRaisesRegex(ValueError, "版本已改变"):
+                fast.run(*self.args, case_revision=case_rev)
+            admitted.assert_not_called()
+
     def test_change_during_run_and_bad_readback_do_not_commit(self):
-        for issue in ("revision", "partial", "validate", "solve", "digest", "corrupt", "input"):
+        for issue in ("revision", "partial", "validate", "solve", "digest", "corrupt", "input", "rebind"):
             with self.subTest(issue=issue):
                 def build(t, out, mark):
                     data = self.fake_build(t, out, mark)
@@ -238,13 +253,17 @@ class FastModelTests(unittest.TestCase):
                     return data
 
                 def api(port, body=None):
-                    if body and issue == "revision":
+                    if not body or body["action"] != "builtModel":
+                        return self.api(port, body)
+                    if issue in ("revision", "rebind"):
                         self.act("note", detail="任务变化")
-                    if body and issue == "input":
+                    if issue == "rebind":
+                        body["buildCaseRevision"] += 1  # 不允许只改请求中的版本复用旧报告。
+                    if issue == "input":
                         body["modelInputHash"] = "a" * 64
-                    if body and issue == "digest":
+                    if issue == "digest":
                         body["reportSha256"] = "b" * 64
-                    if body and issue == "corrupt":
+                    if issue == "corrupt":
                         (self.folder / "modeling" / body["run"] / "Initial.aedt").write_text("changed")
                     return self.api(port, body)
 

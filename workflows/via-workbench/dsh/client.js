@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
     const id = "via-workbench";
     const title = "过孔优化";
     const api = "/api/hfss-via";
-    const shellVersion = "2.1.5";
+    const shellVersion = "2.1.7";
 
     function ViaIcon() {
       return h("svg", {
@@ -32,10 +32,24 @@ window.__ModuleLoader__.load({
       }, h(ViaIcon), title);
     }
 
+    // Only a display location is restored. The chat key stays in this renderer.
+    const views = new Map();
+    function recall(key) {
+      try { return window.sessionStorage.getItem(key) || ""; }
+      catch { return views.get(key) || ""; }
+    }
+    function remember(key, selection) {
+      if (typeof selection !== "string" || !/^(?:home|(?:board|task)\/[A-Za-z0-9_-]{1,80})$/.test(selection)) return;
+      try { window.sessionStorage.setItem(key, selection); }
+      catch { views.set(key, selection); }
+    }
+
     function Workbench({ appendDraft, sessionKey }) {
       const frame = React.useRef(null);
       const [attempt, retry] = React.useReducer(n => n + 1, 0);
       const [status, update] = React.useState(null);
+      const [page, showPage] = React.useState(null);
+      const viewKey = "hfss-via:view:" + (sessionKey ? "chat:" + sessionKey : "panel");
       React.useEffect(() => {
         const controller = new AbortController();
         let next;
@@ -65,9 +79,10 @@ window.__ModuleLoader__.load({
           const target = frame.current?.contentWindow;
           if (!target || event.origin !== location.origin || event.source !== target) return;
           if (event.data?.type === "hfss-via-location") {
-            const { headline, detail } = event.data;
+            const { headline, detail, selection } = event.data;
             if (typeof headline === "string" && typeof detail === "string") {
-              update(s => s?.running ? { ...s, summary: { ...s.summary, dag: { headline, detail } } } : s);
+              remember(viewKey, selection);
+              showPage({ viewKey, attempt, headline, detail });
             }
             return;
           }
@@ -87,9 +102,10 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
-      }, [appendDraft]);
+      }, [appendDraft, viewKey, attempt]);
 
-      const dag = status?.summary?.dag;
+      // /status describes the shared service. Only this iframe knows its task.
+      const dag = page?.viewKey === viewKey && page.attempt === attempt ? page : null;
       if (!status?.running) {
         return h("div", { style: { padding: 24, lineHeight: 1.7, overflowWrap: "anywhere" } },
           h("strong", null, title + " · v" + shellVersion),
@@ -113,6 +129,7 @@ window.__ModuleLoader__.load({
       }, "DSH 页面和插件版本不一致，请完全退出 DSH 后重新打开。"),
       h("iframe", {
         key: sessionKey, ref: frame, title: "过孔优化工作台",
+        "data-via-selection": recall(viewKey),
         src: api + "/ui/?agent=dsh&shell=" + shellVersion + "&retry=" + attempt + (appendDraft ? "&draft=1" : ""),
         style: { border: 0, width: "100%", minHeight: 0, flex: 1, background: "#f3f6f8" }
       }));

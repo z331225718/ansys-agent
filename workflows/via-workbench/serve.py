@@ -124,6 +124,43 @@ def _folder_dialog():
         window.destroy()
 
 
+class SelectedWorkbench(Workbench):
+    """单次请求的显示位置或已交接任务，不持久化窗口或会话。"""
+    def __init__(self, source, selection, *, target=None):
+        self.root, self.file, self.project_root = source.root, source.file, source.project_root
+        self.selection, self.target = selection, target
+
+    def read(self):
+        db = super().read()
+        self.original = db["current"], db["boardId"]
+        if self.selection == "current":
+            self.previous = self.original
+            return db
+        kind, _, ident = self.selection.partition("/")
+        task = db["tasks"].get(ident) if kind == "task" else None
+        if self.target and (not task or task["id"] != self.target):
+            raise ValueError("原任务不存在，已停止，请核对原任务编号")
+        db["current"] = task["id"] if task else None
+        db["boardId"] = task.get("boardId") if task else (
+            ident if kind == "board" and ident in db["boards"] else None)
+        self.previous = db["current"], db["boardId"]
+        return db
+
+    def _save_records(self, db):
+        # 背景写入不得把正在查看 B 的用户拉回 A。仅显式导航或创建改变默认位置。
+        selected = db["current"], db["boardId"]
+        task, board = self.original
+        if selected == self.previous or self.target:
+            saved = dict(db, current=task if task in db["tasks"] else None,
+                         boardId=board if board in db["boards"] else None)
+        else:
+            saved = db
+        super()._save_records(saved)
+        if selected != self.previous:
+            self.selection = ("task/" + selected[0] if selected[0] else
+                              "board/" + selected[1] if selected[1] else "home")
+
+
 class WorkbenchServer(ThreadingHTTPServer):
     # On Windows, SO_REUSEADDR could let two processes bind the same port.
     allow_reuse_address = False
@@ -187,10 +224,31 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.lock, record_lock(self.server.workbench.root):
             workbench = self.server.workbench
             try:
+                target = self.headers.get("X-Via-Task")
+                selection = self.headers.get("X-Via-Selection")
+                if target:
+                    if (not getattr(self.server, "dsh", False) or not self._from_panel()
+                            or not re.fullmatch(r"[0-9a-f]{14}", target)
+                            or (body is None and not compact)):
+                        raise ValueError("请从原 DSH 任务交接核对状态")
+                    workbench = SelectedWorkbench(workbench, "task/" + target, target=target)
+                elif selection:
+                    if not re.fullmatch(r"current|home|(?:board|task)/[A-Za-z0-9_-]{1,80}", selection):
+                        raise ValueError("显示位置无效，请重新选择任务")
+                    workbench = SelectedWorkbench(workbench, selection)
+                    workbench.task_drafts = getattr(self.server, "dsh", False)
+                    version = self.headers.get("X-Via-Revision")
+                    if version is not None:
+                        if not re.fullmatch(r"[0-9]{1,16}", version):
+                            raise ValueError("页面任务版本无效，请刷新")
+                        workbench.view_revision = int(version)
                 state = workbench.state() if body is None else workbench.act(body)
                 if compact:
                     from sync import summary
                     state = summary(state)
+                    if target:
+                        state["workspaceRevision"] = state["revision"]
+                        state["revision"] = state["caseRevision"]
                 elif isinstance(state.get("queue"), dict):
                     state["queue"]["runner"] = self.server.runner.status()
             except ValueError as exc:
