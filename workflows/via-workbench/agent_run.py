@@ -238,6 +238,7 @@ def next_action(wb, t, tasks=None):
                     candidates=str(Path(t["directory"]) / "candidates"),
                     remaining=t["frozenValues"]["最大试调轮数"] - t["used"],
                     detail="以本次 baseVersion 和 baseEntry 为准，历史建议不决定出发版。复制独立候选到 candidates/<新版号>/，仅在新副本按配置改一项并回读 Validate。"
+                           "结合分段回损、同窗 Diff1 TDR、前轮响应和本层几何余量，自主选择 Anti-pad 半径或 NFP 直径，无固定步长。说明调整量和依据。"
                            "gapMil 为改后同层异网铜边最小净距。NFP 由你从目标工程读取功能 Pad 外径 padDiameterMil，作为初值和下限，不让用户填。"
                            "登记 autoTrial 带 autoRunId,baseVersion,version,entry(绝对路径),direction,preview,detail,"
                            "kind(antiPad/nfp),layer,bridge,beforeMil,afterMil,limitMil,gapMil,netChanged=true,"

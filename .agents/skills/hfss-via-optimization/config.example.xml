@@ -17,11 +17,12 @@
   <geometry minCopperGapMil="">
     <!-- enabled 可填 true 或 false。至少启用一种调整。
          racetrack 为跑道形，circles 为双圆形。Anti-pad 按半径调整。
-         auto 按实际版图计算，填正数只会收紧上限。 -->
-    <antiPad enabled="true" shape="racetrack" maxRadiusMil="auto" stepMil="1"/>
+         auto 按实际版图计算，填正数只会收紧上限。
+         Agent 根据回损、TDR 和本层几何余量自主决定每轮调整量。 -->
+    <antiPad enabled="true" shape="racetrack" maxRadiusMil="auto"/>
     <!-- 必填 3　启用 NFP 时填最大直径 maxDiameterMil。最小直径和首次加盘直径
-         均取目标信号孔的功能 Pad 外径，无需填写。上限和步长按直径计算，单位 mil。 -->
-    <nfp enabled="true" maxDiameterMil="" stepMil="0.5"/>
+         均取目标信号孔的功能 Pad 外径，无需填写。最大直径单位为 mil。 -->
+    <nfp enabled="true" maxDiameterMil=""/>
   </geometry>
 
   <!-- TDR 目标阻抗、允许偏差百分数和实际扫频上限。5 表示 ±5%。 -->

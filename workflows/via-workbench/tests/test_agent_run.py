@@ -101,6 +101,28 @@ class AutoTests(unittest.TestCase):
                     netChanged=True, validated=True, readback="合成回读与校验")
         return act(self.wb, "autoTrial", **dict(args, **override))
 
+    def test_legacy_active_job_survives_upgrade_and_next_trial_is_not_quantized(self):
+        self.start()
+        self.dispatch()
+        db = self.wb.read()
+        task = db["tasks"][self.ident]
+        for field in ("policy", "frozenValues"):
+            task[field].update({"Anti-pad 半径步长": 1, "NFP 直径步长": .5})
+        self.wb.write(db)
+        self.wb = workflow.Workbench(self.root)
+        info = self.info()
+        for key in ("submission", "frozen", "frozenHash", "used"):
+            self.assertEqual(info[key], task[key])
+        self.assertFalse(any("步长" in k for k in info["frozenValues"]))
+        self.assertFalse(any("步长" in k for k in self.wb.read()["tasks"][self.ident]["policy"]))
+        s = act(self.wb, "autoRecord", **self.measurements())
+        self.assertIn("自主选择", s["autoNext"]["detail"])
+        self.trial(afterMil=8.0375)
+        self.assertEqual(self.info()["intent"]["adjustment"]["afterMil"], 8.0375)
+        self.dispatch()
+        s = act(self.wb, "autoRecord", **self.measurements(.5))
+        self.assertEqual((s["task"]["phase"], s["task"]["used"], len(self.client.jobs)), (5, 1, 2))
+
     def test_baseline_trial_archive_without_manual_events(self):
         self.assertIn("负差为改善", self.wb.state()["baselinePlan"]["prompt"])
         self.assertIn("越小越好", self.wb.state()["baselinePlan"]["queuePrompt"])

@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**2.1.7 · 多任务交接与状态回写**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.7.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**2.1.8 · 自主选择调整量**　[下载 2.1.8 离线包](downloads/HFSS-Via-Workbench-2.1.8.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+Agent 根据分段回损、Diff1 TDR 和本层几何余量[自主选择每轮的 Anti-pad 半径或 NFP 直径](workflows/via-workbench/README.md#自主选择调整量)。旧 XML 中的 `stepMil` 自动忽略，无需改动在途任务的配置文件。功能 Pad 直径下限、铜间距、尺寸上限和试调预算继续生效。
+
+**2.1.7 · 多任务交接与状态回写**　[下载 2.1.7 离线包](downloads/HFSS-Via-Workbench-2.1.7.zip?raw=true)
 
 交给 DSH 后可以切到其他任务或新建任务。建模排队、Validate、自动优化和回执都[跟随原任务](workflows/via-workbench/README.md#多任务交接与状态回写)。本版一并包含[本轮出发版和几何约束](workflows/via-workbench/README.md#本轮出发版和几何约束)，NFP 下限取功能 Pad 外径。
 

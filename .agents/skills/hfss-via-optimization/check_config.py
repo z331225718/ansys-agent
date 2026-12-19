@@ -26,10 +26,8 @@ FIELDS = {
     "调整 Anti-pad": (GEOMETRY, "geometry.antiPad", "enabled"),
     "开窗形状": (GEOMETRY, "geometry.antiPad", "shape"),
     ANTIPAD_LIMIT: (GEOMETRY, "geometry.antiPad", "maxRadiusMil"),
-    "Anti-pad 半径步长": (GEOMETRY, "geometry.antiPad", "stepMil"),
     "调整 NFP": (GEOMETRY, "geometry.nfp", "enabled"),
     "NFP 最大直径": (GEOMETRY, "geometry.nfp", "maxDiameterMil"),
-    "NFP 直径步长": (GEOMETRY, "geometry.nfp", "stepMil"),
     "最小铜间距": (GEOMETRY, "geometry", "minCopperGapMil"),
     "目标差分阻抗": (TDR, "tdr", "targetOhm"),
     "TDR 允许偏差": (TDR, "tdr", "tolerancePct"),
@@ -76,7 +74,8 @@ def parse_xml(data):
         raise ValueError("根节点应为 viaOptimization，请核对是否选成叠层 XML")
     if root.get("version") != "1":
         raise ValueError('viaOptimization 需要 version="1"')
-    allowed = {"": {"version"}}
+    # 旧 XML 的几何步长只在原节点接受，不进入有效值、优化决策或新快照。
+    allowed = {"": {"version"}, "geometry.antiPad": {"stepMil"}, "geometry.nfp": {"stepMil"}}
     for _, node, key in FIELDS.values():
         allowed.setdefault(node, set()).add(key)
     nodes = {}
@@ -155,12 +154,8 @@ def validate(nodes):
     for left, right in [("起始频率", "分界频率"), ("分界频率", "截止频率")]:
         if left in values and right in values and values[left] >= values[right]:
             issue(right, "须大于" + left)
-    for left, right in [
-        ("截止频率", "扫频上限"), ("Anti-pad 半径步长", ANTIPAD_LIMIT),
-        ("NFP 直径步长", "NFP 最大直径"),
-    ]:
-        if left in values and right in values and values[right] != AUTO and values[left] > values[right]:
-            issue(left, "不得超过" + right)
+    if "截止频率" in values and "扫频上限" in values and values["截止频率"] > values["扫频上限"]:
+        issue("截止频率", "不得超过扫频上限")
     if values.get("调整 Anti-pad") == values.get("调整 NFP") == "否":
         issue("调整 NFP", "请与 geometry.antiPad.enabled 至少启用一项")
     return values, errors
@@ -198,7 +193,17 @@ def snapshot(run_dir, values, *, xml=None):
         previous = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])["id"]
         if not re.fullmatch("[0-9a-f]{64}", previous):
             raise ValueError("上次配置记录编号无效")
-    old = json.loads((folder / f"{previous}.json").read_bytes()) if previous else {}
+    old = {}
+    if previous:
+        raw = (folder / f"{previous}.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest() != previous:
+            raise ValueError("上次配置快照内容与编号不一致")
+        old = json.loads(raw)
+        if not isinstance(old, dict):
+            raise ValueError("上次配置快照内容无效")
+        # 有效约束未变时沿用已签收的版本，原始快照仍按原字节校验。
+        if {k: v for k, v in old.items() if k not in ("Anti-pad 半径步长", "NFP 直径步长")} == values:
+            digest = previous
     changed = [k for k in FIELDS if old.get(k) != values.get(k)] if previous else []
     affects = [msg for group, msg in IMPACTS.items() if any(FIELDS[k][0] == group for k in changed)]
     xml_hash = archive_xml(run_dir, xml) if xml is not None else None

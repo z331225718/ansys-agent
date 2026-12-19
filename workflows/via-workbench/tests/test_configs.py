@@ -37,6 +37,42 @@ class ConfigTests(unittest.TestCase):
         self.external = self.model.with_name("config.xml")
         self.history = self.task / "config-history"
 
+    def test_step_is_ignored_only_on_legacy_geometry_nodes(self):
+        self.assertNotIn(b"stepMil", configs.template_path().read_bytes())
+        expected = configs.import_config(self.task, "config.xml", config_xml())["values"]
+        root = ET.fromstring(config_xml())
+        root.find("geometry/antiPad").set("stepMil", "obsolete")
+        root.find("geometry/nfp").set("stepMil", "100")
+        data = ET.tostring(root)
+        old = configs.import_config(self.task, "config.xml", data)
+        self.assertTrue(old["ready"])
+        self.assertEqual(old["values"], expected)
+        self.assertFalse(any("步长" in k for k in expected))
+        for node, key in (("geometry", "stepMil"), ("geometry/nfp", "stepMill")):
+            invalid = ET.fromstring(data)
+            invalid.find(node).set(key, "1")
+            with self.assertRaisesRegex(ValueError, "未知属性"):
+                configs.import_config(self.task, "config.xml", ET.tostring(invalid))
+
+    def test_legacy_snapshot_keeps_original_id_and_bytes_until_effective_change(self):
+        root = ET.fromstring(config_xml())
+        root.find("geometry/antiPad").set("stepMil", "1")
+        root.find("geometry/nfp").set("stepMil", "0.5")
+        data = ET.tostring(root)
+        c = configs.import_config(self.task, "config.xml", data)
+        legacy = dict(c["values"], **{"Anti-pad 半径步长": 1, "NFP 直径步长": .5})
+        path = Path(configs._checker.snapshot(self.task, legacy, xml=data)["path"])
+        original = {p.name: p.read_bytes() for p in self.history.iterdir()}
+        for check in (configs.inspect_config, configs.freeze_config):
+            result = check(self.task)
+            self.assertEqual((result["snapshot"], result["changed"], result["values"]), (path.stem, [], c["values"]))
+        self.assertEqual(original, {p.name: p.read_bytes() for p in self.history.iterdir()})
+        self.assertEqual(self.local.read_bytes(), data)
+        self.local.write_bytes(config_xml(limit_db=-18))
+        changed = configs.freeze_config(self.task)
+        self.assertNotEqual(changed["snapshot"], path.stem)
+        self.assertEqual(changed["changed"], ["主频段门限"])
+
     def test_missing_only_previews_example(self):
         initial = configs.inspect_config(self.task, self.model)
         self.assertEqual(configs.freeze_config(self.task), initial)

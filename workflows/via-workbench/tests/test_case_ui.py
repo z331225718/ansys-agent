@@ -366,12 +366,13 @@ setImmediate(()=>{
         self.check_client(r"""
 vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
 setImmediate(()=>{
-  const settings={values:{'最小铜间距':4,'调整 NFP':'是','NFP 最大直径':15,'NFP 直径步长':.5}};
+  const settings={values:{'最小铜间距':4,'Anti-pad 半径步长':1,'调整 NFP':'是','NFP 最大直径':15,'NFP 直径步长':.5}};
   context.settings=settings;
   vm.runInNewContext('t={phase:2};c=settings',context);
   context.click('values');
   const html=element('#modal').innerHTML;
-  assert.match(html,/NFP 最小直径[^]*功能 Pad 外径[^]*15 mil[^]*0.5 mil/);
+  assert.match(html,/NFP 最小直径[^]*功能 Pad 外径[^]*15 mil[^]*每轮调整量[^]*自主选择/);
+  assert.doesNotMatch(html,/半径步长|直径步长|0\.5 mil/);
   assert.match(html,/同一层不同网络[^]*6 \+ 4 = 10 mil/);
   assert.doesNotMatch(html,/minDiameterMil|name="padDiameterMil"|undefined/);
   console.log('ok')

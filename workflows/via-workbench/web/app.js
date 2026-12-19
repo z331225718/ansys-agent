@@ -738,7 +738,8 @@ function geometryHelp(open=false){
     <summary>最小铜间距量哪里？NFP 最小直径是多少？</summary>
     <p><b>最小铜间距</b>　量同一层不同网络之间最近的两条铜边。比如 NFP 外缘到 GND 铺铜边缘。单位为 mil。</p>
     <p><b>Anti-pad 开窗</b>　量窗内信号铜边到周围参考铜边。若同心圆 Pad 直径 12 mil，最小间距 4 mil，则开窗半径至少 6 + 4 = 10 mil。扩大开窗还要保护邻孔、走线和剩余铜桥。</p>
-    <p><b>NFP 非功能焊盘</b>　最小直径和首次加盘直径都取该信号孔的功能 Pad 外径。最大直径还受本层净距限制。这里的步长按直径计算。</p>
+    <p><b>NFP 非功能焊盘</b>　最小直径和首次加盘直径都取该信号孔的功能 Pad 外径。最大直径还受本层净距限制。</p>
+    <p><b>每轮调整量</b>　Agent 根据分段回损、Diff1 TDR 和本层可用空间，自主选择开窗半径或 NFP 直径。</p>
     <p>P/N 孔心距、上下层距离和同网铜桥宽度分别核对。</p>
   </details>`
 }
@@ -1284,6 +1285,7 @@ function click(op,button){
     return chooser.click()
   }
   if(op==='values')return box(c.preview?'模板示例值 · 未确认':'配置字段',Object.entries(c.values).map(([k,v])=>{
+    if(k==='Anti-pad 半径步长'||k==='NFP 直径步长')return '';
     const unit=k.includes('频率')||k==='扫频上限'?' GHz':k.endsWith('门限')?' dB':k==='目标差分阻抗'?' Ω':
       /直径|半径|铜间距/.test(k)&&Number.isFinite(v)?' mil':'';
     const item=pair(k,k==='TDR 允许偏差'?Number((v*100).toPrecision(15))+' %':String(v)+unit);

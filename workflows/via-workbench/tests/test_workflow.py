@@ -35,7 +35,7 @@ class WorkflowTests(unittest.TestCase):
             "起始频率": 0, "分界频率": 28, "截止频率": 56,
             "主频段门限": -16, "主频段比较符": "≤", "高频段门限": -12, "高频段比较符": "<",
             "最大试调轮数": 5, "回退等待轮数": 2,
-            "调整 Anti-pad": "是", "Anti-pad 最大半径": "自动", "Anti-pad 半径步长": 1,
+            "调整 Anti-pad": "是", "Anti-pad 最大半径": "自动",
             "开窗形状": "跑道形", "最小铜间距": 4, "调整 NFP": "否",
             "目标差分阻抗": 90, "TDR 允许偏差": .05,
         }
@@ -546,7 +546,7 @@ class WorkflowTests(unittest.TestCase):
                         dict(readback="TBD"), dict(layer=""), dict(afterMil=8),
                         dict(limitMil=8), dict(gapMil=3.99), dict(beforeMil=-1),
                         dict(afterMil=11, limitMil=12), dict(beforeMil=11, limitMil=12),
-                        dict(afterMil=9.5), dict(gapMil=True), dict(limitMil=float("inf")),
+                        dict(gapMil=True), dict(limitMil=float("inf")),
                         dict(afterMil=float("nan")), dict(beforeMil=0)):
             with self.subTest(changes=changes):
                 self.reject("step", detail="不能跳过几何校验", **self.readback(**changes))
@@ -557,18 +557,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(valid["adjustment"]["bridge"])
         self.assertEqual(self.prepare("R2")["adjustment"], valid["adjustment"])
 
-    def test_nfp_diameter_step_and_limit_from_frozen_config(self):
-        self.configure(**{"调整 Anti-pad": "否", "调整 NFP": "是", "NFP 最大直径": 12,
-                          "NFP 直径步长": .1})
+    def test_nfp_diameter_is_free_within_pad_and_frozen_limits(self):
+        self.configure(**{"调整 Anti-pad": "否", "调整 NFP": "是", "NFP 最大直径": 12})
         self.baseline()
         self.trial(2)
         self.reject("step", detail="禁用项", **self.readback())
-        nfp = self.readback(kind="nfp", beforeMil=11.8, afterMil=11.9, limitMil=13,
-                            readback="L2 重开直径 11.9 mil，核实新增实铜与孔壁连通和 Validate")
-        for changes in (dict(afterMil=12.1), dict(afterMil=11.95), dict(bridge=True)):
+        nfp = self.readback(kind="nfp", beforeMil=11.8, afterMil=11.953, limitMil=13, padDiameterMil=11,
+                            readback="L2 重开直径 11.953 mil，核实新增实铜与孔壁连通和 Validate")
+        for changes in (dict(afterMil=12.1), dict(afterMil=10.99), dict(limitMil=11.95), dict(bridge=True)):
             self.reject("step", detail="不合规 NFP", **dict(nfp, **changes))
-        self.act("step", detail="NFP 直径增大 0.1 mil", **nfp)
-        self.assertEqual(self.submit("R2")["submission"]["adjustment"]["kind"], "nfp")
+        self.act("step", detail="NFP 直径增大 0.153 mil", **nfp)
+        self.assertEqual(self.submit("R2")["submission"]["adjustment"]["afterMil"], 11.953)
 
     def test_intent_needs_positive_reconciliation_across_pause_restart_and_switch(self):
         old = self.baseline()

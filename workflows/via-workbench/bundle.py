@@ -34,7 +34,7 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     dag.py web/dag.js web/dag.css
     dsh/README.md dsh/package.json dsh/cordis.patch.yml dsh/client.js dsh/index.js
     dsh/install.py dsh/test_install.py dsh/test_host.mjs
-    tests/test_boards.py tests/test_project_paths.py tests/test_board_jobs.py tests/test_board_native.py
+    tests/test_boards.py tests/test_project_paths.py tests/test_board_jobs.py tests/test_board_native.py tests/test_radius_limit.py
     tests/test_handoff.py tests/test_scoring.py tests/test_server.py tests/test_workflow.py tests/test_configs.py tests/test_dag.py""".split()
 SKILLS = {
     "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
@@ -45,6 +45,8 @@ SKILLS = {
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**2.1.8 · [自主选择调整量](workflows/via-workbench/README.md#自主选择调整量)**　Agent 依据回损、TDR 和几何余量选择 Anti-pad 半径或 NFP 直径。旧 XML 中的几何步长自动忽略，无需重新配置。
 
 **2.1.7 · [多任务交接与状态回写](workflows/via-workbench/README.md#多任务交接与状态回写)**　交接后可切页和新建任务。建模和自动优化回执写回原任务，切回原任务可查看进度。升级后重新生成待发送的草稿，在途作业先核对原单。
 

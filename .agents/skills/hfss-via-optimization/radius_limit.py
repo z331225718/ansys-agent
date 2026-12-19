@@ -12,7 +12,7 @@ def _number(value, name, *, positive=False):
         raise ValueError(f"{name} 必须为有限数字")
     if positive and value <= 0:
         raise ValueError(f"{name} 必须大于 0")
-    # 保留十进制输入，避免恰好达到上限时少算一步。
+    # 原尺寸、净距和上限按十进制比较。
     return Decimal(str(value))
 
 
@@ -70,7 +70,7 @@ def calculate(data):
     if a == b:
         raise ValueError("P/N 孔心不能重合")
     current = _number(data.get("current"), "current", positive=True)
-    step = _number(data.get("step"), "step", positive=True)
+    # 兼容旧 JSON，忽略其中的 step。
     obstacles = data.get("obstacles")
     if not isinstance(obstacles, list) or not obstacles:
         raise ValueError("obstacles 需要至少一个限制对象")
@@ -97,9 +97,9 @@ def calculate(data):
         source = "手工上限" if limit < geometry_limit else "几何净限"
         reason = f"原半径超出{source}，不自动缩小"
     else:
-        reachable = current + ((limit - current) // step) * step
-        if reachable == current:
-            reason = "剩余空间不足一个步长"
+        reachable = limit
+        if limit == current:
+            reason = "已达半径上限，不能继续外扩"
     return dict(objects=objects, geometry_limit=float(geometry_limit), limit=float(limit),
                 reachable=float(reachable) if reachable is not None else None, reason=reason)
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import base64
 from datetime import datetime
-from fractions import Fraction
 from functools import lru_cache
 import hashlib
 import json
@@ -163,6 +162,11 @@ def project_model(value, project_root):
 
 def migrate_task(t):
     """按旧版日志补齐续调和周期标识，保留原始判定和实际提交次数。"""
+    # 只更新工作台使用的约束，不改冻结版本号、XML 摘要和历史快照。
+    for field in ("frozenValues", "policy"):
+        values = t.get(field) or {}
+        values.pop("Anti-pad 半径步长", None)
+        values.pop("NFP 直径步长", None)
     t["systemName"] = _system_name(t)
     t.setdefault("nameVersion", 0)
     if not t.get("name"):
@@ -258,11 +262,6 @@ def adjustment(body, values):
     limit = result["limitMil"] if cap == "自动" else min(result["limitMil"], cap)
     require(max(before, after) <= limit, f"{name} {size}超过实测或配置上限")
     require(result["gapMil"] >= values["最小铜间距"], "实测铜间距小于配置要求")
-    # 用输入十进制值核对步长，避免二进制浮点余数误拒 0.1 mil 等合法调整。
-    step = values[name + " " + size + "步长"]
-    if before:
-        require((Fraction(str(after)) - Fraction(str(before))) % Fraction(str(step)) == 0,
-                f"{name} {size}变化须为配置步长 {step} mil 的整数倍")
     return result
 
 
