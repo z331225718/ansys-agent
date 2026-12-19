@@ -47,6 +47,8 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
+**2.1.11 · [建模优先与预算实时生效](workflows/via-workbench/README.md#建模优先与预算实时生效)**　求解申报的 CPU / 内存峰值不再阻挡建模；并发数与许可仍共享，求解继续按全部申报核对。修改本机预算即时用于后续准入且不终止在途作业。升级请更新桌面插件并重启 DSH，保留原记录目录与账本。
+
 **2.1.10 · 修复工作台加载卡在读取记录**　扩大本机服务 TCP 监听队列并优化 Windows 锁退避，DSH 代理对只读 `GET` 瞬时建连错误做短重试，iframe 脚本未完成启动时自动重连一次并给出提示。升级请更新桌面插件并重启 DSH，保留原记录目录。
 
 **2.1.9 · [入口低阻与双层开窗](workflows/via-workbench/README.md#入口低阻与双层开窗)**　优先处理 BGA 或 Bump 下方两层，再检查走线 Pad 两侧。两层分别回读，一起求解只计一轮。使用队列时请一并[升级 JobQueue 主控](workflows/via-workbench/JOBQUEUE.md#工作台回执与旧作业)。

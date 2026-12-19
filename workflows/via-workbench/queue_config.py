@@ -208,7 +208,7 @@ def _encode(value):
     return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def save(root, db, body):
+def save(root, db, body, *, scheduler_running=False):
     """由工作台持记录锁调用。此入口只更改配置，不派发或授权任务。"""
     before = _files(root)
     config, token, clear = _form(body, before)
@@ -220,10 +220,13 @@ def save(root, db, body):
     old = _view(root, before)
     change_config = config != old["config"]
     change_policy = policy != old["policy"] or old["invalidPolicy"]
-    if change_config or change_policy:
+    if scheduler_running:
+        require(not change_config and not token and not clear,
+                "请先停止本机优化调度，等待当前轮询结束后再保存；本机并发预算可单独调整")
+    if change_config:
         require(not any(not j.get("closed") for j in db.get("queueJobs", {}).values())
                 and not any(not p.get("settled") for p in db.get("optimizations", {}).values()),
-                "仍有未收尾作业或优化授权，请先收尾。可单独更新当前服务器的令牌。")
+                "仍有未收尾作业或优化授权，请先收尾。可单独更新当前服务器的令牌或调整本机并发预算。")
 
     updates = {}
     if token:

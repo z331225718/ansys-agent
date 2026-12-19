@@ -73,8 +73,7 @@ class CapacityTests(unittest.TestCase):
             capacity.recover_build(self.root, waiting["key"], waiting["id"], confirmed_stopped=True)
 
     def test_shared_costs_and_each_limit(self):
-        for field, value, label in (("cores", 5, "CPU"), ("memoryGB", 15, "内存"), ("licenses", 1, "许可"),
-                                    ("solve", 1, "求解并发"), ("build", 1, "建模并发")):
+        for field, value, label in (("licenses", 1, "许可"), ("solve", 1, "求解并发"), ("build", 1, "建模并发")):
             with self.subTest(field=field):
                 self.configure(limits={field: value})
                 first = "build" if field == "build" else "solve"
@@ -90,7 +89,40 @@ class CapacityTests(unittest.TestCase):
                 self.assertTrue(capacity.acquire(self.root, "second", "two", kind))
                 capacity.release(self.root, "second")
 
-    def test_config_pinned_and_same_key_never_counted_twice(self):
+    def test_solve_declaration_does_not_block_interactive_build(self):
+        self.configure(limits={"cores": 64, "memoryGB": 1381, "licenses": 2},
+                       solve={"cores": 64, "memoryGB": 1381, "licenses": 1})
+        self.assertTrue(capacity.acquire(self.root, "solve-a", "a", "solve"))
+        self.assertTrue(capacity.acquire(self.root, "build-b", "b", "build"))
+        info = capacity.snapshot(self.root)
+        self.assertTrue(all(row["state"] == "active" for row in info["entries"]))
+        self.assertEqual((info["used"]["solve"], info["used"]["build"], info["used"]["licenses"]), (1, 1, 2))
+        self.assertEqual(info["used"]["cores"], 66)  # 申报合计仍如实展示
+        self.assertEqual(info["used"]["memoryGB"], 1385)
+        # 同类建模互斥、求解按全部在途申报核对的传统限制仍保持不变。
+        self.assertFalse(capacity.acquire(self.root, "build-b2", "b2", "build"))
+        self.assertFalse(capacity.acquire(self.root, "solve-a2", "a2", "solve"))
+
+    def test_solve_waits_for_build_and_shared_license(self):
+        self.configure(limits={"cores": 64, "memoryGB": 1381, "licenses": 2},
+                       solve={"cores": 64, "memoryGB": 1381, "licenses": 1})
+        self.assertTrue(capacity.acquire(self.root, "build-b", "b", "build"))
+        self.assertFalse(capacity.acquire(self.root, "solve-a", "a", "solve"))
+        waiting = next(row for row in capacity.snapshot(self.root)["entries"] if row["key"] == "solve-a")
+        self.assertEqual(waiting["state"], "waiting")
+        self.assertIn("CPU", waiting["reason"])
+        self.assertIn("内存", waiting["reason"])
+        capacity.release(self.root, "build-b")
+        self.assertTrue(capacity.acquire(self.root, "solve-a", "a", "solve"))
+
+        # 许可仍跨类共享，内存和 CPU 申报不阻挡建模不代表可超额申请独占许可。
+        self.configure(limits={"cores": 64, "memoryGB": 1381, "licenses": 1},
+                       solve={"cores": 64, "memoryGB": 1381, "licenses": 1})
+        self.assertFalse(capacity.acquire(self.root, "build-b", "b", "build"))
+        waiting = next(row for row in capacity.snapshot(self.root)["entries"] if row["key"] == "build-b")
+        self.assertEqual(waiting["reason"], "等待许可 1/1")
+
+    def test_policy_edits_apply_live_and_same_key_never_counted_twice(self):
         other = self.root / "other"
         other.mkdir()
         self.assertEqual(capacity.snapshot(other)["entries"], [])
@@ -102,14 +134,26 @@ class CapacityTests(unittest.TestCase):
             capacity.acquire(self.root, "solve-a", "b", "solve")
         with self.assertRaises(ValueError):
             capacity.acquire(self.root, "solve-a", "a", "build")
+        # 在途期间可以改预算；下一次快照、reason 和新申请立即按新预算计算。
         self.configure(limits={"licenses": 4})
-        self.assertEqual(capacity.demand(self.root, "solve")["licenses"], 2)
-        self.assertFalse(capacity.acquire(self.root, "build-b", "b", "build"))
+        self.assertEqual(capacity.demand(self.root, "solve")["licenses"], 1)
+        self.assertEqual(capacity.snapshot(self.root)["limits"]["licenses"], 4)
+        self.assertTrue(capacity.acquire(self.root, "build-b", "b", "build"))
         self.assertTrue(capacity.acquire(other, "build-b", "b", "build"))
-        for key in ("solve-a", "build-b", "build-b"):
+        for key in ("solve-a", "build-b"):
             capacity.release(self.root, key)
         self.assertEqual(capacity.snapshot(self.root)["limits"]["licenses"], 4)
         self.assertEqual(capacity.demand(self.root, "solve")["licenses"], 1)
+
+    def test_policy_can_be_edited_while_rows_active(self):
+        self.configure(limits={"licenses": 1}, solve={"licenses": 1})
+        self.assertTrue(capacity.acquire(self.root, "solve-a", "a", "solve"))
+        with capacity.edit_policy(self.root):
+            pass  # 不应再因存在占用或排队而拒绝进入写事务。
+        self.configure(limits={"licenses": 2}, solve={"licenses": 1})
+        self.assertTrue(capacity.acquire(self.root, "build-b", "b", "build"))
+        self.assertEqual({row["key"] for row in capacity.snapshot(self.root)["entries"]},
+                         {"solve-a", "build-b"})
 
     def test_invalid_policy_is_not_silently_accepted(self):
         for config in ({"license": 3}, {"limits": {"memoryGb": 10}}, {"build": {"cores": True}},

@@ -253,7 +253,8 @@ function updateQueue(){
   const offsets=['#queue-reservations','#queue-jobs'].map(id=>[id,$(id)?.scrollTop]);
   $('#queue-info').innerHTML=`
     ${q.error?`<div class="case-error" role="alert">${esc(q.error)}</div>`:''}
-    <section><h2>本机资源 <small>已用 / 工作台预算</small></h2>
+    <section><h2>本机资源 <small>申报合计 / 工作台预算</small></h2>
+      <p>CPU、内存按同类核算，求解申报峰值不阻挡建模；并发数与许可跨类共享。预算修改即时生效。</p>
       ${waiting?'<p>按申请时间编号，资源满足后可执行。</p>':''}
       ${reservations?`<ul id="queue-reservations">${reservations}</ul>`:!q.error?'<p>暂无占用或排队任务</p>':''}</section>
     <section><h2>JobQueue <small>只读${jobs.length>live?' · 含最近结束的 '+(jobs.length-live)+' 项':''}</small></h2>

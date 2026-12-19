@@ -307,9 +307,10 @@ class Handler(BaseHTTPRequestHandler):
                     if op == "queueConfigRead":
                         result = dict(read(wb.root), runner=host.runner.status())
                     elif op == "queueConfigSave":
-                        if host.runner.status()["state"] in ("running", "stopping"):
-                            raise ValueError("请先停止本机优化调度，等待当前轮询结束后再保存")
-                        result = dict(save(wb.root, wb.read(), body), runner=host.runner.status())
+                        runner = host.runner.status()
+                        result = dict(save(wb.root, wb.read(), body,
+                                           scheduler_running=runner["state"] in ("running", "stopping")),
+                                      runner=runner)
                     elif op == "queueConfigStart":
                         data = read(wb.root)
                         if (not data["configured"] or not data["tokenSaved"] or body.get("confirm") is not True

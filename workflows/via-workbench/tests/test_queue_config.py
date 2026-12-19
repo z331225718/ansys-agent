@@ -160,15 +160,19 @@ class QueueConfigTests(unittest.TestCase):
                 self.save(self.form(OTHER))
             body = self.form()
             body["policy"]["limits"]["build"] = 1
-            with self.assertRaisesRegex(ValueError, "收尾"):
-                self.save(body)
+            # 修改本机并发预算即时生效，不因 JobQueue 在途作业或未结算优化计划被拒绝。
+            self.assertEqual(self.save(body)["policy"]["limits"]["build"], 1)
+            self.assertEqual(cfg.read(self.root)["policy"]["limits"]["build"], 1)
             self.save(self.form(clearToken=True))
         self.db = dict(optimizations={"a": dict(settled=True)}, queueJobs={"b": dict(closed=True)})
         cfg.capacity.acquire(self.root, "build-test", "a", "build")
-        with self.assertRaisesRegex(ValueError, "排队"):
-            self.save(body)
+        body = self.form()
+        body["policy"]["limits"]["solve"] = 1
+        saved = self.save(body)
+        self.assertEqual(saved["policy"]["limits"]["solve"], 1)
+        self.assertEqual(cfg.capacity.snapshot(self.root)["limits"]["solve"], 1)
         cfg.capacity.release(self.root, "build-test")
-        self.assertEqual(self.save(body)["policy"]["limits"]["build"], 1)
+        self.assertEqual(cfg.capacity.snapshot(self.root)["limits"]["solve"], 1)
 
     def test_failed_write_rolls_back_earlier_files(self):
         self.config.write_text(json.dumps({"server": SERVER}))
@@ -187,6 +191,18 @@ class QueueConfigTests(unittest.TestCase):
             self.save(body)
         self.assertEqual(cfg.stamp(self.root), before)
         self.assertFalse(self.vault.exists())
+
+    def test_policy_only_save_while_runner_active_and_other_changes_still_blocked(self):
+        self.save(self.form())
+        body = self.form()
+        body.pop("token", None)
+        body["policy"]["limits"]["solve"] = 1
+        saved = cfg.save(self.root, self.db, body, scheduler_running=True)
+        self.assertEqual(saved["policy"]["limits"]["solve"], 1)
+        with self.assertRaisesRegex(ValueError, "停止本机优化调度"):
+            cfg.save(self.root, self.db, self.form(OTHER), scheduler_running=True)
+        with self.assertRaisesRegex(ValueError, "停止本机优化调度"):
+            cfg.save(self.root, self.db, dict(self.form(), token="new-token"), scheduler_running=True)
 
     def test_hard_link_rejected(self):
         try:

@@ -78,10 +78,8 @@ def _rows(db):
 
 @contextmanager
 def edit_policy(root):
-    """与跨进程申请容量串行，确保检查后到配置落盘前没有新占用。"""
+    """与跨进程申请容量串行，确保预算文件切换时没有并发准入判断。"""
     with _transaction(root, write=True) as db:
-        if _rows(db):
-            raise ValueError("资源正在使用或排队，请等当前批次收尾后修改配额")
         yield
 
 
@@ -102,17 +100,37 @@ def _reason(kind, used, policy):
     return "等待" + "、".join(exceeded) if exceeded else ""
 
 
+def _charged(kind, rows, policy):
+    """本次申请按实际会被哪种已申报占用阻挡来核算。
+
+    建模是短时交互操作，求解行申报的 CPU、内存峰值不阻挡建模；
+    求解仍核算全部在途建模与求解的申报量。并发数与许可证跨类共享。
+    """
+    used = dict.fromkeys(LABELS, 0)
+    for row in rows:
+        if not row["active"]:
+            continue
+        other = row["kind"]
+        if other == kind:
+            used[kind] += 1
+        if other == kind or (kind == "solve" and other == "build"):
+            for field in ("cores", "memoryGB"):
+                used[field] += policy[other][field]
+        used["licenses"] += policy[other]["licenses"]
+    return used
+
+
 def snapshot(root: Path):
     with _transaction(root) as db:
         rows = _rows(db)
-        # 首个请求将整套配额固定到本批最后一项退出，不能按新权重重算在途作业。
-        policy = json.loads(rows[0]["policy"]) if rows else _policy(root)
+        # 预算修改实时生效；在途行保留原编号与申报类别，不因改配额被终止。
+        policy = _policy(root)
     used = _usage(rows, policy)
     entries = []
     for row in rows:
         active = bool(row["active"])
         kind = row["kind"]
-        reason = "" if active else _reason(kind, used, policy) or "容量可用，等待再次检查"
+        reason = "" if active else _reason(kind, _charged(kind, rows, policy), policy) or "容量可用，等待再次检查"
         if kind == "build":
             try:
                 present = running(row["worker"])
@@ -148,8 +166,8 @@ def acquire(root: Path, key: str, ident: str, kind: str) -> bool:
                 return True
         elif kind == "build" and any(r["kind"] == kind and r["id"] == ident for r in rows):
             raise ValueError("该任务已有建模占位，请先核对原批次")
-        policy = json.loads(rows[0]["policy"]) if rows else _policy(root)
-        active = not _reason(kind, _usage(rows, policy), policy)
+        policy = _policy(root)
+        active = not _reason(kind, _charged(kind, rows, policy), policy)
         if not old:
             db.execute("""INSERT INTO jobs(key,id,kind,active,policy,created,worker)
                           VALUES(?,?,?,?,?,?,?)""",

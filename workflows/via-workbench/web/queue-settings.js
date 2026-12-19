@@ -12,7 +12,7 @@ const queueSettings=(()=>{
       <div class="jq-grid two">${field('建模并发','limits.build',limits.build)}${field('求解并发','limits.solve',limits.solve)}</div>
       ${[['limits','总容量',limits],['build','单项建模',build],['solve','单项求解',solve]].map(([group,label,row])=>
         `<div class="jq-grid">${dimensions.map(([key,name])=>field(label+' · '+name,group+'.'+key,row[key])).join('')}</div>`).join('')}
-      <p>两类任务共用总容量。这里限制本机派发数量，服务器仍会按节点资源调度。</p>
+      <p>建模优先：CPU、内存申报按同类核算，求解的申报峰值不阻挡建模；并发数与许可跨类共享，求解仍按在途建模与求解申报核算。修改预算即时用于后续准入，不终止在途作业。</p>
     </details>`
   }
   function contents(data){
@@ -97,10 +97,11 @@ const queueSettings=(()=>{
     };
     function controls(){
       const active=running(runner);
-      submit.disabled=working||testing||active;
+      submit.disabled=working||testing;
       test.disabled=working||testing||!!el('clearToken')?.checked;
+      // 调度运行中仍可改本机并发预算；预算即时生效且不打断当前轮询。
       for(const input of form.querySelectorAll('.jq-section:not(#jq-scheduler) input,.jq-section select'))
-        input.disabled=working||active;
+        input.disabled=working||(active&&!input.closest('.jq-budget'));
       secret.disabled=working||active||!!el('clearToken')?.checked;
       if(el('clearToken'))el('clearToken').disabled=working||active||!!secret.value;
       find('#jq-transport').hidden=!/^http:\/\//i.test(el('server').value);
@@ -188,7 +189,7 @@ const queueSettings=(()=>{
     };
     scheduler();
     current={form,save:async()=>{
-      if(working||testing||running(runner))return;
+      if(working||testing)return;
       const body=values(form);
       if(body.token&&!data.vaultAvailable)return message('当前系统不能加密保存令牌，请清空令牌后再保存。',true);
       working=busy=true;controls();
