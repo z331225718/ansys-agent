@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
     const id = "via-workbench";
     const title = "过孔优化";
     const api = "/api/hfss-via";
-    const shellVersion = "2.1.9";
+    const shellVersion = "2.1.10";
 
     function ViaIcon() {
       return h("svg", {
@@ -34,6 +34,15 @@ window.__ModuleLoader__.load({
 
     // Only a display location is restored. The chat key stays in this renderer.
     const views = new Map();
+    const bootStates = new WeakMap();
+    function bootStateFor(ref) {
+      let state = bootStates.get(ref);
+      if (!state) {
+        state = { booted: false, autoRetried: false, timer: null };
+        bootStates.set(ref, state);
+      }
+      return state;
+    }
     function recall(key) {
       try { return window.sessionStorage.getItem(key) || ""; }
       catch { return views.get(key) || ""; }
@@ -46,10 +55,30 @@ window.__ModuleLoader__.load({
 
     function Workbench({ appendDraft, sessionKey }) {
       const frame = React.useRef(null);
+      const boot = bootStateFor(frame);
       const [attempt, retry] = React.useReducer(n => n + 1, 0);
       const [status, update] = React.useState(null);
       const [page, showPage] = React.useState(null);
+      const [bootFailed, setBootFailed] = React.useState(false);
       const viewKey = "hfss-via:view:" + (sessionKey ? "chat:" + sessionKey : "panel");
+      function stopBootWatch() {
+        if (boot.timer != null && typeof clearTimeout === "function") clearTimeout(boot.timer);
+        boot.timer = null;
+      }
+      function manualRetry() {
+        boot.autoRetried = false;
+        setBootFailed(false);
+        retry();
+      }
+      React.useEffect(() => {
+        boot.autoRetried = false;
+      }, [sessionKey]);
+      React.useEffect(() => {
+        boot.booted = false;
+        setBootFailed(false);
+        stopBootWatch();
+        return stopBootWatch;
+      }, [attempt, sessionKey]);
       React.useEffect(() => {
         const controller = new AbortController();
         let next;
@@ -79,6 +108,9 @@ window.__ModuleLoader__.load({
           const target = frame.current?.contentWindow;
           if (!target || event.origin !== location.origin || event.source !== target) return;
           if (event.data?.type === "hfss-via-location") {
+            boot.booted = true;
+            stopBootWatch();
+            setBootFailed(false);
             const { headline, detail, selection } = event.data;
             if (typeof headline === "string" && typeof detail === "string") {
               remember(viewKey, selection);
@@ -104,13 +136,43 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener("message", onMessage);
       }, [appendDraft, viewKey, attempt]);
 
+      function checkBooted() {
+        if (boot.booted) return true;
+        try {
+          if (frame.current?.contentWindow?.__viaBooted) {
+            boot.booted = true;
+            return true;
+          }
+        } catch { /* ignore cross-origin or disposed frame */ }
+        return false;
+      }
+
+      function onFrameLoad() {
+        stopBootWatch();
+        if (checkBooted()) {
+          setBootFailed(false);
+          return;
+        }
+        if (typeof setTimeout !== "function") return;
+        // All deferred scripts run before iframe load; if app.js never booted, retry once.
+        boot.timer = setTimeout(() => {
+          if (checkBooted()) return;
+          if (!boot.autoRetried) {
+            boot.autoRetried = true;
+            retry();
+          } else {
+            setBootFailed(true);
+          }
+        }, 1500);
+      }
+
       // /status describes the shared service. Only this iframe knows its task.
       const dag = page?.viewKey === viewKey && page.attempt === attempt ? page : null;
       if (!status?.running) {
         return h("div", { style: { padding: 24, lineHeight: 1.7, overflowWrap: "anywhere" } },
           h("strong", null, title + " · v" + shellVersion),
           h("p", { role: "status" }, status?.error || "正在连接本机工作台…"),
-          status?.error && h("button", { type: "button", style: actionStyle, onClick: retry }, "重试"));
+          status?.error && h("button", { type: "button", style: actionStyle, onClick: manualRetry }, "重试"));
       }
       return h("div", {
         style: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0,
@@ -123,12 +185,15 @@ window.__ModuleLoader__.load({
       h("span", {
         title: dag?.detail || "", style: { flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }
       }, dag?.headline || "本机工作台"),
-      h("button", { type: "button", style: actionStyle, onClick: retry }, "重新连接")),
+      h("button", { type: "button", style: actionStyle, onClick: manualRetry }, "重新连接")),
       status.hostVersion!==shellVersion&&h("div", {
         role: "alert", style: { padding: "6px 12px", fontSize: 12, color: "#805200", background: "#fff5dd" }
       }, "DSH 页面和插件版本不一致，请完全退出 DSH 后重新打开。"),
+      bootFailed&&h("div", {
+        role: "alert", style: { padding: "6px 12px", fontSize: 12, color: "#805200", background: "#fff5dd" }
+      }, "工作台页面脚本未完成加载，请点击右上角「重新连接」或重启 DSH。"),
       h("iframe", {
-        key: sessionKey, ref: frame, title: "过孔优化工作台",
+        key: sessionKey, ref: frame, title: "过孔优化工作台", onLoad: onFrameLoad,
         "data-via-selection": recall(viewKey),
         src: api + "/ui/?agent=dsh&shell=" + shellVersion + "&retry=" + attempt + (appendDraft ? "&draft=1" : ""),
         style: { border: 0, width: "100%", minHeight: 0, flex: 1, background: "#f3f6f8" }

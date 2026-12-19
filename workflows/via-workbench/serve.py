@@ -10,6 +10,7 @@ import re
 import secrets
 import sys
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -78,8 +79,19 @@ def record_lock(root: Path):
     with (root / ".workbench.lock").open("a+b") as lease:
         if sys.platform == "win32":
             import msvcrt
-            lease.seek(0)
-            msvcrt.locking(lease.fileno(), msvcrt.LK_LOCK, 1)
+            # LK_LOCK sleeps a full second on every collision. Poll briefly instead.
+            deadline = time.monotonic() + 12.0
+            pause = 0.01
+            while True:
+                lease.seek(0)
+                try:
+                    msvcrt.locking(lease.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(pause)
+                    pause = min(pause * 1.5, 0.1)
         else:
             import fcntl
             fcntl.flock(lease, fcntl.LOCK_EX)
@@ -164,6 +176,8 @@ class SelectedWorkbench(Workbench):
 class WorkbenchServer(ThreadingHTTPServer):
     # On Windows, SO_REUSEADDR could let two processes bind the same port.
     allow_reuse_address = False
+    # index.html fetches 13+ assets concurrently; CPython's default backlog (5) drops SYNs on Windows.
+    request_queue_size = 128
     workbench: Workbench
 
     def __init__(self, port: int):

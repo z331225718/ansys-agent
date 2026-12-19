@@ -26,7 +26,7 @@ const btn=(id,txt,ic='',cls='')=>`<button type="button" data-action="${id}" clas
 const tag=(txt,c='')=>`<span class="tag ${c}">${esc(txt)}</span>`;
 const pair=(key,v)=>`<div class="pair"><span>${esc(key)}</span><strong>${esc(v===0?0:v||'—')}</strong></div>`;
 const head=(title,right='')=>`<div class="head"><h2>${title}</h2>${right}</div>`;
-let db,t,c,busy=false,toastTimer;
+let db,t,c,busy=false,rendered=false,toastTimer;
 const modal=$('#modal');
 let disconnected=false,watching=false,refreshOnReturn=false;
 // The view follows this window, independently of work dispatched to an Agent.
@@ -127,7 +127,7 @@ async function request(action=null,fields={},success=''){
       disconnected=true;
       return notify('任务状态已保存，列表刷新失败。请刷新核对，勿重复提交。')
     }
-    if(!db)return recovery('无法读取本机工作记录',err);
+    if(!db||!rendered)return recovery('无法读取本机工作记录',err);
     notify(err.message)
   }finally{busy=false}
 }
@@ -654,7 +654,7 @@ function stageStatus(){
   return ['第 '+(t.steps.length+1)+' / 7 步','等待审模',c.ready?'待确认':c.preview?'待导入配置':'有待补项','待跑基线','已用 '+t.used+' 轮'][currentNode().phase]
 }
 function render(){
-  try{renderFrame();return true}
+  try{renderFrame();rendered=true;return true}
   catch(err){recovery('工作台页面显示失败',err);return false}
 }
 function renderFrame(){
@@ -1474,6 +1474,7 @@ if(canDraft)window.addEventListener('message',e=>{
   if(e.data.ok)modal.close();
   notify(e.data.ok?'已追加到当前草稿，请核对后发送。':'当前对话不支持追加，请复制指令。');
 });
+window.__viaBooted=true;
 inspectBuild();
 setInterval(()=>{if(!document.hidden)inspectBuild()},30000);
 setInterval(watch,5000);

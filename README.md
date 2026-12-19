@@ -1,5 +1,9 @@
 # HFSS 3D Layout 过孔优化工作台
 
+**2.1.10 · 修复页面加载卡在读取记录**　[下载 2.1.10 离线包](downloads/HFSS-Via-Workbench-2.1.10.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+扩大本机工作台 TCP 监听队列并优化 Windows 文件锁退避，DSH 代理层对只读 `GET` 瞬时建连拒绝做短重试，并在 iframe 脚本未完成启动时自动重连一次与显式提示，修复打开或刷新工作台偶发卡在「正在读取本机工作记录…」的问题。请同步更新桌面插件并重启 DSH，保留原记录目录。
+
 **2.1.9 · 入口低阻与双层开窗**　[下载 2.1.9 离线包](downloads/HFSS-Via-Workbench-2.1.9.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
 
 [入口低阻优先处理 BGA 或 Bump 下方两层](workflows/via-workbench/README.md#入口低阻与双层开窗)，其次检查走线 Pad 上下相邻层。联合开窗逐层回读，一次求解计一轮。远端仿真请同步升级 [JobQueue](https://github.com/z331225718/jobqueue)，详见[队列回执与旧作业](workflows/via-workbench/JOBQUEUE.md#工作台回执与旧作业)。

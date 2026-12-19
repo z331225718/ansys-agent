@@ -23,6 +23,7 @@ const assets = new Set(["/", "/index.html", "/style.css", "/app.js", "/dag.css",
 const autoActions = new Set(["autoStart", "autoTrial", "autoRecord", "autoFinish"]);
 const actions = new Set(["note", "step", "prepare", "submit", "record", "abort", ...autoActions]);
 const limit = 6 * 1024 * 1024;
+const transientReadErrors = new Set(["ECONNREFUSED", "ECONNRESET", "EPIPE"]);
 
 function localRequest(port, path, data, signal,hostKey,{selection,target,viewRevision}={}) {
   return new Promise((resolve, reject) => {
@@ -194,7 +195,19 @@ export function service(spec) {
     return opening;
   }
   async function call(path, data, signal,scope) {
-    return localRequest(await start(),path,data,signal,hostKey,scope);
+    // Only retry read-only GETs on transient loopback socket refusals/resets. Never replay POST writes.
+    const maxAttempts = data ? 1 : 4;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await localRequest(await start(),path,data,signal,hostKey,scope);
+      } catch (error) {
+        if (data || closed || !port || signal?.aborted || attempt + 1 >= maxAttempts ||
+            !transientReadErrors.has(error?.code)) {
+          throw error;
+        }
+        await delay(30 * (attempt + 1), undefined, {signal});
+      }
+    }
   }
   async function summary(signal,target) {
     const response=await call("/api/summary",undefined,signal,{target});

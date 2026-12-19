@@ -288,6 +288,19 @@ class ServerTests(unittest.TestCase):
             serve.Workbench.assert_not_called()
             browser.assert_not_called()
 
+    def test_concurrent_asset_burst_does_not_drop_connections(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.assertGreaterEqual(serve.WorkbenchServer.request_queue_size, 64)
+        paths = [
+            "/", "/style.css", "/geometry.css", "/dag.css", "/boards.css", "/model-inputs.css",
+            "/queue-settings.css", "/geometry.js", "/dag.js", "/boards.js", "/model-inputs.js",
+            "/queue-settings.js", "/report.js", "/app.js", "/api/state", "/api/version",
+        ] * 2
+        with ThreadPoolExecutor(max_workers=len(paths)) as pool:
+            statuses = list(pool.map(lambda p: self.request(p)[0], paths))
+        self.assertEqual(statuses, [200] * len(paths))
+
 
 if __name__ == "__main__":
     unittest.main()

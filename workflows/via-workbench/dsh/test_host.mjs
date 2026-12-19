@@ -858,6 +858,13 @@ test("loopback panel filters routes and embeds only same-origin UI", async t => 
   assert.equal((await send("/ui/app.js?v="+info.ui)).status,200);
   assert.equal((await send("/ui/dag.css")).status,200);
   assert.equal((await send("/ui/boards.css")).status,200);
+  const burstPaths = [
+    "/ui/", "/ui/style.css", "/ui/geometry.css", "/ui/dag.css", "/ui/boards.css", "/ui/model-inputs.css",
+    "/ui/queue-settings.css", "/ui/geometry.js", "/ui/dag.js", "/ui/boards.js", "/ui/model-inputs.js",
+    "/ui/queue-settings.js", "/ui/report.js", "/ui/app.js", "/ui/api/state", "/ui/api/version"
+  ];
+  const burst = await Promise.all([...burstPaths, ...burstPaths].map(p => send(p)));
+  assert.deepEqual(burst.map(r => r.status), Array(burstPaths.length * 2).fill(200));
   assert.equal((await send("/ui/model-inputs.js")).status,200);
   assert.equal((await send("/ui/model-inputs.css")).status,200);
   assert.equal((await send("/ui/boards.js")).status,200);
