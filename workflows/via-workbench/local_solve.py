@@ -81,7 +81,7 @@ def _write(rec, row, **fields):
     row.update(fields, updated=time.time())
     with tempfile.NamedTemporaryFile(dir=rec.parent, delete=False) as f:
         f.write(json.dumps(row, ensure_ascii=False, allow_nan=False).encode("utf-8"))
-    Path(f.name).replace(rec)
+    workflow.replace_record(Path(f.name), rec)
 
 
 def _read(wb, task, event):
@@ -136,6 +136,59 @@ def _view(row):
                 and not capacity.running(pid)) or elapsed > (86400 if row["step"] == "求解" else 600)):
             view.update(state="UNKNOWN", step="进程退出或阶段超时，请核对本机回执与日志，禁止重发")
     return view
+
+
+def interruption(wb, db, task):
+    """仅供工作台展示及点击时重新检查。UNKNOWN 可能只是超时，必须查实际进程。"""
+    event = task.get("submission")
+    run = task.get("automation") or {}
+    if not event or run.get("mode") != "local" or task["phase"] not in (3, 4):
+        return None
+    ident = task["id"]
+    plan = db.get("optimizations", {}).get(ident) or {}
+    if (case_control.holder(db, ident) or plan.get("state") not in (None, "completed", "failed")
+            or not plan.get("settled", True) or run.get("state") not in ("running", "paused", "interrupted")
+            or event.get("localReceiptHash") or event.get("baselineQueue")):
+        return None
+    try:
+        _current(wb, db, ident, event["intentId"])
+        last = task["attempts"][-1]
+        if (last["status"] != "submitted" or last["jobId"] != event["jobId"]
+                or event["cycleId"] != task["cycleId"] or event["roundStart"] != task["roundStart"]
+                or event["number"] != (0 if task["phase"] == 3 else task["used"])
+                or event["snapshot"] != task["frozen"] or event["frozenHash"] != task["frozenHash"]):
+            return None
+        row = _read(wb, task, event)
+        if row["state"] not in ("RUNNING", "UNKNOWN", "FAILED"):
+            return None
+        # solve 名额登记的 PID 是短命令。实际 worker 和 AEDT 的 PID 在本机回执中。
+        worker, desktop = row["workerPid"], row.get("desktopPid")
+        if type(worker) is not int or capacity.running(worker):
+            return None
+        if desktop is not None and (type(desktop) is not int or capacity.running(desktop)):
+            return None
+        if desktop is None and row["step"] not in ("启动工作进程", "复制工程", "启动核验进程", "核对原单"):
+            return None  # 进入原生阶段后缺少桌面 PID，无法确认桌面已退出。
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError, OverflowError):
+        return None
+    reason = "求解进程已退出" if desktop is None else "求解进程和 AEDT 均已退出"
+    reason += "，回执仍为 RUNNING" if row["state"] == "RUNNING" else "，回执为 " + row["state"]
+    return dict(intentId=row["intentId"], jobId=row["jobId"], receiptHash=row["receiptHash"], reason=reason)
+
+
+def release_interrupted(wb, db, task, body):
+    """调用方持工作台记录锁。解除只结束本次记账，不取消作业、不清锁、不改旧回执。"""
+    info = interruption(wb, db, task)
+    require(info and all(body.get(k) == info[k] for k in ("intentId", "jobId", "receiptHash")),
+            "当前作业或回执已变化，或进程未确认退出。请刷新后核对原单")
+    detail = f"一键解除中断 · {info['jobId']} · {info['reason']}。保留原单文件和已用预算。"
+    task["automation"]["state"] = "interrupted"
+    task["mode"] = "active"
+    wb.change(task, {"detail": detail}, "abort")
+    task["attempts"][-1]["interruptedReceiptHash"] = info["receiptHash"]
+    with capacity.release_local_solve(wb.root, info["jobId"], task["id"]):
+        db["revision"] += 1
+        wb.write(db)
 
 
 def _log_tail(log):

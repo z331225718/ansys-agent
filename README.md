@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**2.1.2 · 本机扫频取数与原单复核**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.2.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**2.1.3 · 一键解除中断**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.3.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+本机求解进程和 AEDT 已退出，工作台仍显示作业在途时，可以在基线或试调页面点[一键解除中断](workflows/via-workbench/README.md#一键解除中断)。工作台会释放该作业的名额，保留原文件、配置和已用预算，不会自动重投。若要找回已有结果，请先核对原单。
+
+**2.1.2 · 本机扫频取数与原单复核**　[下载 2.1.2 离线包](downloads/HFSS-Via-Workbench-2.1.2.zip?raw=true)
 
 如果 2.1.1 核验时报「未返回可核对的 Freq 频率轴」，保留原单、失败回执和日志。升级后按[原单复核步骤](workflows/via-workbench/README.md#本机原单核验)检查指定扫频的四端口数据。符合条件的旧单可复核一次，不重新求解。
 

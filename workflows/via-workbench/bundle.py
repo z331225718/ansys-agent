@@ -46,6 +46,8 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
+**2.1.3 · [一键解除中断](workflows/via-workbench/README.md#一键解除中断)**　确认本机求解进程已退出后，点一次即可收尾旧单、释放求解名额。原文件与预算保留，不自动重投。需要找回结果时，请先核对原单。
+
 **2.1.2 · [复核旧版 Freq 取数失败](workflows/via-workbench/README.md#本机原单核验)**　保留原单、两次失败回执和日志。升级后仅当原单返回 canReprobe=true 时追加一次 --reprobe。工作台优先验证指定扫频的四端口数据，复核不会重新求解。
 
 **2.1.1 · [本机原单核验](workflows/via-workbench/README.md#本机原单核验)**　修复 PyAEDT 对 3D Layout 扫频状态的回读错误。遇到旧版 Setup3DLayout 缺少 post 时，可核验同一作业已保存的解，禁止重复求解。

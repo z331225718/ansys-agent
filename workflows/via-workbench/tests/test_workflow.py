@@ -52,6 +52,26 @@ class WorkflowTests(unittest.TestCase):
         digest = hashlib.sha256(json.dumps(self.values).encode()).hexdigest()
         self.config = dict(ready=True, hash=digest, snapshot="", values=self.values.copy())
 
+    def test_record_replace_retries_only_transient_windows_denials_and_is_bounded(self):
+        temp = Mock()
+        denied = PermissionError("busy")
+        denied.winerror = 5
+        with patch.object(workflow.time, "sleep") as sleep:
+            temp.replace.side_effect = [denied, denied, None]
+            workflow.replace_record(temp, self.wb.file)
+            self.assertEqual(temp.replace.call_count, 3)
+            self.assertEqual(sleep.call_count, 2)
+            temp.reset_mock()
+            temp.replace.side_effect = denied
+            with self.assertRaises(PermissionError):
+                workflow.replace_record(temp, self.wb.file)
+            self.assertEqual(temp.replace.call_count, 5)
+            temp.reset_mock()
+            temp.replace.side_effect = PermissionError("unrelated")
+            with self.assertRaises(PermissionError):
+                workflow.replace_record(temp, self.wb.file)
+            temp.replace.assert_called_once_with(self.wb.file)
+
     def freeze_config(self, *_, expected_hash):
         self.assertEqual(expected_hash, self.config["hash"])
         self.config["snapshot"] = self.config["hash"]

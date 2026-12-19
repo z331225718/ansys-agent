@@ -171,7 +171,7 @@ def _edges(nodes, imported, stop):
     return edges
 
 
-def project(task, config, phases, modeling, trial):
+def project(task, config, phases, modeling, trial, interruption=None):
     if not task:
         return None
     substeps = (modeling, ("审模通过或返工",), ("导入 XML", "核对参数", "确认配置"),
@@ -259,6 +259,10 @@ def project(task, config, phases, modeling, trial):
     if task["mode"] in ("paused", "manual") and focus != 5:
         status = task["mode"]
         detail = ("工作已暂停。" if status == "paused" else "工程师已接手。") + "恢复后再继续。" + detail
+    if interruption:
+        item["label"] = "本机求解中断"
+        headline = f"第 {number} 轮 · 本机求解中断"
+        detail = interruption["reason"] + "。可先核对原单，或一键解除中断。"
     return dict(current=current["id"], currentStep=item["id"], status=status,
                 headline=headline, detail=detail, round=number, nodes=nodes,
                 edges=_edges(nodes, imported, stop))

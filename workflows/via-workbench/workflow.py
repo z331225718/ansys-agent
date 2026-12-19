@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 import sys
 import tempfile
+import time
 import uuid
 
 import agent_run
@@ -39,6 +40,19 @@ TRIAL = ["判断方向", "方案预览", "修改与回读", "求解与取数", "
 
 def now():
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def replace_record(source, target):
+    """Windows 短暂占用时只重试同一个临时文件的原子替换，绝不重做业务操作。"""
+    for delay in (0.02, 0.05, 0.1, 0.2):
+        try:
+            source.replace(target)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+    source.replace(target)
 
 
 def log(t, title, details):
@@ -494,7 +508,7 @@ class Workbench:
         cases.reconcile(db, self.read() if self.file.exists() else {"tasks": {}})
         with tempfile.NamedTemporaryFile(dir=self.root,delete=False) as f:
             f.write(json.dumps(db,ensure_ascii=False,indent=2,allow_nan=False).encode("utf-8"))
-        Path(f.name).replace(self.file)
+        replace_record(Path(f.name), self.file)
 
     def locations(self, t):
         model = (Path(t["model"]) if t.get("local") and t["model"]
@@ -585,7 +599,11 @@ class Workbench:
                     if source and not plan["conductorLayers"] and not task.get("stackupFile"):
                         plan["conductorLayers"] = source.get("layers") or []
             task["stale"] = bool(task["frozen"] and (not c["ready"] or c["snapshot"] != task["frozen"]))
-        dag = project(task, c, PHASES, MODELING, TRIAL) if task else board_progress(board)
+        interruption = None
+        if not scoped and task and task.get("submission") and not task.get("storageError"):
+            import local_solve
+            interruption = local_solve.interruption(self, db, task)
+        dag = project(task, c, PHASES, MODELING, TRIAL, interruption) if task else board_progress(board)
         if (plan and task.get("modelInputHash") and task["mode"] == "active"
                 and (task["steps"] or not task.get("boardId"))
                 and STEP_IDS[0][len(task["steps"])] in plan["readyKeys"]):
@@ -620,6 +638,14 @@ class Workbench:
                 context["baselinePlan"] = agent_run.plan(self, db, task, owner)
             if task and task.get("automation"):
                 context["autoNext"] = agent_run.next_action(self, task, db["tasks"])
+            if interruption:
+                context["localInterruption"] = interruption
+                plan_info = context["baselinePlan"]
+                if plan_info.get("available"):
+                    plan_info.update(reason=interruption["reason"],
+                                     prompt="仅核对本机原单 " + interruption["jobId"] +
+                                     "。核对 autoNext.action=check 和 jobId，原样运行 argv 一次后报告回执与现有结果。"
+                                     "不派发、不求解、不登记、不修改。由工程师决定是否一键解除中断。")
         return dict(**context, resourceRoot=str(self.root.resolve()), owner=owner, task=task, config=c, modelPlan=plan,
                     nativePlan=native, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
                     canPickProjectPath=sys.platform == "win32",
@@ -839,6 +865,10 @@ class Workbench:
                     raise
                 warning = task_removal.finish(ticket) if ticket else None
                 return dict(self.state(), removalWarning=warning)
+            if op == "releaseInterrupted":
+                import local_solve
+                local_solve.release_interrupted(self, db, task, body)
+                return self.state()
             self.change(task, body, op, self.board_signal_count(db, task), db.get("boards", {}).get(task.get("boardId")))
         db["revision"] += 1
         self._save_action(db, task if op == "record" else None, body)

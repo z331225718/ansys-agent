@@ -222,6 +222,19 @@ class ServerTests(unittest.TestCase):
         self.workbench.state.assert_not_called()
         self.workbench.act.assert_not_called()
 
+    def test_release_interrupted_requires_workbench_panel_or_dsh_host(self):
+        body = b'{"action":"releaseInterrupted"}'
+        self.workbench.act.return_value = {"revision": 2}
+        panel = {"X-Via-Workbench": "1"}
+        self.assertEqual(self.request("/api/action", body)[0], 403)
+        self.assertEqual(self.request("/api/action", body, **panel, **{"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.workbench.act.assert_not_called()
+        self.assertEqual(self.request("/api/action", body, **panel)[0], 200)
+        self.server.dsh, self.server.host_key = True, "synthetic"
+        self.assertEqual(self.request("/api/action", body, **panel)[0], 403)
+        self.assertEqual(self.request("/api/action", body, **{"X-Via-Host": "synthetic"})[0], 200)
+        self.assertEqual(self.workbench.act.call_count, 2)
+
     def test_reject_invalid_actions_before_calling_workbench(self):
         for raw, headers, expected in (
             (b"{", {}, 400),

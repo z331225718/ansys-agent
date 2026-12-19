@@ -169,6 +169,8 @@ def summary(state):
         if state.get("autoNext") and t.get("automation", {}).get("state") != "interrupted":
             info.update(automation=t["automation"], autoNext=state["autoNext"], plotSources=state["plotSources"],
                         next=state["autoNext"]["detail"], configHint="单案自动流程仅按本次授权和原冻结配置继续。")
+        if state.get("localInterruption"):
+            info.update(next=state["dag"]["detail"], configHint="工程师可在工作台一键解除中断。不要代为接手、清锁或重投。")
     return info
 
 

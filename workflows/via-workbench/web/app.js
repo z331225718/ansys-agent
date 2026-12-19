@@ -554,7 +554,7 @@ function frame(){
     <div class="actions">${canBack()?btn('back','上一步','arrow'):''}${current===5?'':t.mode!=='active'?btn('resume','恢复工作','play','primary'):btn('pause','暂停','pause')+btn('manual','接手','user')}${btn('handoff','交给 '+agentName,'list','compactHandoff')}${btn('menu','更多','more')}</div></div>
     ${window.viaDag(db.dag,esc,icon,!t.boardId||t.steps.length>0)}
     ${versionSummary()}
-    ${t.mode!=='active'&&current!==5?`<div class="banner">${esc(stageStatus())}，恢复前只读。工作台不控制外部求解器。</div>`:''}
+    ${t.mode!=='active'&&current!==5&&!localInterruption()?`<div class="banner">${esc(stageStatus())}，恢复前只读。工作台不控制外部求解器。</div>`:''}
     ${t.direction?`<div class="banner">当前方向 · ${esc(t.direction)}</div>`:''}
     ${renderPage()}
     <section class="panel latest">${head('工作记录',btn('history','全部记录','clock','plain'))}${history(3)}</section>
@@ -564,6 +564,7 @@ function stageStatus(){
   if(t.phase===5)return '已归档';
   if(t.mode==='manual')return '工程师接手';
   if(t.mode==='paused')return '已暂停';
+  if(localInterruption())return '本机求解中断';
   if(db.baselinePlan?.automatic)return '自动优化';
   if(t.intent?.queueManaged)return 'JobQueue 待核对';
   if(t.intent)return '待核对派发';
@@ -748,18 +749,26 @@ function managedJob(){
     canRecord?'真实作业结果已取回，请人工复核后登记。':'仅可登记真实作业结果，请核实后记录中断。';
   return {ended,canRecord,mode,hint}
 }
+function localInterruption(){
+  const item=db.localInterruption,job=t.submission;
+  if(!item?.receiptHash||!job||t.intent||job.queueManaged||job.baselineQueue||t.automation?.mode!=='local'||
+     ![3,4].includes(t.phase)||!job.intentId||!job.jobId||otherRun()||
+     job.intentId!==item.intentId||job.jobId!==item.jobId)return null;
+  return item
+}
 function submissionInfo(managed){
   const job=t.submission||t.intent;
   if(!job)return '';
+  const interrupted=localInterruption();
   const label=t.phase===3?'基线 · 不扣预算':t.trial.length===4?'已取数 · 已计 1 轮':'已提交 · 已计 1 轮';
   const hint=db.baselinePlan?.automatic?'自动流程沿用原作业和配置快照，请勿重复提交。':
     managed?managed.hint:t.intent?'先核实外部是否已有作业，避免重复提交。收到回执后登记编号。':'按提交时快照收尾。取数和登记结果不重复计数。';
   return `<div class="submission">
-    ${tag(t.intent?'待核对外部派发 · 未计次':label,t.intent?'amber':'green')}
+    ${tag(t.intent?'待核对外部派发 · 未计次':label,t.intent||interrupted?'amber':'green')}
     ${managed?tag('JobQueue 托管 · '+managed.mode):''}
     ${t.intent?pair('派发记录号',job.intentId):pair('外部作业编号',job.jobId)}
     ${pair('版本',job.version)+pair('配置快照',job.snapshot||t.frozen)+pair('依据',job.detail)}
-    <p>${hint}</p>
+    ${interrupted?'':`<p>${hint}</p>`}
     </div>`
 }
 const autoAgent=inDSH?'DSH':'Agent';
@@ -793,10 +802,12 @@ function autoReady(queue=false){
 }
 function autoTitle(queue=false){
   if(queue)return '通过 JobQueue 自动优化';
+  if(localInterruption())return '交给 '+autoAgent+' 核对原单';
   if(db.baselinePlan.automatic)return '交给 '+autoAgent+' 继续优化';
   return '交给 '+autoAgent+' 自动优化'
 }
 function autoScope(queue=false){
+  if(localInterruption())return '<p>只核对原单已有结果，不重新求解或启动下一轮。</p>';
   const plan=db.baselinePlan;
   const start=pendingJob()?'先核对原作业，禁止重复提交或求解。':
     t.phase===3?'自动跑第 0 轮并登记基线，不占试调预算。':'从当前进度继续，沿用已登记的基线。';
@@ -806,6 +817,11 @@ function autoScope(queue=false){
 }
 function autoPanel(){
   const plan=db.baselinePlan;
+  const interrupted=localInterruption();
+  if(interrupted)return `<div class="banner" role="status"><b>本机求解中断</b>　${esc(interrupted.reason)}
+    <div>解除会结束本次自动流程，保留原文件、配置和已用预算，不会重新求解。如需找回已有结果，请先核对原单。</div>
+    <div class="actions trial-actions">${btn('release-interrupted','一键解除中断','check','primary')}
+    ${autoReady()?btn('auto-run',autoTitle(),'list'):''}</div></div>`;
   if(!plan||t.mode!=='active')return '';
   const reason=otherRun()?'当前任务已被认领或已有优化计划。请在任务总控核对进度，勿重复派发。':plan.reason;
   const info=(reason?`<p>${esc(reason)}</p>`:'')+(plan.automatic?
@@ -820,9 +836,10 @@ function autoPanel(){
 function autoHandoff(queue){
   if(busy||disconnected||!autoReady(queue))return notify('当前无法自动优化，请刷新并核对任务状态。');
   const plan=db.baselinePlan;
-  const read=inDSH?'先调用 via_workbench_status({})，复查也传空对象，不带 id，不认领任务。用 via_workbench_update 记录事件，event 为 JSON 字符串。':
-    `在 workflows/via-workbench 目录运行 python sync.py --port ${location.port}，用同一命令加 --event <事件文件> 记录事件。`;
-  const prompt=`请用 hfss-via-optimization 处理本机工作台单案 ${t.id}。${read}每次核对最新的顶层 id 和 revision，任务不符立即停止。
+  const read=inDSH?'先调用 via_workbench_status({})，复查也传空对象，不带 id，不认领任务。':
+    `在 workflows/via-workbench 目录运行 python sync.py --port ${location.port}。`;
+  const update=localInterruption()?'':inDSH?'用 via_workbench_update 记录事件，event 为 JSON 字符串。':'用同一命令加 --event <事件文件> 记录事件。';
+  const prompt=`请用 hfss-via-optimization 处理本机工作台单案 ${t.id}。${read}${update}每次核对最新的顶层 id 和 revision，任务不符立即停止。
 ${queue?plan.queuePrompt:plan.prompt}`;
   const summary=pair('签收版本',t.signed)+pair('配置快照',t.frozen)+autoScope(queue);
   return handoffBox(autoTitle(queue),prompt,summary,autoAgent)
@@ -850,6 +867,7 @@ function nextAction(managed){
   return btn('step',['说明调整方向','填写预览方案','核对几何回读'][t.trial.length],'plus','primary')
 }
 function manualActions(managed){
+  if(localInterruption())return '';
   const manual=t.mode==='active'&&db.dag.current!=='archive';
   if(manual&&manualLocked())return '';
   const canAbort=manual&&(pendingJob()||t.trial.length)&&(!managed||managed.ended);
@@ -1056,6 +1074,15 @@ function click(op,button){
     return boards.bindProject()
   }
   if(!t)return;
+  if(op==='release-interrupted'){
+    if(busy||button?.disabled||button?.isConnected===false)return;
+    const item=localInterruption();
+    if(disconnected||!item)return notify('请刷新后核对当前本机作业。');
+    const {intentId,jobId,receiptHash}=item;
+    if(button)button.disabled=true;
+    return request('releaseInterrupted',{intentId,jobId,receiptHash},'已解除中断，原文件和已用预算已保留。')
+      .finally(()=>{if(button)button.disabled=false})
+  }
   if(op==='auto-run'||op==='auto-queue')return autoHandoff(op==='auto-queue');
   if(['pause','manual','resume'].includes(op)&&db.cases)return caseDesk.control(op,t.id);
   if(op==='deleteTask')return confirmDeletion();
@@ -1269,7 +1296,8 @@ async function watch(){
     const fresh=await response.json();
     if(busy||modal.open||hasModelEdits()||db.revision!==revision)return;
     const casesChanged=caseDesk.active&&JSON.stringify(db.cases)!==JSON.stringify(fresh.cases);
-    const autoChanged=JSON.stringify(db.baselinePlan)!==JSON.stringify(fresh.baselinePlan);
+    const autoChanged=JSON.stringify(db.baselinePlan)!==JSON.stringify(fresh.baselinePlan)||
+      JSON.stringify(db.localInterruption)!==JSON.stringify(fresh.localInterruption);
     if(disconnected||revision!==fresh.revision||casesChanged||autoChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
       db=fresh;t=db.task;c=db.config;disconnected=false;render();
       if(!caseDesk.active)notify('已同步本机工作记录');

@@ -98,6 +98,87 @@ setImmediate(()=>{
     def test_single_case_automation_draft(self):
         self.check_client("const embedded=true;\n" + AUTO_CHECK)
 
+    def test_release_local_interruption_without_handoff_or_resubmission(self):
+        self.check_client(r"""
+const job={intentId:'abc',jobId:'local-abc',autoBaseline:true};
+const item={...job,receiptHash:'original',reason:'进程退出 <记录>'};
+const current={...a,phase:3,signed:'V1',frozen:'config',steps:[],checks:[],rounds:[],history:[],
+               used:0,trial:[],automation:{mode:'local'},submission:job};
+Object.assign(state,{task:current,tasks:[current],config:{},baselinePlan:{
+  automatic:true,available:true,kind:'collect',prompt:'仅核对原单，禁止派发'},
+  dag:{current:'baseline',nodes:[{id:'baseline',phase:3},{id:'trial',phase:4,steps:[]}]}});
+Object.assign(context.boards,{taskLabel:t=>t.name,origin:()=>'',bind(){}});
+Object.assign(context.window,{viaDag:()=>'',renderViaGeometry(){}});
+context.modelInputs={bind(){}};
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(async()=>{
+  const html=()=>element('#root').innerHTML, modal=element('#modal');
+  const run=script=>vm.runInNewContext(script,context);
+  const button={disabled:false},release=()=>context.click('release-interrupted',button);
+  assert.doesNotMatch(html(),/一键解除中断/);
+  state.localInterruption=item;
+  await context.watch();  // Worker exit does not bump the workspace revision.
+  assert.match(html(),/进程退出 &lt;记录&gt;[^]*保留原文件、配置和已用预算[^]*不会重新求解/);
+  assert.match(html(),/一键解除中断[^]*交给 Agent 核对原单/);
+  assert.doesNotMatch(html(),/自动流程沿用|先接手再恢复|data-action="(abort|record|submit)"/);
+  context.click('auto-run');
+  assert.match(modal.innerHTML,/仅核对原单，禁止派发/);
+  assert.doesNotMatch(modal.innerHTML,/试调至归档|自动归档|--event|via_workbench_update/);
+  modal.close();
+  for(const mode of ['paused','manual']){
+    run(`t.mode='${mode}';t.phase=4;db.dag.current='trial';t.trial=['a','b','c']`);
+    const paused=run('frame()');
+    assert.match(paused,/一键解除中断/);
+    assert.doesNotMatch(paused,/恢复前只读|data-action="auto-run"/);
+  }
+  for(const change of ["t.submission.queueManaged=true","t.automation.mode='jobqueue'","t.submission.baselineQueue=true",
+        "db.localInterruption.intentId='wrong'","db.localInterruption.jobId='wrong'",
+        "db.localInterruption.receiptHash=''","db.owner='other'","t.intent={}","t.submission=null"]){
+    run(change);
+    assert.doesNotMatch(run('renderPage()'),/一键解除中断/);
+    await release();
+    await context.request();
+  }
+  context.offline=true;
+  await context.watch();
+  await release();
+  context.offline=false;
+  await context.watch();
+  context.click('release-interrupted',{isConnected:false});
+  assert.equal(requests.length,0);
+  item.receiptHash='latest';
+  await context.watch();
+  const fetch=context.fetch;
+  context.fetch=async(path,options)=>{
+    if(path!=='api/action')return fetch(path,options);
+    requests.push(JSON.parse(options.body));
+    if(requests.length===1)return {ok:false,json:async()=>({error:'原单已变化'})};
+    state.revision++;
+    delete state.localInterruption;
+    current.submission=null;
+    state.baselinePlan={available:true,kind:'start',prompt:'新授权'};
+    return fetch('api/state')
+  };
+  const first=release();
+  assert.equal(button.disabled,true);
+  await release();
+  await first;
+  assert.equal(requests.length,1);
+  assert.equal(element('#toast').textContent,'原单已变化');
+  assert.deepEqual(requests[0],{action:'releaseInterrupted',id:'case-A',revision:50,
+      intentId:'abc',jobId:'local-abc',receiptHash:'latest'});
+  assert.equal(button.disabled,false);
+  await release();
+  assert.equal(requests.length,2);
+  assert.ok(!modal.open);
+  assert.doesNotMatch(html(),/一键解除中断/);
+  assert.match(html(),/交给 Agent 自动优化/);
+  await release();
+  assert.equal(requests.length,2);
+  console.log('ok')
+});
+""")
+
 
 CLIENT_BASE = r"""
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');

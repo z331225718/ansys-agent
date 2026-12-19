@@ -164,6 +164,19 @@ def release(root: Path, key: str):
         db.execute("DELETE FROM jobs WHERE key=?", (key,))
 
 
+@contextmanager
+def release_local_solve(root: Path, key: str, ident: str):
+    """工作台已确认原单进程退出。只清除该任务的本机求解名额，正常退出时可能已释放。"""
+    if not re.fullmatch(r"local-[0-9a-f]{32}", key):
+        raise ValueError("请核对本机求解编号")
+    with _transaction(root, write=True) as db:
+        row = db.execute("SELECT id,kind FROM jobs WHERE key=?", (key,)).fetchone()
+        if row and (row["id"] != ident or row["kind"] != "solve"):
+            raise ValueError("资源占位与当前求解任务不符，请刷新核对")
+        db.execute("DELETE FROM jobs WHERE key=? AND id=? AND kind='solve'", (key, ident))
+        yield  # 工作台写入失败时回滚本次名额释放。
+
+
 def adopt_build(root: Path, key: str, ident: str, supervisor: int):
     """在加载 Ansys 前把占位交给真实的原生进程，避免记录到 Windows venv 启动器。"""
     with _transaction(root, write=True) as db:

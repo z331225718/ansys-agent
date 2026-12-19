@@ -182,6 +182,186 @@ class TestLocalSolve(Example):
         self.assertEqual(self.task()["used"], 0)
         self.native.assert_not_called()
 
+    def interrupted(self, *, candidate=False, state="RUNNING", control=None):
+        self.prepare(candidate)
+        status = local.run(*self.args, dispatch=True)
+        entry = Path(status["entry"])
+        local._copy(self.entry, entry, agent_run.digest(self.entry))
+        rec = entry.parent.parent / "local-solve.json"
+        local._write(rec, json.loads(rec.read_bytes()), state=state, step="求解",
+                     workerPid=10101119, desktopPid=10101120)
+        if control:
+            self.wb.act(dict(action=control, id=self.args[1], revision=self.wb.read()["revision"]))
+        return rec, entry
+
+    def release_event(self):
+        state = self.wb.state()
+        hint = state["localInterruption"]
+        self.assertTrue(hint["reason"])
+        return dict(action="releaseInterrupted", id=self.args[1], revision=state["revision"],
+                    intentId=hint["intentId"], jobId=hint["jobId"], receiptHash=hint["receiptHash"])
+
+    def test_one_click_releases_dead_running_baseline_and_only_its_own_capacity(self):
+        rec, entry = self.interrupted()
+        entry.with_suffix(".aedt.lock").write_bytes(b"stale")
+        (entry.with_suffix(".aedb") / "edb.lock").touch()
+        entry.with_suffix(".aedtresults").mkdir()
+        (entry.with_suffix(".aedtresults") / "data").write_bytes(b"partial result")
+        rec.with_name("local-solve.log").write_bytes(b"interrupted")
+        def files():
+            return {p: p.read_bytes() for p in rec.parent.rglob("*") if p.is_file()}
+        before = files()
+        self.assertTrue(local.capacity.acquire(self.wb.root, "another-job", "another-task", "solve"))
+        self.assertEqual(local.run(*self.args)["state"], "UNKNOWN")
+        import sync
+        view = self.wb.state()
+        self.assertIn("一键解除中断", sync.summary(view)["next"])
+        self.assertIn("仅核对", view["baselinePlan"]["prompt"])
+        event = self.release_event()
+        self.assertEqual(event["receiptHash"], local.workflow.sha(rec))
+        old = self.task()
+        self.assertEqual(event["jobId"], old["submission"]["jobId"])
+        self.assertEqual(event["intentId"], self.args[2])
+        result = self.wb.act(event)
+        t = result["task"]
+        self.assertEqual(result["revision"], event["revision"] + 1)
+        self.assertFalse(result.get("localInterruption"))
+        self.assertEqual([x["key"] for x in local.capacity.snapshot(self.wb.root)["entries"]], ["another-job"])
+        self.assertEqual((t["phase"], t["mode"], t["automation"]["state"], t["used"]),
+                         (3, "active", "interrupted", 0))
+        self.assertIsNone(t["submission"])
+        self.assertIsNone(t["intent"])
+        self.assertEqual(t["attempts"][-1]["status"], "aborted")
+        self.assertEqual(t["attempts"][-1]["jobId"], event["jobId"])
+        self.assertEqual(t["attempts"][-1]["interruptedReceiptHash"], event["receiptHash"])
+        for key in ("signed", "model", "frozen", "frozenValues", "frozenHash", "best", "rounds", "cycleId"):
+            self.assertEqual(t[key], old[key])
+        self.assertEqual(files(), before)
+        for call in (lambda: self.wb.act(event), lambda: self.wb.act(dict(event, revision=result["revision"])),
+                     lambda: local._worker(*self.args), lambda: local.run(*self.args, dispatch=True)):
+            with self.assertRaises(ValueError):
+                call()
+        self.assertEqual(result["baselinePlan"]["kind"], "start")
+        fresh = self.wb.act(dict(action="autoStart", id=t["id"], revision=result["revision"],
+                                 execution="local", design="Test", setup="S", sweep="W", **agent_run._binding(t)))
+        self.assertNotEqual(fresh["task"]["intent"]["intentId"], event["intentId"])
+        self.assertEqual(fresh["task"]["intent"]["number"], 0)
+        self.assertEqual(fresh["task"]["used"], 0)
+        self.spawn.assert_called_once()
+        self.native.assert_not_called()
+
+    def test_one_click_from_pause_aborts_trial_without_refund_or_losing_best(self):
+        self.interrupted(candidate=True, state="UNKNOWN", control="pause")
+        old = self.task()
+        self.assertEqual(old["used"], 1)
+        result = self.wb.act(self.release_event())
+        t = result["task"]
+        self.assertEqual((t["phase"], t["mode"], t["automation"]["state"]), (4, "active", "interrupted"))
+        for key in ("best", "rounds", "used", "signed", "frozen"):
+            self.assertEqual(t[key], old[key])
+        self.assertEqual(t["resumeVersion"], old["best"]["version"])
+        self.assertEqual(t["trial"], [])
+        self.assertIsNone(t["adjustment"])
+        self.assertIsNone(t["observation"])
+        self.assertIsNone(t["submission"])
+        self.assertEqual(t["attempts"][-1]["status"], "aborted")
+        self.assertFalse(local.capacity.snapshot(self.wb.root)["entries"])
+        self.spawn.assert_called_once()
+        self.native.assert_not_called()
+
+    def test_one_click_handles_failed_receipt_after_takeover_with_capacity_already_released(self):
+        rec, _ = self.interrupted(state="FAILED", control="manual")
+        before = rec.read_bytes()
+        local.capacity.release(self.wb.root, self.task()["submission"]["jobId"])
+        t = self.wb.act(self.release_event())["task"]
+        self.assertEqual(t["mode"], "active")
+        self.assertEqual(t["attempts"][-1]["status"], "aborted")
+        self.assertIsNone(t["submission"])
+        self.assertEqual(before, rec.read_bytes())
+        self.spawn.assert_called_once()
+
+    def test_release_rechecks_each_pid_and_rejects_a_hung_but_live_job(self):
+        rec, _ = self.interrupted()
+        event = self.release_event()
+        before = self.wb.read()
+        row = json.loads(rec.read_bytes())
+        for alive in ({row["desktopPid"]}, {row["workerPid"]}, {row["workerPid"], row["desktopPid"]}):
+            with self.subTest(alive=alive), patch.object(local.capacity, "running", side_effect=alive.__contains__), \
+                 patch.object(local.time, "time", return_value=row["updated"] + 90000):
+                self.assertEqual(local.run(*self.args)["state"], "UNKNOWN")
+                self.assertFalse(self.wb.state().get("localInterruption"))
+                with self.assertRaises(ValueError):
+                    self.wb.act(event)
+        self.assertEqual(before, self.wb.read())
+        self.assertEqual(len(local.capacity.snapshot(self.wb.root)["entries"]), 1)
+
+    def test_release_refuses_capacity_rebound_to_another_task_or_kind(self):
+        self.interrupted()
+        event = self.release_event()
+        before = self.wb.read()
+        key = event["jobId"]
+        for ident, kind in (("other-task", "solve"), (event["id"], "build")):
+            local.capacity.release(self.wb.root, key)
+            self.assertTrue(local.capacity.acquire(self.wb.root, key, ident, kind))
+            with self.subTest(ident=ident, kind=kind), self.assertRaises(ValueError):
+                self.wb.act(event)
+            self.assertEqual(self.wb.read(), before)
+            slot, = local.capacity.snapshot(self.wb.root)["entries"]
+            self.assertEqual((slot["id"], slot["kind"], slot["key"]), (ident, kind, key))
+
+    def test_release_preserves_capacity_on_record_failure_and_missing_desktop_pid(self):
+        rec, _ = self.interrupted()
+        event = self.release_event()
+        before = self.wb.read()
+        with patch.object(self.wb, "write", side_effect=OSError("read only")), self.assertRaises(ValueError):
+            self.wb.act(event)
+        self.assertEqual(self.wb.read(), before)
+        self.assertEqual(local.capacity.snapshot(self.wb.root)["entries"][0]["key"], event["jobId"])
+        row = json.loads(rec.read_bytes())
+        local._write(rec, row, desktopPid=None)
+        self.assertFalse(self.wb.state().get("localInterruption"))
+        local._write(rec, row, step="复制工程")
+        self.assertTrue(self.wb.state()["localInterruption"])
+
+    def test_release_requires_current_task_revision_job_and_unmodified_receipt(self):
+        rec, _ = self.interrupted()
+        event = self.release_event()
+        before = self.wb.read()
+        for key, value in (("id", "b"*14), ("revision", event["revision"]-1), ("intentId", "b"*32),
+                           ("jobId", "local-"+"b"*32), ("receiptHash", "b"*64)):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                self.wb.act(dict(event, **{key: value}))
+        rec.write_bytes(rec.read_bytes() + b" ")
+        with self.assertRaises(ValueError):
+            self.wb.act(event)
+        for fields in (dict(state="SUCCEEDED"), dict(state="FAILED", id="b"*14)):
+            local._write(rec, json.loads(rec.read_bytes()), **fields)
+            self.assertFalse(self.wb.state().get("localInterruption"))
+            with self.assertRaises(ValueError):
+                self.wb.act(dict(event, receiptHash=local.workflow.sha(rec)))
+        self.assertEqual(before, self.wb.read())
+        self.assertEqual(len(local.capacity.snapshot(self.wb.root)["entries"]), 1)
+
+    def test_release_rejects_claim_and_managed_queue_even_with_matching_local_receipt(self):
+        self.interrupted()
+        event = self.release_event()
+        ident = event["id"]
+        for scenario in ("claim", "managed", "queue"):
+            db = self.wb.read()
+            db["claims"] = {}
+            t = db["tasks"][ident]
+            t["submission"]["queueManaged"] = scenario == "managed"
+            t["automation"]["mode"] = "jobqueue" if scenario == "queue" else "local"
+            if scenario == "claim":
+                db["claims"][ident] = dict(owner="other", digest="a"*64)
+            self.wb.write(db)
+            with self.subTest(scenario=scenario):
+                self.assertFalse(self.wb.state().get("localInterruption"))
+                with self.assertRaises(ValueError):
+                    self.wb.act(event)
+                self.assertEqual(self.task()["submission"]["jobId"], event["jobId"])
+        self.assertEqual(len(local.capacity.snapshot(self.wb.root)["entries"]), 1)
+
     def legacy_failure(self, candidate=False):
         self.prepare(candidate)
         status = local.run(*self.args, dispatch=True)

@@ -201,15 +201,19 @@ class Handler(BaseHTTPRequestHandler):
             data = json.dumps(state, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self._send(status, data, JSON)
 
-    def _queue_settings(self, body):
-        """Human panel only. Keep credentials out of task actions, state, summaries and logs."""
-        from queue_config import read, save, probe
+    def _from_panel(self):
         host = self.server
         if getattr(host, "dsh", False):
             trusted = bool(getattr(host, "host_key", None)) and self.headers.get("X-Via-Host") == host.host_key
         else:
             trusted = self.headers.get("X-Via-Workbench") == "1"
-        if not trusted or self.headers.get("Sec-Fetch-Site") == "cross-site":
+        return trusted and self.headers.get("Sec-Fetch-Site") != "cross-site"
+
+    def _queue_settings(self, body):
+        """Human panel only. Keep credentials out of task actions, state, summaries and logs."""
+        from queue_config import read, save, probe
+        host = self.server
+        if not self._from_panel():
             return self._error(403, "请从本机工作台配置 JobQueue")
         op = body["action"]
         wb = host.workbench
@@ -272,6 +276,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "请求内容必须为有效的 UTF-8 JSON")
         if not isinstance(body, dict) or not isinstance(body.get("action"), str) or not body["action"].strip():
             return self._error(400, "请在请求中提供操作名称 action")
+        if body["action"] == "releaseInterrupted" and not self._from_panel():
+            return self._error(403, "请从当前工作台解除中断")
         if body["action"].startswith("queueConfig"):
             if len(raw) > 16384:
                 return self._error(413, "JobQueue 配置过大")
