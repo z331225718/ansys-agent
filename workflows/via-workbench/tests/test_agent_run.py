@@ -246,3 +246,98 @@ class AutoTests(unittest.TestCase):
                 evidence="合成间距已达上限", detail="无可用候选")
         self.assertEqual(s["task"]["phase"], 5)
         self.assertEqual(len(self.client.jobs), 0)
+
+    def test_same_board_trial_only_exposes_best_lineage_without_switching_tasks(self):
+        self.start()
+        self.dispatch()
+        act(self.wb, "autoRecord", **self.measurements())
+        for version, layer, scale in (("V1", "L1", .9), ("discard", "L4", 1.3),
+                                      ("V3", "L2", .85), ("V4", "L1", .5)):
+            changes = {"beforeMil": 9, "afterMil": 10} if version == "V4" else {}
+            self.trial(version, layer=layer, readback="源工程内部备注", **changes)
+            self.dispatch()
+            act(self.wb, "autoRecord", **self.measurements(scale))
+        origin = self.ident
+        s = act(self.wb, "new", name="目标", project="测试", projectPath=str(self.root.parent / "projects"),
+                refdes="J1", interface="BGA", p="P2", n="N2", route="L9", pins="B1,B2",
+                design="Test", model=str(self.entry), version="R1", reviewed=True, evidence="合成测试签收")
+        self.ident = s["task"]["id"]
+        self.freeze()
+        db = self.wb.read()
+        db["boardId"] = "same"
+        for task in db["tasks"].values():
+            task.update(boardId="same", sourceSha256="a"*64)
+        self.wb.write(db)
+        self.assertNotIn("references", self.start()["autoNext"])
+        self.dispatch()
+        self.assertNotIn("references", self.info()["autoNext"])
+        act(self.wb, "autoRecord", **self.measurements())
+        before = self.wb.read()
+        info = self.info()
+        nxt = info["autoNext"]
+        self.assertEqual((info["id"], nxt["action"], nxt["baseVersion"]), (self.ident, "autoTrial", "R1"))
+        self.assertIn("孔中心距", nxt["referenceHint"])
+        self.assertEqual(nxt["references"], [dict(
+            id=origin, version="V4", route="L7", mainOK=True, highOK=True,
+            modelRef="candidates/V4/variant.aedt", entryHash=before["tasks"][origin]["best"]["entryHash"],
+            adjustments=[dict(layer="L1", kind="antiPad", afterMil=10, bridge=False),
+                         dict(layer="L2", kind="antiPad", afterMil=9, bridge=False)])])
+        scoped = self.wb.act(dict(action="caseSummary", id=self.ident))
+        self.assertNotIn(origin, json.dumps(scoped))
+        self.assertNotIn("autoNext", scoped)
+        self.assertEqual(self.wb.read(), before)
+        self.assertEqual(len(self.client.jobs), 6)
+
+    def test_reference_scope_malformed_history_and_external_paths(self):
+        self.start()
+        self.dispatch()
+        act(self.wb, "autoRecord", **self.measurements())
+        self.trial(kind="nfp", beforeMil=0, afterMil=9)
+        self.dispatch()
+        source = act(self.wb, "autoRecord", **self.measurements(.5))["task"]
+        source.update(boardId="same", sourceSha256="a"*64)
+        target = dict(source, id="d"*14, route="L9")
+        def lookup(**override):
+            return agent_run._references(target, {source["id"]: dict(source, **override)})
+        self.assertEqual(lookup()[0]["adjustments"][0]["kind"], "nfp")
+        for change in (dict(boardId="other"), dict(sourceSha256="b"*64), dict(sourceSha256=""),
+                       dict(project="different"), dict(refdes="J2"), dict(interface="Bump"),
+                       dict(phase=4), dict(signed=""), dict(route="l09"), dict(cycleId=2), dict(roundStart=1),
+                       dict(best=dict(source["best"], verified=False)), dict(best=dict(source["best"], dip=True)),
+                       dict(rounds=[source["rounds"][0], dict(source["best"], baseVersion="broken")])):
+            with self.subTest(change=list(change)):
+                self.assertEqual(lookup(**change), [])
+        self.assertNotIn("modelRef", lookup(projectPath="external")[0])
+        target["modelInputs"] = dict(component=dict(kind="bga"))
+        self.assertEqual(lookup(modelInputs=dict(component=dict(kind="bump"))), [])
+        sub = source["rounds"][-1]["submission"]
+        sub["queueMode"] = "mock"
+        self.assertEqual(lookup(), [])
+        sub["queueMode"] = "real"
+        source["rounds"][-1]["entry"] = str(self.entry)
+        self.assertNotIn("modelRef", lookup()[0])
+        source["rounds"][-1]["submission"]["adjustment"]["layer"] = "../private"
+        self.assertEqual(lookup(), [])
+
+    def test_baseline_reference_only_in_own_modeling_folder_with_paired_hashes(self):
+        db = self.wb.read()
+        t = db["tasks"][self.ident]
+        batch = "abcdef123456"
+        entry = self.wb.locations(t)[0] / "modeling" / batch / "Initial.aedt"
+        fixture(entry)
+        t.update(model=str(entry), version="Build-" + batch, signed="Build-" + batch)
+        self.wb.write(db)
+        self.start()
+        self.dispatch()
+        source = act(self.wb, "autoRecord", **self.measurements(.5))["task"]
+        source.update(boardId="same", sourceSha256="a"*64)
+        target = dict(source, id="d"*14, route="L9")
+        def lookup():
+            return agent_run._references(target, {source["id"]: source})
+        with patch.object(agent_run, "digest", side_effect=AssertionError("不得访问参考工程")):
+            ref, = lookup()
+        self.assertEqual(ref["modelRef"], "modeling/" + batch + "/Initial.aedt")
+        self.assertEqual(ref["adjustments"], [])
+        row = source["rounds"][0]
+        row["entryHash"] = row["submission"]["entryHash"] = {"Initial.aedt": "a"*64}
+        self.assertEqual(lookup(), [])

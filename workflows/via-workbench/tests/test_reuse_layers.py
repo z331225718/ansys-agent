@@ -1,0 +1,84 @@
+"""Offline checks. The documentation's sample doubles as an executable example."""
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+
+SKILL = Path(__file__).resolve().parents[3] / ".agents/skills/hfss-via-optimization"
+spec = importlib.util.spec_from_file_location("reuse_layers", SKILL / "reuse_layers.py")
+reuse = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reuse)
+
+
+class ReuseTests(unittest.TestCase):
+    def setUp(self):
+        doc = (SKILL / "references/reuse.md").read_text(encoding="utf-8")
+        self.data = json.loads(doc.split("```json\n")[1].split("```")[0])
+        self.src = self.data["source"]
+        self.dst = self.data["target"]
+
+    def rows(self):
+        return reuse.propose(self.data)["candidates"]
+
+    def test_exit_neighbors_and_nonuniform_stack(self):
+        a, b, c, pad = self.rows()
+        self.assertEqual([(x["sourceLayer"], x["layer"]) for x in (a,b,c)],
+                         [("L2","L2"), ("L6","L8"), ("L8","L10")])
+        self.assertAlmostEqual(pad["projectedZMm"], .50)
+        self.assertEqual(pad["layer"], "L6")
+        self.assertAlmostEqual(pad["distanceMm"], .01)
+        self.assertNotIn("afterMil", pad)
+        self.assertAlmostEqual(reuse.propose(self.data)["pitchMm"], .8)
+
+    def test_l3_to_l5_role_not_layer_number(self):
+        self.src.update(route="L3")
+        self.dst.update(route="L5", antiPadLayers=["L1","L2","L4","L6"])
+        first = self.src["adjustments"][0]
+        self.src["adjustments"] = [dict(first, layer="L1"), first, dict(first, layer="L4",role="exit")]
+        self.assertEqual([x["layer"] for x in self.rows()], ["L1","L2","L6"])
+        first.update(role="exit")
+        self.assertEqual([x["layer"] for x in self.rows()], ["L1","L4","L6"])
+        first.pop("role")
+        self.assertEqual([x["layer"] for x in self.rows()], ["L1","L6"])
+        self.assertIn("用途", reuse.propose(self.data)["held"][0]["reason"])
+
+    def test_reversed_stack_and_blind_segment(self):
+        self.data["layers"].reverse()
+        self.src.update(span=["L2","L7"],zMm={"L2":-.1,"L4":-.35,"L7":-.6})
+        self.dst.update(span=["L2","L9"],zMm={"L2":-.1,"L5":-.39,"L6":-.51,"L7":-.60,"L9":-1})
+        self.assertEqual([x["layer"] for x in self.rows()], ["L2","L8","L10","L6"])
+        self.assertAlmostEqual(self.rows()[-1]["projectedZMm"], -.55)
+        self.dst.update(span=["L2","L10"])
+        self.assertFalse(any(x["kind"] == "nfp" for x in self.rows()))
+
+    def test_protected_layers_ties_and_missing_height(self):
+        self.dst.update(antiPadLayers=["L2","L10"],nfpLayers=["L5","L7"])
+        self.assertEqual([x["layer"] for x in self.rows()], ["L2","L10","L7"])
+        self.dst["zMm"]["L5"] = .4
+        self.assertEqual([x["layer"] for x in self.rows()], ["L2","L10"])
+        self.assertIn("等距", reuse.propose(self.data)["held"][-1]["reason"])
+        del self.dst["zMm"]["L9"]
+        self.assertEqual([x["layer"] for x in self.rows()], ["L2","L10"])
+
+    def test_target_evidence_required_and_collisions_held(self):
+        self.dst.update(entryLow=False,exitLow=False,barrelHigh=False)
+        self.assertFalse(self.rows())
+        self.dst.update(entryLow=True)
+        self.src["adjustments"].append(dict(self.src["adjustments"][0],afterMil=14))
+        self.assertFalse(self.rows())
+        self.assertEqual(sum("同层" in x["reason"] for x in reuse.propose(self.data)["held"]),2)
+
+    def test_unrelated_cases_and_fake_pitch(self):
+        for change in (dict(board="B"),dict(refdes="J14"),dict(interface="Bump"),
+                       dict(entry="L2"),dict(route="L7"),dict(viaCentersMm=[[0,0],[0,.81]]),
+                       dict(viaCentersMm=None, pitchMm=.8),dict(viaCentersMm=[[0,0],[0,0]])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                reuse.propose(dict(self.data, target=dict(self.dst, **change)))
+
+    def test_role_mapping_uses_physical_order_and_no_wraparound(self):
+        self.data["layers"][7] = "PWR_REF"
+        self.src["adjustments"][2]["layer"] = "PWR_REF"
+        self.dst.update(antiPadLayers=["PWR_REF","L10"])
+        self.assertEqual([x["layer"] for x in self.rows()][:2], ["PWR_REF","L10"])
+        self.dst.update(route="L10",antiPadLayers=["L9","L1"])
+        self.assertEqual([x["layer"] for x in self.rows()], ["L9"])

@@ -18,6 +18,8 @@ with patch.object(sys, "path", [str(HERE), str(HERE / "tests"), *sys.path]):
     import local_solve as local
     from test_via_queue import prepared
 
+real_native = local._native
+
 
 class Example(unittest.TestCase):
     def setUp(self):
@@ -180,6 +182,135 @@ class TestLocalSolve(Example):
         self.assertEqual(self.task()["used"], 0)
         self.native.assert_not_called()
 
+    def legacy_failure(self, candidate=False):
+        self.prepare(candidate)
+        status = local.run(*self.args, dispatch=True)
+        entry = Path(status["entry"])
+        folder = entry.parent.parent
+        local._copy(self.entry, entry, agent_run.digest(self.entry))
+        entry.with_suffix(".aedtresults").mkdir()
+        (entry.with_suffix(".aedtresults") / "network").write_bytes(b"synthetic existing result")
+        rec = folder / "local-solve.json"
+        row = json.loads(rec.read_bytes())
+        local._write(rec, row, state="FAILED", workerPid=10101119, desktopPid=10101120, step="本机求解中断")
+        (folder / "local-solve.log").write_bytes(
+            b"  and any(s.is_solved for setup in app.setups\n"
+            b"AttributeError: 'Setup3DLayout' object has no attribute 'post'\n")
+        local.capacity.release(self.wb.root, status["jobId"])
+        return rec, entry
+
+    def test_recover_keeps_receipt_identity_and_does_not_copy_submit_or_solve(self):
+        rec, entry = self.legacy_failure(candidate=True)
+        original = rec.read_bytes()
+        db = self.wb.read()
+        self.assertEqual(self.task()["used"], 1)
+        self.assertTrue(local.run(*self.args, dispatch=True)["canRecover"])
+        self.assertEqual(self.spawn.call_count, 1)
+
+        def verify(path, row, mark, recheck):
+            self.assertEqual(entry, path)
+            self.assertTrue(row["recoveryOf"])
+            mark(desktopPid=10101121, sweepEvidence=dict(solution="S : W", points=1341))
+
+        self.native.side_effect = verify
+        with patch.object(local, "_copy", side_effect=AssertionError("不可复制覆盖")), \
+             patch.object(local.workflow, "submit", side_effect=AssertionError("不可重投")):
+            first = local.run(*self.args, recover=True)
+            self.assertEqual(first["state"], "RUNNING")
+            self.assertEqual(local.run(*self.args, recover=True), first)
+            self.assertEqual(local._worker(*self.args), 0)
+            self.assertEqual(local.run(*self.args, recover=True)["state"], "SUCCEEDED")
+        self.assertEqual(self.spawn.call_count, 2)
+        self.assertEqual(self.wb.read(), db)
+        self.assertEqual(rec.with_name("local-solve.failed.json").read_bytes(), original)
+        self.assertEqual(local.completed(self.wb, self.task()), entry)
+        self.assertFalse(local.capacity.snapshot(self.wb.root)["entries"])
+
+    def test_recovery_rejects_unrelated_failure_live_process_lock_or_changed_input(self):
+        rec, entry = self.legacy_failure()
+        raw = rec.read_bytes()
+        log = rec.with_name("local-solve.log")
+        tail = log.read_bytes()
+        log.write_bytes(b"Setup1 solved correctly")
+        self.assertEqual(local.run(*self.args, recover=True)["state"], "FAILED")
+        log.write_bytes(tail)
+        with patch.object(local.capacity, "running", return_value=True), self.assertRaisesRegex(ValueError, "进程"):
+            local.run(*self.args, recover=True)
+        lock = entry.with_suffix(".aedt.lock")
+        lock.touch()
+        with self.assertRaisesRegex(ValueError, "锁"):
+            local.run(*self.args, recover=True)
+        lock.unlink()
+        entry.write_bytes(b"unrelated")
+        with self.assertRaisesRegex(ValueError, "原求解副本"):
+            local.run(*self.args, recover=True)
+        self.assertEqual(rec.read_bytes(), raw)
+        self.native.assert_not_called()
+        self.assertEqual(self.spawn.call_count, 1)
+
+    def test_recovery_can_read_1341_points_without_analyze_or_save(self):
+        rec, entry = self.legacy_failure()
+        before = rec.read_bytes()
+        snapshot = self.wb.read()
+        desktop = Mock(aedt_process_id=12345, launched_by_pyaedt=True)
+        app = Mock(project_file=str(entry), design_name="Test", desktop_class=desktop)
+        app.odesktop.GetMessages.return_value = []
+        app.setup_names = ["S"]
+        sweep = Obj(name="W", props={"Sweeps": {"Data": "LINC 0GHz 67GHz 1341"}})
+        app.setups = [Obj(name="S", props={}, sweeps=[sweep])]
+        app.post.available_report_quantities.return_value = ["S(P1,P1)"]
+        app.post.get_solution_data.return_value = Obj(primary_sweep="Freq", units_sweeps={"Freq": "GHz"},
+            get_expression_data=lambda expr, formula: ([i/20 for i in range(1341)], [.01]*1341))
+        api = Obj(Hfss3dLayout=Mock(return_value=app), settings=Obj(),
+                  desktop=Obj(subprocess=Obj(), Desktop=Mock(return_value=desktop)))
+        with patch.dict(sys.modules, {"ansys.aedt.core": api}):
+            local.run(*self.args, recover=True)
+            self.native.side_effect = real_native
+            self.assertEqual(local._worker(*self.args), 0)
+        status = local.run(*self.args)
+        self.assertEqual(status["state"], "SUCCEEDED")
+        self.assertEqual(status["sweepEvidence"], dict(solution="S : W", expression="S(P1,P1)",
+                                                        points=1341, startGHz=0., stopGHz=67.))
+        app.analyze_setup.assert_not_called()
+        app.save_project.assert_not_called()
+        self.assertEqual(self.wb.read(), snapshot)
+        self.assertEqual(rec.with_name("local-solve.failed.json").read_bytes(), before)
+        self.assertEqual(local.completed(self.wb, self.task()), entry)
+
+    def test_new_failure_after_save_and_recovery_blocked_by_pause(self):
+        self.prepare()
+        local.run(*self.args, dispatch=True)
+        def fail_after_save(entry, row, mark, recheck):
+            self.solve(entry, row, mark, recheck)
+            mark(probeFailed=True)
+            raise ValueError("读取扫频失败")
+        self.native.side_effect = fail_after_save
+        with patch.object(local.traceback, "print_exc"):
+            self.assertEqual(local._worker(*self.args), 1)
+        self.assertTrue(local.run(*self.args)["canRecover"])
+        db = self.wb.read()
+        db["tasks"][self.args[1]]["mode"] = "paused"
+        self.wb.write(db)
+        with self.assertRaisesRegex(ValueError, "暂停"):
+            local.run(*self.args, recover=True)
+        self.spawn.assert_called_once()
+
+    def test_recovery_cannot_accept_an_unreadable_sweep_or_retry_it(self):
+        rec, _ = self.legacy_failure()
+        self.native.side_effect = ValueError("指定扫频无结果")
+        local.run(*self.args, recover=True)
+        with patch.object(local.traceback, "print_exc"):
+            self.assertEqual(local._worker(*self.args), 1)
+        self.assertEqual(local.run(*self.args, recover=True)["state"], "FAILED")
+        self.assertEqual(self.spawn.call_count, 2)
+        self.assertEqual(self.task()["used"], 0)
+        self.assertFalse(local.capacity.snapshot(self.wb.root)["entries"])
+        self.assertTrue(rec.with_name("local-solve.failed.json").exists())
+        with self.assertRaises(ValueError):
+            local.completed(self.wb, self.task())
+        self.assertEqual(self.task()["submission"]["intentId"], self.args[2])
+        self.native.assert_called_once()
+
 
 class TestWorkerCLI(Example):
     def test_spawn_worker_then_read_same_receipt_in_new_interpreter(self):
@@ -238,7 +369,14 @@ class TestNativeContract(unittest.TestCase):
             desktop = Mock(aedt_process_id=123, launched_by_pyaedt=True)
             app = Mock(project_file=str(entry), design_name="Test", desktop_class=desktop)
             app.odesktop.GetMessages.return_value = []
-            sweep = Obj(name="W", props={"Sweeps": {"Data": "LINC 0GHz 1GHz 21"}}, is_solved=True)
+            class Sweep(Obj):
+                @property
+                def is_solved(self):
+                    raise AttributeError("'Setup3DLayout' object has no attribute 'post'")
+            sweep = Sweep(name="W", props={"Sweeps": {"Data": "LINC 0GHz 1GHz 21"}})
+            app.post.available_report_quantities.return_value = ["S(P1,P1)"]
+            app.post.get_solution_data.return_value = Obj(primary_sweep="Freq", units_sweeps={"Freq": "GHz"},
+                get_expression_data=lambda expr, formula: ([0., .5, 1.], [.01, .02, .03]))
             app.setup_names = ["S"]
             app.setups = [Obj(name="S", props={}, sweeps=[sweep])]
             api = Obj(Hfss3dLayout=Mock(return_value=app), settings=Obj(),
@@ -255,10 +393,23 @@ class TestNativeContract(unittest.TestCase):
             recheck.assert_called_once()
             app.analyze_setup.assert_called_once_with(name="S", cores=2, blocking=True)
             app.save_project.assert_called_once()
-            sweep.is_solved = False
-            with self.assertRaisesRegex(ValueError, "指定扫频"):
+            self.assertEqual(row["sweepEvidence"]["solution"], "S : W")
+            self.assertEqual(app.post.get_solution_data.call_args.kwargs["setup_sweep_name"], "S : W")
+            calls = [c[0] for c in app.mock_calls]
+            self.assertLess(calls.index("save_project"), calls.index("post.get_solution_data"))
+            app.post.get_solution_data.return_value = None
+            with self.assertRaisesRegex(ValueError, "取数核验"):
                 local._native(entry, row, row.update, recheck)
-            self.assertEqual(desktop.release_desktop.call_count, 3)
+            self.assertEqual(app.save_project.call_count, 2)
+            self.assertTrue(row["probeFailed"])
+            before = app.odesign.ValidateCircuit.call_count
+            row["recoveryOf"] = "digest"
+            with self.assertRaisesRegex(ValueError, "取数核验"):
+                local._native(entry, row, row.update, recheck)
+            self.assertEqual(app.odesign.ValidateCircuit.call_count, before)
+            self.assertEqual(app.save_project.call_count, 2)
+            self.assertEqual(app.analyze_setup.call_count, 2)
+            self.assertEqual(desktop.release_desktop.call_count, 4)
 
 
 if __name__ == "__main__":

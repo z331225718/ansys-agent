@@ -53,7 +53,8 @@ def checked_skills():
     tip = "请从独立的 codex/si-channel-skill 分支或完整分发包安装"
     required = {
         INITIAL: ("SKILL.md", "WORKFLOW.md"),
-        OPTIMIZE: ("SKILL.md", "WORKFLOW.md", "check_config.py", "config.example.xml", "radius_limit.py"),
+        OPTIMIZE: ("SKILL.md", "WORKFLOW.md", "check_config.py", "config.example.xml", "radius_limit.py",
+                   "reuse_layers.py", "references/reuse.md"),
     }
     require(not linked(directory.parent) and not linked(directory), f"Skill 路径为链接，{tip}")
     for name, files in required.items():
@@ -178,7 +179,7 @@ def run(args):
                      "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
                      "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py",
                      "result_storage.py", "queue_staging.py", "web/report.js",
-                     "round_curves.py", "round_plots.py", "agent_run.py", "local_solve.py", *IMPEDANCE,
+                     "round_curves.py", "round_plots.py", "agent_run.py", "local_solve.py", "solve_probe.py", *IMPEDANCE,
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
             require((HERE.parent / name).is_file(), f"工作台不完整，缺少 {name}")
         skill_dir = json.dumps(str(checked_skills()), ensure_ascii=False)

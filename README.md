@@ -1,6 +1,12 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**2.1.0 · 单案自动优化**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.0.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**2.1.1 · 本机原单核验与同板跨层复用**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.1.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+修复 PyAEDT 读取 3D Layout 扫频时出现的 `Setup3DLayout` 缺少 `post` 异常。已在旧版完成求解的任务，先保留原目录，升级后按[原单核验步骤](workflows/via-workbench/README.md#本机原单核验)读取原解，不要重新派发。
+
+同板、同器件的其它出线层已有归档最佳版时，Agent 可核对实际 P/N 孔距，沿用入口窗口、映射出线口挖空并按有效孔深推断 NFP 候选。仍按目标案的实铜和仿真结果选版。[查看映射规则与算例](.agents/skills/hfss-via-optimization/references/reuse.md)
+
+**2.1.0 · 单案自动优化**　[下载 2.1.0 离线包](downloads/HFSS-Via-Workbench-2.1.0.zip?raw=true)
 
 第 3 步确认配置时，选择本机或 JobQueue，发送一次授权草稿。保持当前 Agent 会话运行，工作台会从第 4 步自动跑第 0 轮、登记基线，再逐轮试调、选出最佳版并归档。已有基线可直接继续，第 0 轮不占试调预算。中途可以暂停或接手，恢复时先核对原作业。[查看第 4 至 6 步操作说明](workflows/via-workbench/README.md#210--单案自动优化)
 

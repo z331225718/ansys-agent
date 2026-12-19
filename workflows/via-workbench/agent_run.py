@@ -88,6 +88,7 @@ def _prompt(t, revision, queue=None):
             f"已用 {t['used']} / {t['frozenValues']['最大试调轮数']} 轮。只在本案独立副本操作，不改签收版。"
             + start + "\n"
             "在当前会话持续按 autoNext 执行至归档，不要求逐轮确认。没有基线就先跑第 0 轮，不占预算。"
+            "试调时可只读参考本项目同板同器件其它出线层的归档最佳版，按 Skill 核实对应孔距与用途后选候选，不修改或派发其它任务。"
             "已登记的基线不要重跑。每次写入、改模及派发前复查状态。用 autoNext.argv 参数数组运行本轮脚本，"
             "按状态决定是否追加 --dispatch。等待时定时查原单，不要盲重试。按真实证据核实收敛、端口、"
             "扫频和 Diff1 原生 TDR，按 plotSources 从同一解只读补取缺少的曲线，不保存求解副本。按回损和 TDR 逐轮选方向、回读实铜并 Validate。"
@@ -117,7 +118,104 @@ def plan(wb, db, t, owner):
     return p
 
 
-def next_action(wb, t):
+def _model_ref(t, source, row):
+    """只核对记录中的相对位置。访问前仍须在本机复核目录、链接、锁和双文件摘要。"""
+    sub = row.get("submission") or {}
+    if (not row.get("entry") or source.get("projectPath") != t.get("projectPath")
+            or sub.get("entry") != row["entry"] or sub.get("entryHash") != row.get("entryHash")):
+        return {}
+    folder = Path(t["directory"]).parent / source["id"]
+    entry = Path(row["entry"])
+    if row["number"]:
+        parent = folder / "candidates" / row["version"]
+    else:
+        batch = re.fullmatch(r"Build-([0-9a-f]{12})", source["signed"])
+        if not batch or str(entry) != source["model"]:
+            return {}
+        parent = folder / "modeling" / batch[1]
+    if entry.parent != parent or not re.fullmatch(r"[\w-]{1,80}\.aedt", entry.name, re.I):
+        return {}
+    hashes = row.get("entryHash") or {}
+    if set(hashes) != {entry.name, entry.stem + ".aedb/edb.def"} or not all(
+            re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes.values()):
+        return {}
+    return dict(modelRef=entry.relative_to(folder).as_posix(), entryHash=hashes.copy())
+
+
+def _best_reference(t, source):
+    """按实际出发版向前追溯，丢弃回退分支，同层同类只取最近一次回读。"""
+    import workflow
+    best = source["best"]
+    if (best["cycleId"] != source["cycleId"] or best.get("verified") is not True or best.get("dip")
+            or not re.fullmatch(r"[\w-]{1,64}", best["version"])
+            or not all(type(best[k]) is bool for k in ("mainOK", "highOK"))):
+        return
+    version, changes, winner = best["version"], {}, None
+    for row in reversed(scoring.current_rounds(source)):
+        if row["version"] != version:
+            continue
+        sub = row.get("submission") or {}
+        if (row.get("verified") is not True or row.get("dip") or sub.get("queueMode", "real") != "real"
+                or sub.get("queueManaged") and sub.get("queueTerminal") != "SUCCEEDED"
+                or not re.fullmatch(r"[0-9a-f]{64}", row["plotHash"])):
+            return
+        if winner is None:
+            if any(row[k] != best[k] for k in ("number", "plotHash", "cycleId")):
+                return
+            winner = row
+        if sub and (sub["cycleId"] != source["cycleId"] or sub["roundStart"] != source["roundStart"]
+                or sub["version"] != version or sub["baseVersion"] != row["baseVersion"]):
+            return
+        if row["number"] == 0:
+            if version != source["signed"]:
+                return
+            break
+        a = workflow.adjustment(sub["adjustment"], source["frozenValues"])
+        if not re.fullmatch(r"[\w][\w.+()-]{0,79}", a["layer"]):
+            return
+        changes.setdefault((a["layer"].casefold(), a["kind"]),
+                           {k: a[k] for k in ("layer", "kind", "afterMil", "bridge")})
+        version = row["baseVersion"]
+    else:
+        return  # 当前审模周期内没有完整的出发版链
+    model = _model_ref(t, source, winner)
+    if changes or model:
+        return dict(id=source["id"], version=best["version"], route=source["route"],
+                    mainOK=best["mainOK"], highOK=best["highOK"], adjustments=list(changes.values()), **model)
+
+
+def _references(t, tasks):
+    keys = ("boardId", "sourceSha256", "project", "refdes", "interface")
+    if not t.get("route") or not all(t.get(k) for k in keys):
+        return []
+    def component(task):
+        return task.get("modelInputs", {}).get("component", {}).get("kind")
+
+    def layer(name):
+        return re.sub(r"^l0+(?=\d)", "l", name.casefold())
+
+    refs = []
+    for ident, source in tasks.items():
+        if (ident == t["id"] or source.get("id") != ident or not re.fullmatch(r"[0-9a-f]{14}", ident)
+                or source.get("phase") != 5 or not source.get("signed") or not source.get("best")
+                or source.get("intent") or source.get("submission")
+                or any(source.get(k) != t[k] for k in keys)):
+            continue
+        try:
+            route = source["route"]
+            if not re.fullmatch(r"[\w][\w.+()-]{0,79}", route) or layer(route) == layer(t["route"]):
+                continue
+            if component(t) and component(source) and component(t) != component(source):
+                continue
+            ref = _best_reference(t, source)
+            if ref:
+                refs.append(ref)
+        except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError):
+            continue  # 旧记录不完整或不可信时，照常优化本案。
+    return refs
+
+
+def next_action(wb, t, tasks=None):
     run = t["automation"]
     if run["state"] == "archived":
         return dict(action="done", detail="优化已归档，汇报最佳版、指标和未达标项。")
@@ -126,7 +224,12 @@ def next_action(wb, t):
     p = t["intent"] or t["submission"]
     if not p:
         version, entry, _ = _source(t)
+        refs = _references(t, tasks or {})
         return dict(action="autoTrial", autoRunId=run["runId"], baseVersion=version, baseEntry=entry,
+                    references=refs, referenceHint=(
+                        "同板归档版仅供参考。P/N 深孔中心距、物理层和用途待核实，不能用引脚距或走线间距代替。"
+                        "modelRef 相对来源任务目录。先核实路径无链接、无锁和双文件摘要，仅从只读副本核实。"
+                        "不匹配或证据不足则跳过，继续本案。" if refs else ""),
                     candidates=str(Path(t["directory"]) / "candidates"),
                     remaining=t["frozenValues"]["最大试调轮数"] - t["used"],
                     detail="从 baseEntry 复制独立候选到 candidates/<新版号>/，仅在新副本按配置改一项并回读 Validate。"
@@ -145,6 +248,7 @@ def next_action(wb, t):
                 intentId=p["intentId"], jobId=p.get("jobId"),
                 measurements=str(Path(t["directory"]) / "measurements" / p["intentId"]),
                 detail="先原样运行 argv 对账。仅 PREPARED 或 WAITING 且仍在授权范围内才追加 --dispatch。"
+                       "本机 FAILED 且 canRecover=true 时，可按授权仅追加 --recover 一次核验同一解，后续只查原单，绝不重投。"
                        "派发后只查同一单，运行中等待。回读最新状态，仅 SUCCEEDED（队列须 fetched）后从同一解核对收敛和曲线。"
                        "在 measurements 补齐 channel.s4p、Diff1_TDR.csv，登记 autoRecord 带 autoRunId,intentId,jobId,"
                        "verified=true,converged=true,dip(插损凹陷布尔),evidence,result,direction,"

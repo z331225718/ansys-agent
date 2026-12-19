@@ -14,7 +14,8 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     PLAN-1.6.md OPTIMIZATION.md optimizer.py opt_curves.py dsh/test_optimize.mjs
     result_storage.py queue_staging.py web/report.js tests/test_result_storage.py tests/test_queue_staging.py tests/test_report_ui.py
     round_curves.py round_plots.py tests/test_round_curves.py tests/test_round_plots.py tests/plot_fixture.py
-    agent_run.py local_solve.py tests/test_agent_run.py tests/test_local_solve.py
+    agent_run.py local_solve.py tests/test_agent_run.py tests/test_local_solve.py tests/test_reuse_layers.py
+    solve_probe.py tests/test_solve_probe.py
     tests/test_optimizer.py tests/test_opt_curves.py tests/optimization_lab.py tests/test_optimization_lab.py
     tests/test_capacity.py tests/test_via_queue.py tests/test_jq_client.py tests/test_queue_workflow.py tests/jobqueue_cluster.py
     fast_model.py fast_edb.py fast_ports.py fast_setup.py serdes_112g.json
@@ -39,11 +40,15 @@ SKILLS = {
     "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
         references/源板与裁剪.md references/建模接口.md references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
     "hfss-via-optimization": """SKILL.md WORKFLOW.md agents/openai.yaml check_config.py
-        config.example.xml radius_limit.py references/geometry.md references/measurement.md
+        config.example.xml radius_limit.py reuse_layers.py references/reuse.md references/geometry.md references/measurement.md
         references/优化接口.md references/native.md references/record.md""".split(),
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**2.1.1 · [本机原单核验](workflows/via-workbench/README.md#本机原单核验)**　修复 PyAEDT 对 3D Layout 扫频状态的回读错误。遇到旧版 Setup3DLayout 缺少 post 时，可核验同一作业已保存的解，禁止重复求解。
+
+**2.1.1 · [同板跨层复用](.agents/skills/hfss-via-optimization/references/reuse.md)**　单案试调时，Agent 可只读参考同板同器件其它出线层的最佳版，核实孔距后沿用入口窗口、映射出线口挖空并推断 NFP 位置。
 
 **2.1.0 · [单案自动优化](workflows/via-workbench/README.md#210--单案自动优化)**　确认配置后发送一次自动优化草稿，Agent 通过本机或 JobQueue 自动执行第 0 轮、试调、选版和归档。每轮保留双图，中途可以暂停或接手。
 

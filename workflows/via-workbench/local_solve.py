@@ -20,6 +20,7 @@ import case_control
 import configs
 from evidence import require
 import result_storage
+import solve_probe
 from serve import record_lock
 import workflow
 
@@ -122,6 +123,10 @@ def completed(wb, task):
 def _view(row):
     view = {k: row[k] for k in ("state", "intentId", "jobId", "entry", "step")}
     view["resultDir"] = str(Path(row["entry"]).parent)
+    if row.get("recoveryOf"):
+        view["recovery"] = True
+    if row["state"] == "SUCCEEDED" and row.get("sweepEvidence"):
+        view["sweepEvidence"] = row["sweepEvidence"]
     if row["state"] == "RUNNING":
         pid = row.get("desktopPid")
         elapsed = time.time() - row["updated"]
@@ -131,23 +136,54 @@ def _view(row):
     return view
 
 
-def _spawn(wb, ident, ticket, folder):
+def _recoverable(row, folder):
+    """只恢复明确发生在分析成功后的读数错误，通用 FAILED 不具备资格。"""
+    if row.get("state") != "FAILED" or row.get("recoveryOf"):
+        return False
+    if row.get("probeFailed") and row.get("savedHash"):
+        return True
+    # 2.1.0 在保存之前触发 PyAEDT 属性异常，旧回执未持久化异常类型。
+    log = folder / "local-solve.log"
+    try:
+        size = result_storage.stamp(log)[0]
+        with log.open("rb") as stream:
+            stream.seek(max(0, size - 65536))
+            tail = stream.read()
+    except (ValueError, OSError):
+        return False
+    return (b"s.is_solved" in tail
+            and b"AttributeError: 'Setup3DLayout' object has no attribute 'post'" in tail)
+
+
+def _spawn(wb, ident, ticket, folder, *, recovery=False):
     args = [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), "--root", str(wb.root),
             "--id", ident, "--intent", ticket, "--worker"]
     if wb.project_root:
         args.extend(["--project-root", str(wb.project_root)])
-    with (folder / "local-solve.log").open("xb") as log:
+    log_path = folder / ("local-recovery.log" if recovery else "local-solve.log")
+    if recovery and log_path.exists():
+        result_storage.stamp(log_path)
+    with log_path.open("ab" if recovery else "xb") as log:
         return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).pid
 
 
-def run(wb, ident, ticket, *, dispatch=False):
+def run(wb, ident, ticket, *, dispatch=False, recover=False):
     """同一意图只派发一次。昂贵的源文件核对在工作台锁外完成。"""
+    require(not (dispatch and recover), "原单核验不能同时派发")
     with record_lock(wb.root):
         t, event = _current(wb, wb.read(), ident, ticket)
+        require(not recover or t["submission"], "未提交的意图没有原单可核验")
         if t["submission"]:
-            return _view(_read(wb, t, event))
-        if not dispatch:
+            row = _read(wb, t, event)
+            rec, entry = _paths(wb, t, event)
+            eligible = _recoverable(row, rec.parent)
+            if not recover or not eligible:
+                view = _view(row)
+                if eligible:
+                    view.update(canRecover=True, step="求解后回读异常，可用 --recover 核验原解，禁止重投")
+                return view
+        elif not dispatch:
             return dict(state="PREPARED", intentId=ticket)
     import agent_run
     source = Path(event["entry"])
@@ -156,6 +192,8 @@ def run(wb, ident, ticket, *, dispatch=False):
     signed_hash = source_hash if t["phase"] == 3 else agent_run.digest(Path(t["model"]))
     require(signed_hash == t["automation"]["signedHash"], "签收工程已变化")
     workflow.check_source(t, Path(t["model"]))
+    if recover:
+        return _recover(wb, ident, ticket, event, row, rec, entry)
     with record_lock(wb.root):
         db = wb.read()
         t, current = _current(wb, db, ident, ticket, launch=True)
@@ -180,6 +218,49 @@ def run(wb, ident, ticket, *, dispatch=False):
                    workerPid=pid, cores=capacity.demand(wb.root, "solve")["cores"])
             db["revision"] += 1
             wb.write(db)
+        except Exception:
+            capacity.release(wb.root, key)
+            raise
+        return _view(row)
+
+
+def _recover(wb, ident, ticket, event, row, rec, entry):
+    """独立核验已有解。保留原回执和日志，绝不复制工程、提交新作业或调用分析。"""
+    import agent_run
+    expected = row.get("savedHash") if row.get("probeFailed") else event["entryHash"]
+    require(agent_run.digest(entry) == expected, "原求解副本与记录不符，保留现场，不自动恢复")
+    files, _ = result_storage.local_manifest(entry.with_suffix(".aedtresults"))
+    require(files, "缺少原单的求解结果，禁止重新派发")
+    with record_lock(wb.root):
+        task, current = _current(wb, wb.read(), ident, ticket, launch=True)
+        require(task["submission"] and current == event and _paths(wb, task, current) == (rec, entry),
+                "原单或授权已变化")
+        latest = _read(wb, task, current)
+        if latest["receiptHash"] != row["receiptHash"]:
+            return _view(latest)
+        require(_recoverable(latest, rec.parent) and not capacity.running(row["workerPid"])
+                and not capacity.running(row["desktopPid"]), "原工作进程或 AEDT 仍在运行，禁止恢复")
+        key = row["jobId"]
+        require(not any(x["key"] == key for x in capacity.snapshot(wb.root)["entries"]),
+                "原单仍有资源占位，请先核对进程")
+        if not capacity.acquire(wb.root, key, ident, "solve"):
+            capacity.release(wb.root, key)
+            return dict(state="FAILED", canRecover=True, intentId=ticket, jobId=key,
+                        step="核验容量不足，稍后只用 --recover，不要派发")
+        try:
+            raw = rec.read_bytes()
+            old_hash = row.pop("receiptHash")
+            require(hashlib.sha256(raw).hexdigest() == old_hash, "原回执已变化")
+            backup = rec.with_name("local-solve.failed.json")
+            if backup.exists():
+                result_storage.stamp(backup)
+                require(backup.read_bytes() == raw, "先前备份不同，请核对原回执")
+            else:
+                with backup.open("xb") as stream:
+                    stream.write(raw)
+            pid = _spawn(wb, ident, ticket, rec.parent, recovery=True)
+            _write(rec, row, state="RUNNING", step="启动核验进程", recoveryOf=old_hash,
+                   recoveryInput=expected, workerPid=pid, desktopPid=None)
         except Exception:
             capacity.release(wb.root, key)
             raise
@@ -212,7 +293,8 @@ def _native(entry, row, mark, recheck):
     import fast_setup
     runtime = prepare_native_runtime(entry.parents[5], desktop=True)
     from ansys.aedt.core import Hfss3dLayout, desktop as api, settings
-    settings.aedt_log_file = str((runtime or entry.parent) / "desktop.log")
+    recovery = bool(row.get("recoveryOf"))
+    settings.aedt_log_file = str((runtime or entry.parent) / ("recovery-desktop.log" if recovery else "desktop.log"))
 
     class Watch(NativeWatch):
         # 与建模共用进程监视。求解的进程号写本单回执，不能登记到建模占位。
@@ -231,7 +313,7 @@ def _native(entry, row, mark, recheck):
     watch.step("启动 AEDT", "startup")
     desktop = watch.launch(api, "2026.1")
     try:
-        watch.step("核对设计与 Validate", "active")
+        watch.step("打开原单并核对设计" if recovery else "核对设计与 Validate", "active")
         app = Hfss3dLayout(project=str(entry), design=row["baselineDesign"], version="2026.1",
                            non_graphical=True, new_desktop=False, aedt_process_id=watch.pid)
         require(app and app.desktop_class.aedt_process_id == watch.pid
@@ -239,15 +321,22 @@ def _native(entry, row, mark, recheck):
                 "本机副本、进程或设计不匹配")
         name, sweep = row["baselineSetup"], row["baselineSweep"]
         fast_setup.verify(app, {"modelInputs": {"setup": dict(mode="existing", setupName=name, sweepName=sweep)}})
-        require(app.odesign.ValidateCircuit() == 1 and not app.odesktop.GetMessages("", "", 2), "Validate 未通过")
-        recheck()
-        watch.step("求解", "active")
-        require(app.analyze_setup(name=name, cores=row["cores"], blocking=True), "原生求解未完成")
+        if not recovery:
+            require(app.odesign.ValidateCircuit() == 1 and not app.odesktop.GetMessages("", "", 2), "Validate 未通过")
+            recheck()
+            watch.step("求解", "active")
+            require(app.analyze_setup(name=name, cores=row["cores"], blocking=True), "原生求解未完成")
+            watch.step("保存已求解副本", "active")
+            require(app.save_project(), "求解完成但未能保存副本")
+        require(not app.odesktop.GetMessages("", "", 2), "AEDT 报错，请核对原单")
         watch.step("回读指定扫频", "active")
-        require(not app.odesktop.GetMessages("", "", 2)
-                and any(s.is_solved for setup in app.setups if setup.name == name
-                        for s in setup.sweeps if s.name == sweep) and app.save_project(),
-                "求解报错、指定扫频未取到解或副本保存失败")
+        try:
+            probe = solve_probe.verify(app, name, sweep)
+        except Exception:
+            mark(probeFailed=True)
+            raise
+        require(not app.odesktop.GetMessages("", "", 2), "回读指定扫频时 AEDT 报错")
+        mark(sweepEvidence=probe)
     finally:
         watch.step("关闭 AEDT", "closing")
         closed = desktop.release_desktop(close_projects=True, close_on_exit=True)
@@ -264,9 +353,11 @@ def _worker(wb, ident, ticket):
         require(t["submission"], "没有已登记的本机作业")
         rec, entry = _paths(wb, t, event)
         row = _read(wb, t, event)
-        require(row["state"] == "RUNNING" and row["step"] == "启动工作进程", "本机作业已执行，禁止重复启动")
+        recovery = bool(row.get("recoveryOf"))
+        initial = "启动核验进程" if recovery else "启动工作进程"
+        require(row["state"] == "RUNNING" and row["step"] == initial, "本机作业已执行，禁止重复启动")
         row.pop("receiptHash")
-        _write(rec, row, workerPid=os.getpid(), step="复制工程")
+        _write(rec, row, workerPid=os.getpid(), step="核对原单" if recovery else "复制工程")
 
     guard = threading.Lock()
 
@@ -286,19 +377,39 @@ def _worker(wb, ident, ticket):
 
     try:
         recheck()
-        _copy(Path(event["entry"]), entry, event["entryHash"])
+        if recovery:
+            require(agent_run.digest(entry) == row["recoveryInput"]
+                    and workflow.sha(rec.with_name("local-solve.failed.json")) == row["recoveryOf"],
+                    "原单副本或失败回执已变化，停止核验")
+        else:
+            _copy(Path(event["entry"]), entry, event["entryHash"])
         recheck()
         _native(entry, row, mark, recheck)
         mark(step="结果核验")
         files, dirs = result_storage.local_manifest(entry.with_suffix(".aedtresults"))
         require(files and row.get("desktopPid") and not capacity.running(row["desktopPid"])
                 and row["state"] == "RUNNING", "本次求解结果或进程状态异常")
-        mark(state="SUCCEEDED", step="已完成求解，待核实收敛与取数", solvedHash=agent_run.digest(entry),
+        solved = agent_run.digest(entry)
+        if recovery:
+            recheck()
+            require(row.get("sweepEvidence") and row["recoveryInput"] == solved,
+                    "没有可核验的原单扫频，或只读核验后工程已变化")
+        mark(state="SUCCEEDED", step="原单已有解核验通过，待核实收敛与取数" if recovery else
+             "已完成求解，待核实收敛与取数", solvedHash=solved, probeFailed=False,
              resultStamps=files, resultDirs=dirs)
     except Exception:
         traceback.print_exc()
-        mark(state="UNKNOWN" if row.get("desktopPid") and capacity.running(row["desktopPid"]) else "FAILED",
-             step="本机求解中断，请核对 local-solve.log 和进程，禁止重发")
+        active = row.get("desktopPid") and capacity.running(row["desktopPid"])
+        if not recovery and not active and row.get("probeFailed"):
+            try:
+                mark(savedHash=agent_run.digest(entry))
+            except (OSError, ValueError, RuntimeError):
+                traceback.print_exc()
+        mark(state="UNKNOWN" if active else "FAILED",
+             step="原单核验失败，保留原回执，检查 local-recovery.log，禁止重发" if recovery else
+             "本机求解中断，请核对 local-solve.log 和进程，禁止重发")
+        if not active:
+            capacity.release(wb.root, row["jobId"])
         return 1
     capacity.release(wb.root, row["jobId"])
     return 0
@@ -312,6 +423,7 @@ def main():
     p.add_argument("--intent", required=True)
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--dispatch", action="store_true")
+    mode.add_argument("--recover", action="store_true", help="仅核验已提交本机作业的现有解，不重新求解")
     mode.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args()
     try:
@@ -319,7 +431,8 @@ def main():
         wb = workflow.Workbench(args.root, project_root=args.project_root)
         if args.worker:
             return _worker(wb, args.id, args.intent)
-        print(json.dumps(run(wb, args.id, args.intent, dispatch=args.dispatch), ensure_ascii=False))
+        print(json.dumps(run(wb, args.id, args.intent, dispatch=args.dispatch, recover=args.recover),
+                         ensure_ascii=False))
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         print(json.dumps(dict(state="UNKNOWN", error=str(exc)), ensure_ascii=False))

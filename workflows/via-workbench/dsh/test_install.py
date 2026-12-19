@@ -39,7 +39,7 @@ class InstallationTests(unittest.TestCase):
                      "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
                      "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py",
                      "result_storage.py", "queue_staging.py", "web/report.js",
-                     "round_curves.py", "round_plots.py", "agent_run.py", "local_solve.py", *install.IMPEDANCE,
+                     "round_curves.py", "round_plots.py", "agent_run.py", "local_solve.py", "solve_probe.py", *install.IMPEDANCE,
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
             asset = self.source.parent / name
             asset.parent.mkdir(parents=True, exist_ok=True)
@@ -50,7 +50,8 @@ class InstallationTests(unittest.TestCase):
             skill.mkdir(parents=True)
             (skill / "SKILL.md").touch()
             (skill / "WORKFLOW.md").touch()
-        for name in ("config.example.xml", "check_config.py", "radius_limit.py"):
+        (self.skills / install.OPTIMIZE / "references").mkdir()
+        for name in ("config.example.xml", "check_config.py", "radius_limit.py", "reuse_layers.py", "references/reuse.md"):
             (self.skills / install.OPTIMIZE / name).touch()
         mock = patch.multiple(install, HERE=self.source, ROOT=self.root)
         mock.start()

@@ -619,7 +619,7 @@ class Workbench:
             if task and task["phase"] in (3, 4):
                 context["baselinePlan"] = agent_run.plan(self, db, task, owner)
             if task and task.get("automation"):
-                context["autoNext"] = agent_run.next_action(self, task)
+                context["autoNext"] = agent_run.next_action(self, task, db["tasks"])
         return dict(**context, resourceRoot=str(self.root.resolve()), owner=owner, task=task, config=c, modelPlan=plan,
                     nativePlan=native, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
                     canPickProjectPath=sys.platform == "win32",

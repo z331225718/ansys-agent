@@ -1,20 +1,26 @@
 ---
 name: hfss-via-optimization
-description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分过孔。适用于检查优化配置、计算 Anti-pad 上限、用原生 TDR 指导跑道和 NFP 试调、按分段差分回损选版或从历史结果继续。需要从 BRD 选网、裁剪、补孔或建端口时先做初始建模。
+description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分过孔。适用于检查优化配置、计算 Anti-pad 上限、借鉴同板同器件不同出线层的最佳版、用原生 TDR 指导跑道和 NFP 试调、按分段差分回损选版或从历史结果继续。需要从 BRD 选网、裁剪、补孔或建端口时先做初始建模。
 ---
 
 # HFSS 3D Layout 差分过孔优化
 
 一次处理已确认的一对 P/N、一个器件端和一个局部模型。**TDR 指导下一步，分段回损决定保留版，插损用于查异常。** 用中文报告。先读[工作流](WORKFLOW.md)，从有证据的最近一步继续。
 
+## 同板跨出线层借鉴
+
+选层前按[同板跨层复用](references/reuse.md)主动查同一板次、器件和界面的历史最佳版。核实对应孔段 P/N 孔心距、拓扑和真实铜形。入口窗口保留物理层，出线挖空保持相对侧别，孔身 NFP 按有效孔深和本案 TDR 推断。用 [reuse_layers.py](reuse_layers.py) 提出候选。照常建立目标案基线，不能借用其它层的结果。没有可靠参考时按原流程继续。
+
 ## 2.1.0 · 单案连续自动优化
+
+**2.1.1 本机原单恢复**　若提交仍在途且本机命令返回 `FAILED` 与 `canRecover=true`，仅在本案恢复或连续优化授权内，对 `autoNext.argv` 追加一次 `--recover`。它在独立进程重开原求解副本，核实同一设计、设置和扫频的真实 S 样本。不要追加 `--dispatch`、重建意图或重做分析。后续原样查原单，失败则停下。`SUCCEEDED` 仅表示有可读解，仍须核实收敛、覆盖、端口和曲线。仅要求核验时在报告结果后停止。
 
 收到工程师从工作台发送的第 4 至 6 步自动优化授权后，保持同一会话循环至归档，沿用签收版和冻结配置，不逐轮询问。仅查看状态、初始建模和多案例总控不适用此授权。
 
 1. DSH 用 `via_workbench_status({})` 读当前单案，勿带 id 或认领。事件通过 `via_workbench_update({event:JSON字符串})` 提交，带最新顶层 id、revision。独立模式用草稿指定的 sync.py。执行前和回执后均回读，核对签收版本、冻结配置、周期、模式和权限。先在独立副本核实实际 design、setup、sweep，按授权草稿补齐并发送一次 `autoStart`。已有自动流程只续办原 runId。收到重复请求、超时或意外断开时先查状态，禁止重发旧事件。
 2. 只按 `autoNext` 操作。dispatch / check 时核实参数指向本机安装的 local_solve.py 或 via_queue.py 和本案，按 argv 参数数组执行，不拼接 shell 命令。首次先查，只有 PREPARED 或 WAITING 且本轮仍授权时追加 `--dispatch`。提交由脚本绑定，不另做 submit。对运行中作业每隔 15–60 秒查询原单，直至明确终态。不得全局调度、复制令牌或切换求解端。失败、状态不明、暂停、接手或授权变化即停下，保留作业与证据。
 3. SUCCEEDED 后先核实指定解与收敛，队列还须 fetched。按[原生取数](references/measurement.md)在同一解核实端口顺序、扫频、TDR 工况和时间窗，检查插损凹陷与回流。仅读求解副本，避免重新保存或改动结果文件。队列缺少的曲线或本机曲线导出到 autoNext.measurements 下的 channel.s4p 和 Diff1_TDR.csv。用 `autoRecord` 提交 autoNext 指定的实际依据。回损和 TDR 值由工作台从曲线计算。缺证据先从原解补取，禁止重新派发或用模拟曲线填补。
-4. autoTrial 时对照最佳版、出发版和最近轮次，按下文几何规则逐轮选择方向。仅复制 baseEntry 的 .aedt 和同名 .aedb 到 candidates/新版号 下，版号用英文字母、数字、下划线或短横线。用官方原生接口修改一项、量实铜和间距、保存重开并 Validate，关闭后按 autoNext 字段登记 `autoTrial`，确认新意图后回到第 2 项。达标或用尽预算后自动归档。仅在确认无可行调整时才可用 `autoFinish` 提交实测限制和停止原因，缺数据或工具报错不能作为提前归档理由。
+4. autoTrial 时先看 `autoNext.references` 中的同板历史线索，按上面的跨层规则核验，再对照本案最佳版、出发版和最近轮次选方向。仅复制本案 baseEntry 的 .aedt 和同名 .aedb 到 candidates/新版号 下，版号用英文字母、数字、下划线或短横线。用官方原生接口修改一项、量实铜和间距、保存重开并 Validate，关闭后按 autoNext 字段登记 `autoTrial`，确认新意图后回到第 2 项。达标或用尽预算后自动归档。仅在确认无可行调整时才可用 `autoFinish` 提交实测限制和停止原因，缺数据或工具报错不能作为提前归档理由。
 5. done 时汇报最佳版、指标、与目标的差距和证据位置。stop 时停止派发。此流程不用下文的逐项手动授权、prepare、submit 或手填 record。
 
 ## 1.9.1 · 每轮双图
@@ -65,7 +71,7 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 4. **逐轮试调。** 每轮一个可验证的改动，回读实际差异、Validate、按授权求解。保护回损最佳版，TDR 改善可在试调版上有限续调。使用[工作记录](references/record.md)区分基线、出发版、试调版和保留版。
 5. **交付可恢复的版本。** 给出改动、结果、下一步三行简报，附几何尺寸、曲线和证据。说明仍超限的频段与未验证项。插损若有凹陷，提示排查谐振及地孔回流，另列加地孔建议。
 
-随附脚本只做离线预检和距离计算。联系 AEDT、读取结果、改几何时使用官方 PyAEDT-MCP、PyAEDT、PyEDB 或 AEDT 原生接口，按[接口与回读](references/native.md)核实当前版本和实际对象。
+随附脚本只做离线预检、距离计算和跨层候选映射。联系 AEDT、读取结果、改几何时使用官方 PyAEDT-MCP、PyAEDT、PyEDB 或 AEDT 原生接口，按[接口与回读](references/native.md)核实当前版本和实际对象。
 
 ## 手动流程的接口与工作台交接
 
