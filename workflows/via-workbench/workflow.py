@@ -686,6 +686,8 @@ class Workbench:
         context["optimizations"] = optimizer.rows(db, [ident] if scoped else None)
         context["resultStorage"] = result_storage.view(db, ident if scoped else None)
         context["roundPlots"] = round_plots.view(self.root, task, db.get("optimizations", {}).get(ident))
+        import antipad_plots
+        context["antipadPlots"] = antipad_plots.view(self.root, task, db.get("optimizations", {}).get(ident))
         context["plotSources"] = round_plots.sources(db, task)
         if not scoped:
             import via_queue
@@ -1268,6 +1270,8 @@ class Workbench:
             if op == "record":
                 evidence(b, "result", "结果与时域判断")
                 record(t, b, c)
+                import antipad_plots
+                antipad_plots.record(self.root, t, t["rounds"][-1])
                 close_attempt(t, "recorded", t["rounds"][-1]["decision"])
             elif op == "prepare":
                 prepare(t, b)

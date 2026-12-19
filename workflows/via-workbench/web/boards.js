@@ -564,14 +564,14 @@ const boards=(()=>{
     const available=[data.p,data.n].some(net=>data.paths?.[net]?.length||data.vias?.[net]?.length);
     const scope=available?'绿 P、蓝 N，走线按中心线绘制，弧线按弦示意。':'未显示 P/N 走线和过孔。';
     const warning=data.previewTruncated?.length?'部分 P/N 走线或过孔已省略。':'';
-    return scope+warning+'灰点为其他引脚。地孔按孔心位置计数，悬停查看网名和跨层。请在原版图核对孔径、切边和回流路径。'
+    return scope+warning+'灰点为其他引脚。圆形为地孔，菱形为 GND 引脚（含 BGA / Bump 焊盘）；悬停查看网名、引脚号和层别。请在原版图核对孔径、切边和回流路径。'
   }
   // Match the neighbourhood queried by boardGround. Never expand the actual cut box.
   const groundMargin=0.5;
   function groundLayer(ground,box,X,Y,scale){
-    if(!ground)return {holes:'',legend:''};
-    const {groundVias=[],groundState,groundTotal,groundMessage}=ground;
-    const [l,b,r,u]=box,counts={inside:0,outside:0,edge:0};
+    if(!ground)return {holes:'',pins:'',legend:''};
+    const {groundVias=[],groundPins=[],groundState,groundTotal=0,groundPinTotal=0,groundMessage}=ground;
+    const [l,b,r,u]=box,counts={inside:0,outside:0,edge:0},pinCounts={inside:0,outside:0,edge:0};
     const labels={inside:'框内',outside:'框外',edge:'孔心压线'};
     const radius=Math.min(4,Math.max(1.5,scale*.12));
     // Stacked vias share a centre in plan view. Keep every net and span in the tooltip.
@@ -588,15 +588,32 @@ const boards=(()=>{
       const title=`${labels[pos]} · (${x}, ${y}) mm\n${spans.join('\n')}`;
       return `<circle class="ground-hole ${pos}" cx="${X(x)}" cy="${Y(y)}" r="${radius}"><title>${esc(title)}</title></circle>`
     }).join('');
-    const limited=groundTotal>groundVias.length;
+    const pinsBySite=new Map();
+    for(const {x,y,net,refdes,pin,layer} of groundPins){
+      const key=`${x},${y}`;
+      if(!pinsBySite.has(key))pinsBySite.set(key,{x,y,names:[]});
+      pinsBySite.get(key).names.push(`${refdes}.${pin} · ${layer||'层未知'} · ${net}`);
+    }
+    const pinMarks=Array.from(pinsBySite.values(),({x,y,names})=>{
+      const d=Math.min(x-l,y-b,r-x,u-y);
+      const pos=d===0?'edge':d>0?'inside':'outside';
+      pinCounts[pos]++;
+      const title=`${labels[pos]} GND 引脚 · (${x}, ${y}) mm\n${names.join('\n')}`;
+      const cx=X(x),cy=Y(y);
+      return `<path class="ground-pin ${pos}" d="M${cx} ${cy-radius}L${cx+radius} ${cy}L${cx} ${cy+radius}L${cx-radius} ${cy}Z"><title>${esc(title)}</title></path>`
+    }).join('');
+    const limited=groundTotal>groundVias.length,pinLimited=groundPinTotal>groundPins.length;
     const status=groundState==='loading'?(groundMessage||'正在读取地孔…'):
       groundState!=='ready'?(groundMessage||'地孔数据不完整，请核对原版图。'):
-      limited?`地孔密集，仅显示 ${groundVias.length} / ${groundTotal} 条跨层记录，请缩小范围。`:'';
-    const stats=groundVias.length||groundState==='ready'?`<div class="ground-legend">
+      [limited?`地孔密集，仅显示 ${groundVias.length} / ${groundTotal} 条跨层记录，请缩小范围。`:'',
+       pinLimited?`GND 引脚密集，仅显示 ${groundPins.length} / ${groundPinTotal} 个，请缩小范围。`:''].filter(Boolean).join(' ');
+    const hasPins=groundPins.length||groundPinTotal;
+    const stats=groundVias.length||hasPins||groundState==='ready'?`<div class="ground-legend">
       <strong>${limited||groundState!=='ready'?'已显示的地孔':'GND 孔位'}</strong>
       <span class="inside">框内 ${counts.inside}</span><span class="outside">框外 ${groundMargin} mm 内 ${counts.outside}</span>
-      ${counts.edge?`<span class="edge">孔心压线 ${counts.edge}</span>`:''}</div>`:'';
-    return {holes,legend:stats+(status?`<p class="${groundState==='loading'?'hint':'banner'}">${esc(status)}</p>`:'')}
+      ${counts.edge?`<span class="edge">孔心压线 ${counts.edge}</span>`:''}
+      ${hasPins?`<span class="pin-total">GND 引脚：框内 ${pinCounts.inside} · 框外 ${groundMargin} mm 内 ${pinCounts.outside}${pinCounts.edge?' · 中心压线 '+pinCounts.edge:''}</span>`:''}</div>`:'';
+    return {holes,pins:pinMarks,legend:stats+(status?`<p class="${groundState==='loading'?'hint':'banner'}">${esc(status)}</p>`:'')}
   }
   // Project millimetres into the viewport with equal X and Y scale, positive Y pointing up.
   function preview(data,box,all=false,ground=null){
@@ -616,7 +633,7 @@ const boards=(()=>{
     const interval=10**Math.floor(Math.log10(75/s));
     const unit=[5,2,1].find(n=>n*interval*s<=75)*interval;
     const labelsOverlap=Math.hypot(pins[0].x-pins[1].x,pins[0].y-pins[1].y)*s<28;
-    const {holes,legend}=groundLayer(ground,box,X,Y,s);
+    const {holes,pins:groundPins,legend}=groundLayer(ground,box,X,Y,s);
     return `<svg class="source-map" viewBox="0 0 420 244" role="img" aria-label="引脚、过孔和裁剪框预览，X 向右、Y 向上">
       <rect width="420" height="244" fill="#e3eaee"/><rect ${rect(bounds)} fill="#f7fafc"/>
       <path d="${Array.from({length:Math.ceil(420/(unit*s))},(_,i)=>`M${i*unit*s} 0V244M0 ${i*unit*s}H420`).join('')}" stroke="#dce5eb"/>
@@ -624,6 +641,7 @@ const boards=(()=>{
       ${holes}
       ${traces(data,X,Y)}
       ${visible.map(pin=>`<circle cx="${X(pin.x)}" cy="${Y(pin.y)}" r="4" fill="${contains(box,pin)?'#c2730f':'#7b8b9c'}"><title>${esc(coord(pin))}</title></circle>`).join('')}
+      ${groundPins}
       ${pins.map((pin,i)=>{
         const x=X(pin.x),y=Y(pin.y),dy=labelsOverlap?(i?19:-19):0;
         return `<g transform="translate(${x} ${y})" fill="${i?'#3965b8':'#007b68'}">
@@ -640,7 +658,7 @@ const boards=(()=>{
   function mapPanel(data,box,edit=false){
     const {pins,other,bounds}=data;
     return `<div class="source-caption"><strong>裁剪范围 · mm</strong>
-      <label class="tick"><input type="checkbox" class="ground-toggle" checked>显示 GND 孔</label>
+      <label class="tick"><input type="checkbox" class="ground-toggle" checked>显示 GND 孔与引脚</label>
       ${other.length?'<label class="tick"><input type="checkbox" class="overview">显示所有端</label>':''}</div>
       <div class="source-preview" aria-live="polite">${preview(data,box,false,{groundState:'loading'})}</div>
       ${edit?`<div class="actions">${[1,3].map(m=>`<button type="button" class="btn" data-margin="${m}">外扩 ${m} mm</button>`).join('')}</div>

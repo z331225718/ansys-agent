@@ -66,6 +66,19 @@ for(const [groundState,warning] of [['loading',/读取地孔/],['partial',/地�
 }
 const dense=ui.preview(data,box,false,{...ready,groundTotal:1520});
 assert.match(dense,/已显示的地孔[^]*仅显示 3 \/ 1520/);
+const pin={x:3.25,y:2.25,refdes:'U21',pin:'B7',layer:'TOP',net:'VSS<G>'};
+const withPins={...ready,groundPinTotal:2,groundPins:[pin,{...pin,x:6.5,refdes:'U1',pin:'A1',net:'GND'}]};
+const pinsPlot=ui.preview(data,box,false,withPins);
+assert.match(pinsPlot,/ground-pin inside/);
+assert.match(pinsPlot,/ground-pin outside/);
+assert.match(pinsPlot,/U21\.B7 · TOP · VSS&lt;G&gt;/);
+assert.match(pinsPlot,/GND 引脚：框内 1 · 框外 0\.5 mm 内 1/);
+assert.match(ui.mapPanel(data,box),/显示 GND 孔与引脚/);
+assert.doesNotMatch(pinsPlot,/<G>/);
+assert.equal(pinsPlot.match(/class="ground-pin inside"/g).length,1);
+assert.equal(pinsPlot.match(/class="ground-hole inside"/g).length,1);
+assert.match(ui.preview(data,box,false,{...ready,groundPinTotal:1520,groundPins:withPins.groundPins}),
+             /GND 引脚密集，仅显示 2 \/ 1520 个/);
 
 setImmediate(async()=>{
   const inputs=box.map(valueAsNumber=>({valueAsNumber})),toggle=element('.ground-toggle'),view=element('.source-preview');

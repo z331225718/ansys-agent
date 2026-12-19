@@ -65,6 +65,34 @@ class GroundPreviewTests(unittest.TestCase):
                          + [dict(via(3, 7.5), net="1V8_AGND"), dict(via(2, 0.5), net="vss")])
         self.assertEqual(self.wb.file.read_bytes(), before)
 
+    def test_ground_pins_include_bga_and_bump_with_margin_and_exclude_signals(self):
+        pins = [
+            dict(refdes="U1", pin="A1", x=0.3, y=2, layer="TOP", net="GND"),      # BGA ball, outside margin
+            dict(refdes="U1", pin="A2", x=3, y=4, layer="TOP", net="GND"),       # BGA ball, inside cut
+            dict(refdes="U21", pin="B2", x=4.5, y=7.5, layer="BOTTOM", net="VSS"),  # bump, outside margin
+            dict(refdes="U21", pin="B3", x=3, y=0.5, layer="BOTTOM", net="1V8_AGND"),  # bump, edge
+            dict(refdes="U1", pin="C1", x=4.50001, y=3, layer="TOP", net="GND"),  # beyond margin
+            dict(refdes="U1", pin="D1", x=3, y=3, layer="TOP", net="TX_P"),      # not ground
+            dict(refdes="U1", pin="E1", x=3, y=3, layer="TOP", net="GND_SENSE"),  # not ground net name
+        ]
+        self.save(groundComplete=True, nets={"GND": pins[:2] + [pins[4]],
+                                             "VSS": [pins[2]], "1V8_AGND": [pins[3]],
+                                             "TX_P": [pins[5]], "GND_SENSE": [pins[6]]},
+                  vias={"GND": [via(3, 3.5)]})
+        before = self.wb.file.read_bytes()
+        with patch.object(ground, "_supplement", side_effect=AssertionError):
+            result = self.query()
+        self.assertEqual(self.wb.file.read_bytes(), before)
+        self.assertEqual(result["groundState"], "ready")
+        self.assertEqual(result["groundPinTotal"], 4)
+        self.assertEqual(result["groundPins"], [
+            dict(net="GND", x=0.3, y=2, refdes="U1", pin="A1", layer="TOP"),
+            dict(net="GND", x=3, y=4, refdes="U1", pin="A2", layer="TOP"),
+            dict(net="VSS", x=4.5, y=7.5, refdes="U21", pin="B2", layer="BOTTOM"),
+            dict(net="1V8_AGND", x=3, y=0.5, refdes="U21", pin="B3", layer="BOTTOM"),
+        ])
+        self.assertEqual(result["groundVias"], [dict(via(3, 3.5), net="GND")])
+
     def test_reject_stale_record_invalid_box_and_index_change(self):
         self.save()
         with patch.object(ground, "_supplement", side_effect=AssertionError):

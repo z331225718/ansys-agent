@@ -81,6 +81,36 @@ def _nearby(vias, box):
     return dict(groundVias=points, groundTotal=total)
 
 
+def _nearby_pins(nets, box):
+    """裁剪框外扩半毫米内的 GND 引脚（含 BGA 焊球、Bump 凸点等器件焊盘）。"""
+    left, bottom, right, top = box
+    x0, y0 = round(left - MARGIN, 9), round(bottom - MARGIN, 9)
+    x1, y1 = round(right + MARGIN, 9), round(top + MARGIN, 9)
+    hits = []
+    for net, pins in (nets or {}).items():
+        if not is_ground_net(net) or not isinstance(pins, list):
+            continue
+        for pin in pins:
+            if (not isinstance(pin, dict) or not isinstance(pin.get("refdes"), str)
+                    or not isinstance(pin.get("pin"), str)):
+                continue
+            x, y = pin.get("x"), pin.get("y")
+            if (type(x) not in (int, float) or type(y) not in (int, float)
+                    or not x0 <= x <= x1 or not y0 <= y <= y1):
+                continue
+            hits.append((net, pin))
+    total = len(hits)
+    if total > LIMIT:
+        def distance(hit):
+            x, y = hit[1]["x"], hit[1]["y"]
+            return abs(max(left - x, bottom - y, x - right, y - top))
+
+        hits = heapq.nsmallest(LIMIT, hits, key=distance)
+    points = [dict(net=net, x=pin["x"], y=pin["y"], refdes=pin["refdes"], pin=pin["pin"],
+                   layer=pin.get("layer") or "") for net, pin in hits]
+    return dict(groundPins=points, groundPinTotal=total)
+
+
 def _needs_read(index):
     if "vias" not in index:
         return True
@@ -93,10 +123,11 @@ def _needs_read(index):
 def preview(root, board, index, body):
     box = checked_box(body.get("bbox"), index["bounds"])
     vias = index.get("vias", {})
+    pins = _nearby_pins(index.get("nets", {}), box)
     state, note = "ready", ""
     if not any(map(is_ground_net, index["nets"])) and not any(map(is_ground_net, vias)):
         return dict(groundState="partial", groundVias=[], groundTotal=0,
-                    groundMessage="未识别到常见的 GND 或 VSS 地网名，请核对原版图。")
+                    groundMessage="未识别到常见的 GND 或 VSS 地网名，请核对原版图。", **pins)
     if index.get("groundComplete") is False:
         state, note = "partial", "部分地孔位置或跨层不明，显示结果可能不全。"
     elif _needs_read(index):
@@ -108,7 +139,7 @@ def preview(root, board, index, body):
                 vias = extra
         except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError):
             state, note = "partial", "地孔补读失败。请核对整板 AEDB、PyEDB 和 EDB 许可，30 秒后重新打开预览重试。"
-    return dict(groundState=state, groundMessage=note, **_nearby(vias, box))
+    return dict(groundState=state, groundMessage=note, **pins, **_nearby(vias, box))
 
 
 if __name__ == "__main__":

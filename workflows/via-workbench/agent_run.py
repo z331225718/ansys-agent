@@ -395,6 +395,8 @@ def _record(wb, db, t, b):
     data = {k: b.get(k) for k in ("verified", "dip", "evidence", "result", "direction")}
     scoring.record(t, dict(data, version=p["version"], **m), dict(values=t["frozenValues"]))
     r = t["rounds"][-1]
+    import antipad_plots
+    antipad_plots.record(wb.root, t, r)
     r.update(m, autoRunId=run["runId"], execution=run["mode"], entry=p["entry"], entryHash=p["entryHash"],
              tdrWindowPs=b["tdrWindowPs"], **extra)
     workflow.close_attempt(t, "recorded", r["decision"])

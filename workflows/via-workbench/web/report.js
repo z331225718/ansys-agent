@@ -137,6 +137,25 @@ function viaRoundPlots(plot,{download,buttons=false}={}){
 function viaPlotKey(r){
   return r.plotKey||r.submission?.intentId||r.intentId
 }
+function viaAntipadFigure(round, plots={}, {download=false, best=false}={}){
+  const snap=round?.antipadKey&&plots?.[round.antipadKey];
+  if(!snap||!Array.isArray(snap.layers)||!snap.layers.length)return '';
+  const safe=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const num=x=>Number.isFinite(x)?String(+x.toFixed(4)):'—';
+  const vers=safe(snap.version||round.version||'');
+  const number=snap.number===0?'基线':snap.number!=null&&snap.number!==''?'第 '+safe(snap.number)+' 轮':'';
+  const cards=snap.layers.map((layer,i)=>{
+    const axes=(layer.axes||[]).map(a=>`<span><b>${safe(a.label||'')}</b> R ${num(a.afterMil)} mil
+      <small>原 ${num(a.beforeMil)} · 上限 ${num(a.limitMil)}${a.gapMil!=null?' · 净距 '+num(a.gapMil):''}${a.bridge?' · 拟加桥':''}</small></span>`).join('');
+    return `<figure class="antipad-layer${layer.changed?' changed':''}">
+      <figcaption><strong>${safe(layer.layer)}</strong>${layer.changed?'<span class="antipad-tag">本轮调整</span>':''}
+      ${download?`<button type="button" class="btn plain" data-antipad="${i}" aria-label="下载 ${safe(layer.layer)} 反焊盘尺寸图">下载 SVG</button>`:''}</figcaption>
+      <div class="antipad-svg">${layer.svg||''}</div><div class="antipad-dims">${axes}</div></figure>`;
+  }).join('');
+  return `<section class="antipad"><h3>反焊盘逐层尺寸图 ${number}${vers?' · '+vers:''}${best?' <small>最终报告 · 最佳组</small>':''}</h3>
+    <div class="antipad-grid">${cards}</div>
+    <p>图示为任务记录的反焊盘几何预估与登记尺寸，半径单位 mil，黄色尺寸线标出本轮/该版端半径，右下小字为原半径、可达上限、异网最小净距及形状。供 Layout 修改参考，实际工程以软件回读、DRC 和 Validate 为准。</p></section>`;
+}
 const viaPlotStyle=`
 .round-waves{min-width:0;container-type:inline-size;break-inside:avoid}
 .wave-empty,.wave-origin,.wave-unit{font-size:12px;color:#476074}
@@ -154,9 +173,27 @@ const viaPlotStyle=`
   .wave-body .minor{display:none}
   .wave figcaption{font-size:12px}
 }`;
+var ANTIPAD_MODAL_STYLE=`
+.antipad{margin:16px 0 6px}
+.antipad h3{font-size:14px;color:#165369;margin:0 0 8px}
+.antipad h3 small{font-weight:500;color:#5b7485}
+.antipad-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.antipad-layer{margin:0;border:1px solid #c8d7dd;border-radius:7px;background:#102538;overflow:hidden;break-inside:avoid}
+.antipad-layer.changed{border-color:#169889;box-shadow:0 0 0 1px #16988933}
+.antipad-layer figcaption{display:flex;align-items:center;gap:8px;padding:6px 10px;background:#e8f1f5;color:#163f51;font-size:13px}
+.antipad-layer figcaption strong{display:inline;font-size:13px}
+.antipad-layer figcaption .btn{margin-left:auto;padding:2px 8px;font-size:11px}
+.antipad-tag{font-size:11px;font-weight:600;color:#006e64;background:#d8f5ef;border-radius:4px;padding:1px 6px}
+.antipad-svg{line-height:0}
+.antipad-svg svg{display:block;width:100%;height:auto}
+.antipad-dims{display:grid;gap:3px;padding:7px 10px;background:#f4f8fa;color:#1e465a;font-size:12px}
+.antipad-dims span{display:block}
+.antipad-dims small{color:#587283;margin-left:5px;font-size:11px}
+.antipad>p{font-size:12px;color:#557080;margin:7px 0 0}
+`;
 
 // Offline document. Allowlist the fields below: do not embed task JSON, files or URLs.
-function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={}}){
+function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={},antipadPlots={}}){
   const plan=optimizations.find(p=>p.id===t.id);
   const attempts=t.attempts||[],grades=t.regrades||[],rounds=t.rounds||[];
   const cycle=t.cycleId??1,start=t.roundStart??0;
@@ -259,6 +296,7 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={}}){
       ${mock?'':note('TDR',timeDomain(best))+note('几何改动',best.number?best.change:'')}
       ${note('判定依据',best.reason||best.decision)}
       ${missing?'<p class="warn">该版的本机求解文件已清理，仅保留评分记录。交付前需重新取得结果。</p>':''}
+      ${viaAntipadFigure(best,antipadPlots,{best:true})}
       <div class="meta">${mark('评分快照',best.gradedSnapshot||best.snapshot)+mark('对照版',best.gradedAgainst??best.comparedVersion)}
       ${mark('作业',best.jobId??best.submission?.jobId)}
       ${mock?'':(t.submission||t.intent?mark('本轮出发版',(t.submission||t.intent).baseVersion||'未记录'):t.phase===4?mark('下轮出发版',t.resumeVersion):'')+mark('观察期',t.observation==null?'':'剩余 '+t.observation+' 轮')}
@@ -295,6 +333,7 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={}}){
       <div class="hash">${mark('工程摘要',receipt.projectHash)+mark('曲线摘要',receipt.curveHash||plot?.curveHash)}
       ${mark('TDR 摘要',plot?.tdrHash)+mark('回执摘要',receipt.reportHash||a.queueReportHash)}</div>
       ${viaRoundPlots(plot)}
+      ${viaAntipadFigure(r,antipadPlots)}
       </article>`
   }
   function grading(g){
@@ -390,8 +429,25 @@ article p b{margin-right:6px}
 .hash span{display:block;font-family:Consolas,monospace}
 .period{color:#007260;break-after:avoid}
 footer{margin-top:28px;border-top:1px solid #c8d7dd;padding-top:12px}
+.antipad{margin:16px 0 20px;break-inside:avoid}
+.antipad h3{margin:0 0 8px;font-size:14px;color:#165369}
+.antipad h3 small{font-weight:500;color:#5b7485}
+.antipad-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.antipad-layer{margin:0;border:1px solid #c8d7dd;border-radius:7px;background:#102538;overflow:hidden;break-inside:avoid}
+.antipad-layer.changed{border-color:#169889;box-shadow:0 0 0 1px #16988933}
+.antipad-layer figcaption{display:flex;align-items:center;gap:8px;padding:6px 10px;background:#e8f1f5;color:#163f51;font-size:13px}
+.antipad-layer figcaption strong{display:inline;font-size:13px}
+.antipad-layer figcaption .btn{margin-left:auto;padding:2px 8px;font-size:11px}
+.antipad-tag{font-size:11px;font-weight:600;color:#006e64;background:#d8f5ef;border-radius:4px;padding:1px 6px}
+.antipad-svg{line-height:0}
+.antipad-svg svg{display:block;width:100%;height:auto}
+.antipad-dims{display:grid;gap:3px;padding:7px 10px;background:#f4f8fa;color:#1e465a;font-size:12px}
+.antipad-dims span{display:block}
+.antipad-dims small{color:#587283;margin-left:5px;font-size:11px}
+.antipad>p{font-size:12px;color:#557080;margin:7px 0 0}
 @media screen and (max-width:720px){
   main{padding:18px;margin:0}h1{font-size:24px}.cards{grid-template-columns:1fr}.meta{gap:3px 12px}
+  .antipad-grid{grid-template-columns:1fr}
 }
 @page{size:A4;margin:16mm}
 @media print{

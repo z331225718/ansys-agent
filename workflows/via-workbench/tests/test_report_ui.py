@@ -75,6 +75,26 @@ for(const chart of [charts(flat),charts(flat,{download:'tdr'})]){
 console.log('ok');
 """)
 
+    def test_best_group_and_each_round_show_dimensioned_antipad_layers(self):
+        self.check_client(r"""
+const mk=(layer,changed,label,before,after,limit,gap,bridge)=>({layer,changed,axes:[
+  {label,beforeMil:before,afterMil:after,limitMil:limit,gapMil:gap,bridge}],
+  svg:`<svg class="antipad-fixture"><text>${layer} · R ${after} mil</text></svg>`});
+const dims={version:'alt',number:2,layers:[
+  mk('L2',true,'微孔',10,12,18,6,true),mk('L4',false,'深孔',11,13,16,4,false)]};
+const round={...trial,version:'alt',number:2,antipadKey:'k-alt'};
+const reportTask={...sample,best:round,rounds:[sample.rounds[0],baseline,round]};
+const html=render({task:reportTask,antipadPlots:{'k-alt':dims}});
+assert.equal((html.match(/class="antipad"/g)||[]).length,2);
+assert.match(html,/反焊盘逐层尺寸图 第 2 轮 · alt[\s\S]*最终报告 · 最佳组/);
+assert.match(html,/L2<\/strong><span class="antipad-tag">本轮调整/);
+assert.match(html,/微孔<\/b> R 12 mil\s*<small>原 10 · 上限 18 · 净距 6 · 拟加桥/);
+assert.match(html,/L4<\/strong>[\s\S]*?R 13 mil/);
+assert.ok(html.includes(dims.layers[0].svg)&&html.includes(dims.layers[1].svg));
+assert.doesNotMatch(render({task:reportTask,antipadPlots:{}}),/class="antipad"/);
+console.log('ok');
+""")
+
 
 REPORT = r"""
 vm.runInNewContext(fs.readFileSync('web/report.js','utf8'),context);

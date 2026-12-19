@@ -15,6 +15,7 @@ import uuid
 
 import case_control as cases
 import configs
+import antipad_plots
 from evidence import require, evidence
 import scoring
 import result_storage
@@ -41,7 +42,8 @@ def _brief(p, t):
     row = {key: p[key] for key in PUBLIC}
     row.update({k: p[k] for k in ("cycle", "frozenHash", "bestOnly", "purgeStaging") if k in p})
     row["used"] = t["used"] if p["state"] not in FINAL else p["used"]
-    row["rounds"] = [{k: r[k] for k in (*RESULT, "reportHash", "archiveHash", "adjustment") if k in r}
+    row["rounds"] = [{k: r[k] for k in (*RESULT, "reportHash", "archiveHash", "adjustment",
+                                        "antipadKey", "antipadHash") if k in r}
                      for r in p["rounds"]]
     if t["mode"] != "active" and p["state"] not in FINAL:
         row.update(state="paused", stage="等待工程师", detail="任务已暂停或接手，请先核实队列")
@@ -333,6 +335,14 @@ def _score(manager, db, task, plan, result, review, plots):
     round_plots.save(manager.root, task, result, plots, job)
     if plan["mode"] == "real":
         task["rounds"][-1].update(plotKey=result["plotKey"], plotHash=result["plotHash"])
+        snapshot = antipad_plots.record(manager.root, task, task["rounds"][-1])
+        if snapshot:
+            result.update(antipadKey=task["rounds"][-1]["antipadKey"],
+                          antipadHash=task["rounds"][-1]["antipadHash"])
+    else:
+        snapshot = antipad_plots.record(manager.root, task, result, rounds=plan["rounds"])
+        if snapshot:
+            result.update(antipadKey=result["antipadKey"], antipadHash=result["antipadHash"])
     result_storage.schedule(db, task, plan)
 
 

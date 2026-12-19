@@ -13,7 +13,7 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     tests/test_queue_config.py tests/test_queue_vault.py tests/test_queue_runner.py tests/test_queue_panel.py
     PLAN-1.6.md OPTIMIZATION.md optimizer.py opt_curves.py dsh/test_optimize.mjs
     result_storage.py queue_staging.py web/report.js tests/test_result_storage.py tests/test_queue_staging.py tests/test_report_ui.py
-    round_curves.py round_plots.py tests/test_round_curves.py tests/test_round_plots.py tests/plot_fixture.py
+    round_curves.py round_plots.py antipad_plots.py tests/test_round_curves.py tests/test_round_plots.py tests/plot_fixture.py tests/test_antipad_plots.py
     agent_run.py local_solve.py tests/test_agent_run.py tests/test_local_solve.py tests/test_reuse_layers.py
     solve_probe.py tests/test_solve_probe.py
     tests/test_optimizer.py tests/test_opt_curves.py tests/optimization_lab.py tests/test_optimization_lab.py
@@ -47,6 +47,8 @@ SKILLS = {
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**2.1.13 · 反焊盘逐轮尺寸图与 GND 引脚预览**　[裁剪预览](workflows/via-workbench/README.md#裁剪预览中的地孔)新增 GND 引脚（BGA / Bump，青色菱形）。每轮登记冻结各层带尺寸线的反焊盘逐层尺寸图；「查看曲线」可逐轮查看、下载 SVG，离线报告在逐轮详情及最佳组摘要给出最终逐层尺寸图。升级请更新桌面插件并重启 DSH，保留原记录目录。
 
 **2.1.12 · 反焊盘预览**　任务页几何预览正式更名为「反焊盘预览」，模式组改为「反焊盘形状」，保留逐层切换、原避空与拟加桥展示。升级请更新桌面插件并重启 DSH，保留原记录目录。
 

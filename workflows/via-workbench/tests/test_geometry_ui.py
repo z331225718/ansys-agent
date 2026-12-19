@@ -38,6 +38,7 @@ const layers=[
    pads:[],paths:[],voids:[]}
 ];
 context.window.renderViaGeometry(host,layers);
+const texts=node=>[node.textContent??'',...(node.children||[]).map(texts)].join('\n');
 const panel=host.children[0];
 assert.equal(panel.className,'vg-panel');
 const header=panel.children[0];
@@ -51,6 +52,8 @@ assert.equal(modes.attrs['aria-label'],'反焊盘形状');
 assert.deepEqual(modes.children.map(c=>c.textContent),['原避空','拟加桥']);
 assert.equal(canvas.children[2].textContent,'几何预估 · 未修改工程');
 assert.ok(canvas.children[0].children.some(n=>n.tag==='svg'));
+assert.match(texts(canvas),/深孔 · R 8 mil/);
+assert.match(texts(canvas),/原 8 · 上限 10 mil/);
 const readout=panel.children[2];
 assert.ok(readout.children.some(c=>c.textContent==='深孔'));
 modes.children[1].listeners.click[0]();
@@ -59,6 +62,7 @@ assert.equal(readout.children.filter(c=>c.className==='vg-kind').length,1);
 tabs.children[0].listeners.click[0]();
 assert.equal(tabs.children[0].attrs['aria-pressed'],'true');
 assert.ok(readout.children.some(c=>c.textContent==='微孔'));
+assert.match(texts(canvas),/微孔 · R 10\.53 mil/);
 console.log('ok');
 """
         result = subprocess.run(["node", "-"], cwd=ROOT, input=script,

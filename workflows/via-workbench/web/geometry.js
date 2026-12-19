@@ -33,8 +33,8 @@
     const middleY = axes.reduce((sum, a) => sum + a.p[1] + a.n[1], 0) / (axes.length * 2);
     const height = axes.length > 1 ? 74 : 91;
     const root = svg(frame, "svg", {
-      viewBox: `-46 ${-middleY - height / 2} 124 ${height}`, role: "img",
-      "aria-label": `${name} ${bridge ? "拟加桥" : "原避空"}俯视图，Y 轴向上，橙色点为相切位置`
+      viewBox: `-46 ${-middleY - height / 2} 190 ${height}`, role: "img",
+      "aria-label": `${name} ${bridge ? "拟加桥" : "原避空"}反焊盘俯视图，Y 轴向上，橙色点为相切位置，黄色尺寸线标注反焊盘半径`
     });
     const key = "vg-grid-" + ++serial;
     const grid = svg(svg(root, "defs", {}), "pattern", {
@@ -77,6 +77,15 @@
         stroke: pad.sig ? "#ffe7aa" : "#efbf6a", "stroke-width": 0.32 });
     }
     for (const axis of axes) {
+      const n = axis.n, r = axis.r;
+      // 半径尺寸线：从 N 孔心到反焊盘外缘，两端刻线，数值在右侧同时标注。
+      svg(board, "line", { x1: n[0], y1: n[1], x2: n[0] + r, y2: n[1],
+        stroke: "#ffe09a", "stroke-width": 0.32 });
+      for (const x of [n[0], n[0] + r]) svg(board, "line", { x1: x, y1: n[1] - 0.9, x2: x, y2: n[1] + 0.9,
+        stroke: "#ffe09a", "stroke-width": 0.32 });
+      svg(board, "circle", { cx: n[0] + r, cy: n[1], r: 0.55, fill: "#ffe09a" });
+    }
+    for (const axis of axes) {
       for (const [label, [x, y]] of [["P", axis.p], ["N", axis.n]]) {
         svg(root, "text", { x, y: -y, "text-anchor": "middle", dy: ".35em",
           "font-size": axis.label === "微孔" ? 3.2 : 4.2, "font-weight": 700, fill: "white" }, label);
@@ -89,7 +98,10 @@
       const x = axis.n[0] + axis.r, y = -axis.n[1];
       svg(root, "path", { d: `M${x} ${y} H55`, stroke: "#70c6be", "stroke-width": 0.28 });
       svg(root, "circle", { cx: x, cy: y, r: 0.75, fill: "#7ff2dc" });
-      svg(root, "text", { x: 57, y, dy: ".35em", "font-size": 3.65, fill: "#bdeee9" }, axis.label);
+      svg(root, "text", { x: 57, y, dy: ".35em", "font-size": 3.35, fill: "#d9fff7", "font-weight": 700 },
+        `${axis.label} · R ${axis.r} mil`);
+      svg(root, "text", { x: 57, y: y + 4.2, dy: ".35em", "font-size": 2.45, fill: "#9fc7d6" },
+        `原 ${axis.r} · 上限 ${axis.cap} mil`);
     }
     svg(root, "path", { d: `M55 ${18 - middleY} v2 h10 v-2`, stroke: "#a8bdcc",
       fill: "none", "stroke-width": 0.4 });

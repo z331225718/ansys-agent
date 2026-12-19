@@ -1072,12 +1072,15 @@ async function openPlots(button){
         r.version,i===best?'最佳版':'',r.decision].filter(Boolean).join(' · ');
       return `<option value="${i}" ${i===selected?'selected':''}>${esc(label)}</option>`
     });
-    box(managed&&fresh.mode==='mock'?'合成模拟 · 逐轮曲线':'逐轮曲线',
-      `<style>${viaPlotStyle}</style><section class="plot-panel"><label>选择轮次<select id="curve-round">${options.join('')}</select></label>
-       <div id="curve-view"></div></section>`);
+    box(managed&&fresh.mode==='mock'?'合成模拟 · 逐轮曲线':'逐轮曲线与反焊盘尺寸图',
+      `<style>${viaPlotStyle}${ANTIPAD_MODAL_STYLE}</style><section class="plot-panel"><label>选择轮次<select id="curve-round">${options.join('')}</select></label>
+       <div id="curve-view"></div><div id="antipad-view"></div></section>`);
     const select=$('#curve-round'),view=$('#curve-view');
     const plot=()=>state.roundPlots?.[viaPlotKey(items[select.value])];
-    select.onchange=()=>{view.innerHTML=viaRoundPlots(plot(),{buttons:true})};
+    const antipad=()=>state.antipadPlots?.[items[select.value]?.antipadKey];
+    const refresh=()=>{view.innerHTML=viaRoundPlots(plot(),{buttons:true});
+      $('#antipad-view').innerHTML=viaAntipadFigure(items[select.value],state.antipadPlots||{},{download:true})};
+    select.onchange=refresh;
     view.onclick=e=>{
       const download=e.target.closest('[data-wave]')?.dataset.wave;
       if(!download)return;
@@ -1085,6 +1088,14 @@ async function openPlots(button){
       if(!svg)return notify('本轮未留存所选曲线。');
       const name=[id,select.value,items[select.value].version,download].join('-').replace(/[^\w.-]/g,'_');
       saveFile(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}),'via-'+name+'.svg')
+    };
+    $('#antipad-view').onclick=e=>{
+      const index=e.target.closest('[data-antipad]')?.dataset.antipad;
+      if(index==null)return;
+      const snapshot=antipad(),layer=snapshot?.layers?.[Number(index)];
+      if(!layer?.svg)return notify('本轮未留存该层反焊盘图。');
+      const name=[id,select.value,items[select.value].version,layer.layer,'antipad'].join('-').replace(/[^\w.-]/g,'_');
+      saveFile(new Blob([layer.svg],{type:'image/svg+xml;charset=utf-8'}),'via-'+name+'.svg')
     };
     select.onchange();
     modal.scrollTop=0
@@ -1452,6 +1463,7 @@ async function watch(){
         db.optimizations=fresh.optimizations;
         db.resultStorage=fresh.resultStorage;
         db.roundPlots=fresh.roundPlots;
+        db.antipadPlots=fresh.antipadPlots;
         if(caseDesk.active)optimizationDesk.update()
       }
     }

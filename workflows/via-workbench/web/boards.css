@@ -122,12 +122,18 @@ dialog:has(.source-wizard){width:min(980px,96vw)}
 .ground-hole.outside{stroke:#ac7839;stroke-dasharray:3 1.5;fill:#fffaf0}
 .ground-hole.edge{stroke:#b33725;stroke-width:2.4;fill:#ffe5d9}
 .ground-hole:hover{stroke:#542307;stroke-width:2.6}
+.ground-pin{stroke:#145a78;stroke-width:1.7;fill:#b9e9f7;cursor:help}
+.ground-pin.outside{stroke:#4d809c;stroke-dasharray:3 1.5;fill:#ecf8fc}
+.ground-pin.edge{stroke:#b33725;stroke-width:2.4;fill:#ffe5d9}
+.ground-pin:hover{stroke:#08364c;stroke-width:2.6}
 .ground-legend{display:flex;flex-wrap:wrap;align-items:center;gap:5px 14px;font-size:12px;color:#5b492e;margin:10px 0 6px}
 .ground-legend span{display:inline-flex;align-items:center;gap:5px}
 .ground-legend span:before{content:"";width:10px;height:10px;border-radius:50%;border:2px solid #855214;background:#ffe5a1}
 .ground-legend .outside:before{border:dashed 2px #ac7839;background:#fffaf0}
 .ground-legend .edge{color:#b33725;font-weight:600}
 .ground-legend .edge:before{border-color:#b33725;background:#ffe5d9}
+.ground-legend .pin-total{color:#145a78}
+.ground-legend .pin-total:before{border-radius:1px;border-color:#145a78;background:#b9e9f7;transform:rotate(45deg)}
 .source-caption{margin:0 0 10px}
 .source-preview .source-caption{font-size:12px;color:var(--muted);margin:8px 0 10px}
 .source-preview .source-caption strong{color:#215868}
