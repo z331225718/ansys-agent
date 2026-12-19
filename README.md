@@ -1,6 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
-**2.1.3 · 一键解除中断**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.3.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+**2.1.4 · 自定义任务名称**　[下载离线包](downloads/HFSS-Via-Workbench-2.1.4.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+新建任务时可以直接命名，已有任务在「任务总控」点[改名](workflows/via-workbench/README.md#自定义任务名称)。自定义名称下方保留系统生成的网络名和器件位号。两种名称都能搜索。
+
+**2.1.3 · 一键解除中断**　[下载 2.1.3 离线包](downloads/HFSS-Via-Workbench-2.1.3.zip?raw=true)
 
 本机求解进程和 AEDT 已退出，工作台仍显示作业在途时，可以在基线或试调页面点[一键解除中断](workflows/via-workbench/README.md#一键解除中断)。工作台会释放该作业的名额，保留原文件、配置和已用预算，不会自动重投。若要找回已有结果，请先核对原单。
 

@@ -92,6 +92,62 @@ class WorkflowTests(unittest.TestCase):
             self.act(action, **fields)
         self.assertEqual(self.wb.read(), before, "被拒绝的操作不应修改任务或修订号")
 
+    def test_task_name_create_rename_reset_and_legacy_views(self):
+        fields = self.info.copy()
+        fields.pop("name")
+        default = self.act("new", **fields)
+        self.assertEqual(default["name"], "TX_P · U1")
+        old = self.act("new", **fields, name="  近端 L7  ")
+        self.assertEqual(old["name"], "近端 L7")
+        db = self.wb.read()
+        for task in db["tasks"].values():
+            task.pop("systemName", None)
+            task.pop("nameVersion", None)
+        db["tasks"][default["id"]].pop("name")
+        self.wb.file.write_text(json.dumps(db), encoding="utf-8")
+
+        def check_views(name, version):
+            state = workflow.Workbench(self.wb.root).state()
+            for rows in ([state["task"]], state["tasks"], state["cases"]):
+                row = next(r for r in rows if r["id"] == old["id"])
+                self.assertEqual((row["name"], row["systemName"], row["nameVersion"]), (name, "TX_P · U1", version))
+            self.assertEqual(next(r for r in state["cases"] if r["id"] == default["id"])["name"], "TX_P · U1")
+
+        check_views("近端 L7", 0)
+        self.act("renameTask", nameVersion=0, name="  差分通道 A  ")
+        check_views("差分通道 A", 1)
+        self.act("renameTask", nameVersion=1, name="   ")
+        check_views("TX_P · U1", 2)
+
+    def test_rename_rejects_invalid_or_stale_requests_without_overwriting(self):
+        self.act("new", **self.info)
+        self.reject("renameTask", nameVersion=0)
+        self.reject("renameTask", name="缺少版本")
+        for name in (None, True, "分\n行", "控制\x00字符", "多" * 2001):
+            with self.subTest(name=repr(name)[:12]):
+                self.reject("renameTask", nameVersion=0, name=name)
+                self.reject("new", **dict(self.info, name=name))
+        self.act("renameTask", nameVersion=0, name="名" * 2000)
+        for change in (dict(id="不存在"), dict(nameVersion=0), dict(nameVersion=True), dict(revision=-1)):
+            self.reject("renameTask", name="过期", **{"nameVersion": 1, **change})
+
+    def test_rename_archived_and_claimed_tasks_only_changes_their_names(self):
+        self.act("new", **self.info)
+        archived = self.act("finish", detail="归档测试")["id"]
+        active = self.reviewed()["id"]
+        self.freeze()
+        self.submit("R1")
+        self.act("caseClaim", caseId=active, revision=self.wb.read()["caseVersions"][active],
+                 owner="子会话", claimKey="a" * 64)
+        expected = self.wb.read()
+        for ident, title in ((archived, "历史对照"), (active, "在途基线")):
+            state = self.wb.act(dict(action="renameTask", id=ident, revision=expected["revision"],
+                                     nameVersion=0, name=title))
+            self.assertEqual(state["task"]["id"], active)
+            self.assertEqual(next(r for r in state["cases"] if r["id"] == ident)["name"], title)
+            expected["tasks"][ident].update(name=title, nameVersion=1)
+            self.assertEqual(self.wb.read(), expected)
+
     def approve(self, **changes):
         task = self.task
         binding = {key: task[key] for key in ("version", "model", "cycleId")}

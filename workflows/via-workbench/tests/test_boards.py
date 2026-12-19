@@ -76,6 +76,37 @@ class BoardTests(unittest.TestCase):
             self.do(action, **params)
         self.assertEqual(self.wb.read(), old)
 
+    def test_reselect_target_updates_system_name_and_protects_concurrent_rename(self):
+        task = self.target(name="  近端  ")
+        self.assertEqual((task["name"], task["systemName"], task["nameVersion"]), ("近端", "TX_P · U1", 0))
+        self.do("renameTask", nameVersion=0, name="接收通道")
+        rx = dict(self.fields, p="RX_P", n="RX_N", pPin="B1", nPin="B2")
+        self.reject("editTarget", **rx, nameVersion=0)
+        self.reject("editTarget", **rx)
+        rx.pop("name")
+        changed = self.do("editTarget", **rx, nameVersion=1)["task"]
+        self.assertEqual((changed["name"], changed["systemName"]), ("接收通道", "RX_P · U1"))
+        reset = self.do("renameTask", nameVersion=changed["nameVersion"], name="")["task"]
+        self.assertEqual(reset["name"], "RX_P · U1")
+
+    def test_unnamed_target_follows_new_device_on_reselection(self):
+        fields = self.fields.copy()
+        fields.pop("name")
+        self.assertEqual(self.do("boardTarget", **fields)["task"]["name"], "TX_P · U1")
+        fields.update(refdes="J1", pPin="1", nPin="2", bbox=[60, 60, 80, 80])
+        updated = self.do("editTarget", **fields)["task"]
+        self.assertEqual((updated["name"], updated["systemName"]), ("TX_P · J1", "TX_P · J1"))
+
+    def test_rename_during_cut_keeps_result_bound_to_original_task(self):
+        task = self.target(name=" ")
+        self.assertEqual(task["name"], "TX_P · U1")
+        job = self.start_cut()
+        self.do("renameTask", nameVersion=0, name="近端裁剪")
+        local = self.complete_cut(job)
+        state = self.wb.state()
+        self.assert_stackup(state, local)
+        self.assertEqual((state["task"]["id"], state["task"]["name"]), (task["id"], "近端裁剪"))
+
     def test_new_projects_require_a_name_and_independent_local_directory(self):
         for action, fields in (("boardBegin", dict(name="B", filename="sample.brd", size=4)),
                                ("new", self.fields)):

@@ -351,7 +351,7 @@ const caseDesk=(()=>{
     ['paused','已暂停',x=>x.mode==='paused'],['manual','人工接手',x=>x.mode==='manual'],
     ['error','异常',x=>!!x.error],['archive','已归档',x=>x.phase===5]
   ];
-  const matches=(x,query)=>[x.id,x.name,x.project,x.refdes,x.interface,x.p,x.n,x.owner,x.version,x.best,x.boardId]
+  const matches=(x,query)=>[x.id,x.name,x.systemName,x.project,x.refdes,x.interface,x.p,x.n,x.owner,x.version,x.best,x.boardId]
     .some(s=>String(s??'').toLowerCase().includes(query));
   function page(){
     return `<main id="case-center">
@@ -366,7 +366,7 @@ const caseDesk=(()=>{
       <section class="panel">
         <div class="case-filters" role="group" aria-label="按状态筛选"></div>
         <div class="case-tools">
-          <label>${icon('search')}<input id="case-query" type="search" autocomplete="off" placeholder="搜索项目、ID、器件、网络或负责人" aria-label="搜索任务"></label>
+          <label>${icon('search')}<input id="case-query" type="search" autocomplete="off" placeholder="搜索任务名称、项目、ID、器件、网络或负责人" aria-label="搜索任务"></label>
           <span id="case-count" role="status"></span>${btn('cases-clear','清空勾选','','plain')}
         </div>
         <div class="case-grid case-labels" aria-hidden="true"><span>项目 / 任务</span><span>器件端 / 差分网络</span><span>阶段 / 负责人</span><span>试调 / 保留版</span><span>操作</span></div>
@@ -389,7 +389,10 @@ const caseDesk=(()=>{
     return `<article class="case-grid case-item${picks.has(x.id)?' picked':''}" data-case="${esc(x.id)}">
       <div class="case-name">
         <input type="checkbox" aria-label="勾选 ${esc(x.name)} · ${esc(x.id)}" ${ready?'':'disabled'} ${picks.has(x.id)?'checked':''}>
-        <div><small>${esc(x.project||'—')}</small><strong>${esc(x.name)}</strong><code>${esc(x.id)}</code></div>
+        <div><small>${esc(x.project||'—')}</small>
+          <div class="case-title"><strong>${esc(x.name)}</strong>${btn('cases-rename','改名','edit','plain')}</div>
+          ${x.systemName&&x.systemName!==x.name?`<small class="system-name">系统名称　${esc(x.systemName)}</small>`:''}
+          <code>${esc(x.id)}</code></div>
       </div>
       <div class="case-target"><strong>${esc([x.refdes,x.interface].filter(Boolean).join(' · ')||'—')}</strong>
         <code>P　${esc(x.p||'—')}</code><code>N　${esc(x.n||'—')}</code></div>
@@ -480,6 +483,19 @@ const caseDesk=(()=>{
     try{await navigator.clipboard.writeText(el.value);status.textContent='已复制，尚未发送。'}
     catch{status.textContent='请按 Ctrl+C 复制选中的指令。'}
   }
+  function rename(id){
+    const x=db.cases.find(x=>x.id===id);
+    if(!x)return notify('任务已变化，请刷新。');
+    box('修改任务名称',pair('项目',x.project||'—')+pair('任务 ID',x.id)+
+      taskNameField(x.name===x.systemName?'':x.name,x.systemName)+
+      '<p>清空后保存即可恢复系统名称。改名不会移动工程或中断作业。</p>','保存名称','renameTask');
+    const form=$('#form');
+    form.dataset.targetId=id;
+    form.dataset.nameVersion=String(x.nameVersion??0);
+    const input=form.elements.namedItem('name');
+    input.focus();
+    input.select()
+  }
   function control(op,id){
     const x=db.cases.find(x=>x.id===id);
     if(!x)return notify('任务已变化，请刷新。');
@@ -518,6 +534,7 @@ const caseDesk=(()=>{
     if(op==='copy')return copy();
     const id=button.closest('[data-case]').dataset.case;
     if(op==='open')return request('select',{id});
+    if(op==='rename')return rename(id);
     return control(op,id)
   }
   return {get active(){return active},page,bind,update,leave,click,control,submit}
@@ -925,6 +942,12 @@ function handoffBox(title,prompt,summary,target=agentName){
 const field=(label,key,placeholder='',required=true,type='text',value='',attrs='')=>`<label>${esc(label)}<input type="${type}" ${type==='number'?'step="any"':''} name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required?'required':''} ${attrs}></label>`;
 const area=(label,key='detail',required=true)=>`<label>${esc(label)}<textarea name="${key}" rows="3" ${required?'required':''}></textarea></label>`;
 const check=(key,label,required=false)=>`<label class="tick"><input type="checkbox" name="${key}" ${required?'required':''}>${esc(label)}</label>`;
+function taskNameField(value='',systemName=''){
+  return `<div class="task-name-field">
+    ${field('任务名称（选填）','name','留空使用系统名称',false,'text',value,'maxlength="2000" aria-describedby="task-system-name"')}
+    <small class="system-name" id="task-system-name" aria-live="polite">${systemName?'系统名称　'+esc(systemName):'填写 P 网络和器件位号后生成系统名称'}</small>
+  </div>`
+}
 function exportTask(){
   const blob=new Blob([JSON.stringify({task:t,config:c},null,2)],{type:'application/json'});
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='via-'+t.id+'.json';a.click();
@@ -1066,11 +1089,24 @@ function click(op,button){
   if(op.startsWith('boards-'))return boards.click(op,button);
   if(op==='new'||op==='newReviewed'){
     const reviewed=op==='newReviewed';
+    const previous=modal.open&&$('#form')?.dataset.op==='new'?new FormData($('#form')):null;
     box('新建任务',`<div class="actions">${btn('new','从建模开始','board',reviewed?'':'chosen')+btn('newReviewed','已有签收模型','check',reviewed?'chosen':'')}</div><p>每个任务只填一对 P/N 网络、一个器件位号和一个界面。两端请分别建任务。${reviewed?'仅登记已审模型，直接进入配置预检。此处不回读工程文件。':''}</p>`+
     boards.projectFields()+
-    field('任务名称','name','例如 112G · 接收通道')+`<div class="grid2">${field('器件位号','refdes','例如 U1')}<label>目标界面<select name="interface"><option>BGA</option><option>Bump</option><option>连接器</option><option>其他</option></select></label>${field('P 网络','p','完整名称')+field('N 网络','n','完整名称')+field('P / N 引脚','pins','可选',false)+field('出线层','route','可选',false)}</div>`+
+    taskNameField()+`<div class="grid2">${field('器件位号','refdes','例如 U1')}<label>目标界面<select name="interface"><option>BGA</option><option>Bump</option><option>连接器</option><option>其他</option></select></label>${field('P 网络','p','完整名称')+field('N 网络','n','完整名称')+field('P / N 引脚','pins','可选',false)+field('出线层','route','可选',false)}</div>`+
     field(reviewed?'签收工程位置':'局部工程位置（可选）','model','仅在已授权目录内查找优化配置',reviewed)+
     (reviewed?'<input type="hidden" name="reviewed" value="on">'+field('签收版本','version')+field('设计名','design','可选',false):''),'创建任务','new');
+    const inputs=$('#form').elements;
+    if(previous){
+      for(const key of ['project','projectPath','name','refdes','interface','p','n','pins','route','model']){
+        inputs.namedItem(key).value=previous.get(key)??''
+      }
+    }
+    const p=inputs.namedItem('p'),ref=inputs.namedItem('refdes');
+    p.oninput=ref.oninput=()=>{
+      const net=p.value.trim(),part=ref.value.trim();
+      $('#task-system-name').textContent=net&&part?'系统名称　'+net+' · '+part:'填写 P 网络和器件位号后生成系统名称'
+    };
+    if(previous)p.oninput();
     return boards.bindProject()
   }
   if(!t)return;
@@ -1256,6 +1292,11 @@ modal.addEventListener('submit',async e=>{
  if(e.target.dataset.op.startsWith('mi-'))return modelInputs.submit(e.target);
  if(e.target.dataset.op.startsWith('boards-'))return boards.submit(e.target);
  const fields=Object.fromEntries(new FormData(e.target));
+ if(e.target.dataset.op==='renameTask'){
+   const {targetId,nameVersion}=e.target.dataset;
+   return request('renameTask',{id:targetId,nameVersion:Number(nameVersion),name:fields.name},
+                  fields.name.trim()?'任务名称已更新':'已恢复系统名称')
+ }
  if(e.target.dataset.op==='freeze')return confirmConfig(fields.handoff);
  if(e.target.dataset.op==='record'){
    busy=true;
@@ -1289,13 +1330,14 @@ $('#xml').onchange=e=>{
 };
 async function watch(){
   if(busy||modal.open||document.hidden||!db)return;
-  const revision=db.revision;
+  const observed=db,revision=db.revision;
   try{
     const response=await fetch('api/state');
     if(!response.ok)throw Error();
     const fresh=await response.json();
-    if(busy||modal.open||hasModelEdits()||db.revision!==revision)return;
-    const casesChanged=caseDesk.active&&JSON.stringify(db.cases)!==JSON.stringify(fresh.cases);
+    if(busy||modal.open||hasModelEdits()||db!==observed||db.revision!==revision)return;
+    const casesChanged=caseDesk.active?JSON.stringify(db.cases)!==JSON.stringify(fresh.cases):
+      fresh.tasks?.some((x,i)=>x.nameVersion!==db.tasks?.[i]?.nameVersion);
     const autoChanged=JSON.stringify(db.baselinePlan)!==JSON.stringify(fresh.baselinePlan)||
       JSON.stringify(db.localInterruption)!==JSON.stringify(fresh.localInterruption);
     if(disconnected||revision!==fresh.revision||casesChanged||autoChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
@@ -1315,6 +1357,7 @@ async function watch(){
       }
     }
   }catch{
+    if(db!==observed)return;
     disconnected=true;const status=$('.local');if(status)status.textContent='本机服务已断开';
     if(caseDesk.active){updateQueue();optimizationDesk.update()}
   }

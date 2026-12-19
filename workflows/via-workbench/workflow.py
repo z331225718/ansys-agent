@@ -59,8 +59,19 @@ def log(t, title, details):
     t["history"].append(dict(time=now(), title=title, detail=details, phase=t["phase"], cycleId=t["cycleId"]))
 
 
+def _system_name(task):
+    return f"{task['p']} · {task['refdes']}"
+
+
+def _task_name(body, system_name):
+    raw = body.get("name", "")
+    require(isinstance(raw, str) and not re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", raw),
+            "任务名称请使用单行文字")
+    return text(body, "name", "任务名称", optional=True) or system_name
+
+
 def create(body, context=False):
-    fields = {"name":"任务名称","refdes":"器件位号","interface":"器件界面","p":"P 网络",
+    fields = {"refdes":"器件位号","interface":"器件界面","p":"P 网络",
               "n":"N 网络","model":"工程位置","version":"版本","design":"设计名","route":"出线层","pins":"引脚"}
     t = {k: text(body, k, label, k in ("route","design","pins","model","version")) for k,label in fields.items()}
     require(t["p"] != t["n"], "P 和 N 必须是两条不同的网络")
@@ -68,6 +79,8 @@ def create(body, context=False):
     for k in ("refdes", "p", "n", "interface"):
         evidence(t, k, fields[k])
     require(all(not re.search(r"[,，、;；\r\n]", t[k]) for k in ("p", "n")), "每个极性请只填写一个网络")
+    system_name = _system_name(t)
+    t.update(name=_task_name(body, system_name), systemName=system_name, nameVersion=0)
     t.update(id=uuid.uuid4().hex[:14], phase=0, mode="active", history=[], steps=[], rounds=[],
              trial=[], best=None, observation=None, frozen="", used=0, submission=None, attempts=[], regrades=[], roundStart=0, resumeVersion=None,
              checks=[], layers=[], direction="", cycleId=1, reviewHistory=[], frozenHash="", intent=None, adjustment=None)
@@ -150,6 +163,10 @@ def project_model(value, project_root):
 
 def migrate_task(t):
     """按旧版日志补齐续调和周期标识，保留原始判定和实际提交次数。"""
+    t["systemName"] = _system_name(t)
+    t.setdefault("nameVersion", 0)
+    if not t.get("name"):
+        t["name"] = t["systemName"]
     if "roundStart" not in t:
         start = len(t["rounds"])
         if t["best"]:
@@ -506,6 +523,9 @@ class Workbench:
                 task["modelInputHash"] = _input_hash(task)
         # Also catch background cut completions and legacy single-case edits.
         cases.reconcile(db, self.read() if self.file.exists() else {"tasks": {}})
+        self._save_records(db)
+
+    def _save_records(self, db):
         with tempfile.NamedTemporaryFile(dir=self.root,delete=False) as f:
             f.write(json.dumps(db,ensure_ascii=False,indent=2,allow_nan=False).encode("utf-8"))
         replace_record(Path(f.name), self.file)
@@ -562,7 +582,7 @@ class Workbench:
                     ready = fast_model.plan(t, plan)["available"]
             except (ValueError, OSError, RuntimeError):
                 error = "任务目录或建模输入不可用"
-            row = {k: t.get(k, "") for k in ("id", "project", "name", "refdes", "p", "n", "interface",
+            row = {k: t.get(k, "") for k in ("id", "project", "name", "systemName", "nameVersion", "refdes", "p", "n", "interface",
                                                "boardId", "phase", "mode", "version", "used")}
             row.update(revision=cases.version(db, ident), stage=PHASES[t["phase"]],
                        owner=cases.holder(db, ident), running=running, cutting=cut.get("status") == "running", error=error,
@@ -651,7 +671,7 @@ class Workbench:
                     canPickProjectPath=sys.platform == "win32",
                     dag=dag,
                     board=board, boards=([board] if board else []) if scoped else list(db["boards"].values()),
-                    tasks=[{k:t.get(k) for k in ("id","name","phase","mode","version","boardId",
+                    tasks=[{k:t.get(k) for k in ("id","name","systemName","nameVersion","phase","mode","version","boardId",
                                                  "p","n","refdes","interface","project","projectPath")}
                            for t in ([task] if scoped else db["tasks"].values())])
 
@@ -746,6 +766,18 @@ class Workbench:
         if op in cases.READ or op in ("caseClaim", "caseRelease") or "caseId" in body or "claimKey" in body:
             return self.case_action(body)
         require(type(body.get("revision")) is int, "记录已更新，请刷新后重试")
+        if op == "renameTask":
+            # 持工作台记录锁，只写名称。建模回执与团队分派依赖原有工作台和任务版本。
+            db = self.read()
+            task = cases.lookup(db, body)
+            require(db["revision"] == body["revision"] and type(body.get("nameVersion")) is int
+                    and task["nameVersion"] == body["nameVersion"], "任务或名称已更新，请刷新后重试")
+            require("name" in body, "请提供任务名称，留空可恢复系统名称")
+            name = _task_name(body, task["systemName"])
+            if name != task["name"]:
+                task.update(name=name, nameVersion=task["nameVersion"] + 1)
+                self._save_records(db)
+            return self.state()
         # 文件分块和地孔预览轮询不推进其他任务的原生作业，结束上传时再合并状态。
         queries = ("boardChunk", "boardOffset", "boardGround", "boardImpedance", "boardImpedanceStackup")
         db = self.read() if op in queries else self.refreshed()
@@ -776,6 +808,8 @@ class Workbench:
             board = self.selected_board(db, body)
             task = db["tasks"].get(db["current"])
             require(task and task["id"] == body.get("id"), "请重新选择当前目标")
+            require(type(body.get("nameVersion", 0)) is int and body.get("nameVersion", 0) == task["nameVersion"],
+                    "任务名称已更新，请刷新后重新编辑目标")
             boards.check_binding(task, board)
             require(task["mode"] == "active" and task["phase"] == 0 and not task["steps"]
                     and not task["rounds"] and not task["intent"] and not task["submission"]
@@ -785,9 +819,13 @@ class Workbench:
             folder, _ = self.locations(task)
             fields, match, attachment = board_impedance.resolve(self.root, board, index, body, task, folder)
             fields.setdefault("traceWidthMm", task.get("traceWidthMm", ""))
+            if "name" not in fields and task["name"] != task["systemName"]:
+                fields["name"] = task["name"]
             updated = create_target(board, index, fields)
             boards.reset_cut(task)
-            keys = ("name", "p", "n", "refdes", "pPin", "nPin", "interface", "route", "pins", "bbox",
+            if task["name"] != updated["name"]:
+                task["nameVersion"] += 1
+            keys = ("name", "systemName", "p", "n", "refdes", "pPin", "nPin", "interface", "route", "pins", "bbox",
                     "anchorPins", "otherPins", "traceWidthMm")
             log(task, "修改优化目标", f"原目标 {task['refdes']} · {task['p']} / {task['n']}，请重新核对参数与裁剪范围")
             task.update({key: updated[key] for key in keys})

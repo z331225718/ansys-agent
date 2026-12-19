@@ -222,8 +222,14 @@ class ServerTests(unittest.TestCase):
         self.workbench.state.assert_not_called()
         self.workbench.act.assert_not_called()
 
-    def test_release_interrupted_requires_workbench_panel_or_dsh_host(self):
-        body = b'{"action":"releaseInterrupted"}'
+    def test_panel_actions_require_workbench_panel_or_dsh_host(self):
+        for action in ("releaseInterrupted", "renameTask"):
+            with self.subTest(action=action):
+                self.workbench.act.reset_mock()
+                self.server.dsh = False
+                self.check_panel_action(('{"action":"%s"}' % action).encode())
+
+    def check_panel_action(self, body):
         self.workbench.act.return_value = {"revision": 2}
         panel = {"X-Via-Workbench": "1"}
         self.assertEqual(self.request("/api/action", body)[0], 403)

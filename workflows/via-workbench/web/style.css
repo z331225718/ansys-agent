@@ -238,6 +238,11 @@ header .btn[data-action=cases-toggle]+.btn:hover{color:#04685f;border-color:#8dc
 .case-name{display:grid;grid-template-columns:16px minmax(0,1fr);gap:11px}
 .case-name input{margin:4px 0;accent-color:var(--accent);width:16px;height:16px;cursor:pointer}
 .case-name input:disabled{cursor:default}
+.case-title{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}
+.case-title .btn{min-height:26px;padding:1px 5px;gap:3px;color:var(--accent);font-size:12px}
+.case-title .ico{width:13px;height:13px}
+.task-name-field{display:grid;gap:6px;min-width:0}
+.system-name{color:#576f82;line-height:1.5;font-size:12px;overflow-wrap:anywhere}
 .case-phase small{display:flex;margin:2px 0}
 .case-phase svg{width:14px;height:14px}
 .case-phase>div{gap:4px}

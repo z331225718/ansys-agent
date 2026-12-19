@@ -46,6 +46,8 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
+**2.1.4 · [自定义任务名称](workflows/via-workbench/README.md#自定义任务名称)**　新建时可以直接命名。已有任务在「任务总控」点「改名」，系统名称会显示在自定义名称下方。清空后保存即可恢复系统名称。
+
 **2.1.3 · [一键解除中断](workflows/via-workbench/README.md#一键解除中断)**　确认本机求解进程已退出后，点一次即可收尾旧单、释放求解名额。原文件与预算保留，不自动重投。需要找回结果时，请先核对原单。
 
 **2.1.2 · [复核旧版 Freq 取数失败](workflows/via-workbench/README.md#本机原单核验)**　保留原单、两次失败回执和日志。升级后仅当原单返回 canReprobe=true 时追加一次 --reprobe。工作台优先验证指定扫频的四端口数据，复核不会重新求解。

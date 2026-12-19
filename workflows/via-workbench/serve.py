@@ -278,6 +278,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "请在请求中提供操作名称 action")
         if body["action"] == "releaseInterrupted" and not self._from_panel():
             return self._error(403, "请从当前工作台解除中断")
+        if body["action"] == "renameTask" and not self._from_panel():
+            return self._error(403, "请从任务总控修改任务名称")
         if body["action"].startswith("queueConfig"):
             if len(raw) > 16384:
                 return self._error(413, "JobQueue 配置过大")

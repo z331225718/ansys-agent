@@ -744,17 +744,26 @@ const boards=(()=>{
   }
   function targetDialog(edit=false){
     const boardId=db.board.id,revision=db.revision;
+    const customName=edit&&t.name!==(t.systemName||t.p+' · '+t.refdes)?t.name:'';
     box(edit?'修改优化目标':'新建优化目标',`${edit?'<p>在原任务中重新选择差分对、器件端和范围。请核对保留的建模参数是否仍适用。</p>':''}<div class="source-wizard">
       <div class="source-stack">
         <p>${esc(headline())}</p>
+        <div class="task-name-field">
+          ${field('任务名称（选填）','name','留空使用系统名称',false,'text',customName,'maxlength="2000" aria-describedby="target-system-name"')}
+          <small class="system-name" id="target-system-name" aria-live="polite"></small>
+        </div>
         <label>搜索网络<input id="board-query" type="search" autocomplete="off" placeholder="输入部分网名"></label>
         <div id="nets" class="source-nets"></div>
         <div id="chosen"></div><div id="suggestion"></div><div id="ends" class="source-stack"></div>
       </div>
       <div id="preview-box" class="source-plot"></div></div>`,edit?'保存目标':'创建目标',edit?'boards-edit-target':'boards-target');
     const form=$('#form'),query=$('#board-query'),results=$('#nets'),ends=$('#ends'),plot=$('#preview-box');
+    if(edit)form.dataset.nameVersion=String(t.nameVersion??0);
     const submit=form.querySelector('[type=submit]'),hint=$('#suggestion');
     let searchId=0,pairId=0,delay,p=edit?t.p:'',n=edit?t.n:'';
+    function showSystemName(ref){
+      $('#target-system-name').textContent=p&&ref?'系统名称　'+p+' · '+ref:'选择 P 网络和器件端后生成系统名称'
+    }
     const reset=()=>{
       submit.disabled=true;
       widthEditors.get(form)?.select();
@@ -786,6 +795,7 @@ const boards=(()=>{
       if(role==='N')n=net;
       const id=++pairId;
       $('#chosen').innerHTML=pair('P 网络',p)+pair('N 网络',n);
+      showSystemName();
       widthEditors.delete(form);
       hint.textContent='';ends.innerHTML='';reset();
       if(!p&&!n)return;
@@ -844,6 +854,7 @@ const boards=(()=>{
       const refdes=form.elements.namedItem('refdes');
       refdes.onchange=()=>{
         const ref=refdes.value;
+        showSystemName(ref);
         widthEditors.delete(form);
         reset();$('#pins').innerHTML='';
         if(!ref)return;
@@ -854,10 +865,9 @@ const boards=(()=>{
         };
         const same=edit&&p===t.p&&n===t.n&&ref===t.refdes;
         $('#pins').innerHTML=pinSelect('P 引脚','pPin',pPins)+pinSelect('N 引脚','nPin',nPins)+
-          '<div class="grid2">'+field('目标名称','name','',true,'text',p+' · '+ref)+
-          '<div class="layer-field">'+field('出线层（选填）','route','自动识别',false)+'</div></div>'+widthField(same?t:null);
+          '<div class="layer-field">'+field('出线层（选填）','route','自动识别',false)+'</div>'+widthField(same?t:null);
         if(same){
-          for(const key of ['pPin','nPin','route','name'])form.elements.namedItem(key).value=t[key]||''
+          for(const key of ['pPin','nPin','route'])form.elements.namedItem(key).value=t[key]||''
         }
         const editor=bindWidth(same?t:null,form.elements.namedItem('route'),edit?t:null);
         const draw=()=>{
@@ -953,7 +963,9 @@ const boards=(()=>{
     if(op==='boards-box')return request('boardBox',{boardId,bbox,traceWidthMm,...settings});
     if(op==='boards-target'||op==='boards-edit-target'){
       const {name,refdes,interface:side,pPin,nPin,route}=fields;
-      return request(op==='boards-edit-target'?'editTarget':'boardTarget',{boardId,name,p,n,refdes,interface:side,pPin,nPin,route,bbox,traceWidthMm,...settings})
+      const edit=op==='boards-edit-target';
+      return request(edit?'editTarget':'boardTarget',{boardId,name,p,n,refdes,interface:side,pPin,nPin,route,bbox,traceWidthMm,
+        ...settings,...(edit?{nameVersion:Number(form.dataset.nameVersion??0)}:{})})
     }
   }
   function bind(){
