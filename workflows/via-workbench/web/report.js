@@ -137,8 +137,14 @@ function viaRoundPlots(plot,{download,buttons=false}={}){
 function viaPlotKey(r){
   return r.plotKey||r.submission?.intentId||r.intentId
 }
+function viaAntipadKey(r){
+  if(!r)return '';
+  if(r.antipadKey)return r.antipadKey;
+  return 'auto:'+(r.cycleId??1)+':'+(r.number??'')+':'+(r.version??'');
+}
 function viaAntipadFigure(round, plots={}, {download=false, best=false}={}){
-  const snap=round?.antipadKey&&plots?.[round.antipadKey];
+  const key=viaAntipadKey(round);
+  const snap=key&&plots?.[key];
   if(!snap||!Array.isArray(snap.layers)||!snap.layers.length)return '';
   const safe=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num=x=>Number.isFinite(x)?String(+x.toFixed(4)):'—';

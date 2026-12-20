@@ -77,8 +77,9 @@ class AntipadPlotTests(unittest.TestCase):
             self.assertEqual(antipad_plots._digest(raw), row["antipadHash"])
             viewed = antipad_plots.view(root, t)
             self.assertEqual(viewed[row["antipadKey"]]["version"], "r2")
-            # 其他轮次未生成时不影响已留存轮次读取。
-            self.assertEqual(len(viewed), 1)
+            # 已留存轮次按冻结档案读取，未留存历史轮次自动按调整链补齐。
+            self.assertEqual(len(viewed), len(t["rounds"]))
+            self.assertIn(antipad_plots.row_key(t["rounds"][0]), viewed)
 
     def test_round_without_preview_layers_is_skipped_and_tamper_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -93,7 +94,9 @@ class AntipadPlotTests(unittest.TestCase):
             path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "已变化"):
                 antipad_plots.read(root, row["antipadHash"])
-            self.assertEqual(antipad_plots.view(root, t), {})
+            viewed = antipad_plots.view(root, t)
+            self.assertNotIn(row["antipadKey"], viewed)
+            self.assertNotIn("auto:1:1:r1", viewed)
 
 
 if __name__ == "__main__":

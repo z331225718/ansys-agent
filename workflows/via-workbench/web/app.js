@@ -658,11 +658,53 @@ function render(){
   try{renderFrame();rendered=true;return true}
   catch(err){recovery('工作台页面显示失败',err);return false}
 }
+let antipadTimer=null,antipadFetching=false;
+function previewLayers(){
+  return (t?.layers?.length?t.layers:db?.antipadLayers)||[]
+}
+function diagramSection(){
+  if(previewLayers().length)return '<section class="panel" id="diagram"></section>';
+  const st=db?.antipadPreview?.state;
+  if(['pending','loading','error','empty'].includes(st))return '<section class="panel" id="diagram"></section>';
+  return ''
+}
+function pollAntipad(force=false){
+  const taskId=t?.id;
+  if(!taskId||antipadFetching)return;
+  if(antipadTimer){clearTimeout(antipadTimer);antipadTimer=null}
+  antipadFetching=true;
+  if(force&&db?.antipadPreview){
+    db.antipadPreview={...db.antipadPreview,state:'loading',message:'正在重新从签收模型提取反焊盘逐层几何…'};
+    if($('#diagram'))window.renderViaGeometryStatus?.($('#diagram'),db.antipadPreview);
+  }
+  apiAction('antipadPreview',{id:taskId,force}).then(res=>{
+    if(t?.id!==taskId)return;
+    db.antipadPreview={state:res.state,available:res.available,count:res.count,message:res.message||''};
+    if(res.state==='ready'&&Array.isArray(res.layers)&&res.layers.length){
+      db.antipadLayers=res.layers;
+      if(res.antipadPlots)db.antipadPlots={...(db.antipadPlots||{}),...res.antipadPlots};
+      const host=$('#diagram');
+      if(host)window.renderViaGeometry?.(host,res.layers);
+    }else{
+      const host=$('#diagram');
+      if(host)window.renderViaGeometryStatus?.(host,db.antipadPreview,()=>pollAntipad(true));
+      if(res.state==='loading'&&!document.hidden){
+        antipadTimer=setTimeout(()=>pollAntipad(false),1500);
+      }
+    }
+  }).catch(err=>{
+    if(t?.id!==taskId)return;
+    db.antipadPreview={state:'error',available:true,message:'提取反焊盘几何失败：'+err.message};
+    const host=$('#diagram');
+    if(host)window.renderViaGeometryStatus?.(host,db.antipadPreview,()=>pollAntipad(true));
+  }).finally(()=>{antipadFetching=false});
+}
 function renderFrame(){
   if(caseDesk.active&&$('#case-center')){
     caseDesk.update();
     return
   }
+  if(antipadTimer){clearTimeout(antipadTimer);antipadTimer=null}
   $('#root').innerHTML=frame();
   if(caseDesk.active){
     caseDesk.bind();
@@ -673,7 +715,16 @@ function renderFrame(){
   if($('#mi-root'))modelInputs.bind();
   if(inDSH)window.parent.postMessage({type:'hfss-via-location',selection,headline:t?.storageError?'项目目录不可用':db.dag?.headline||boards.headline(),
     detail:t?.storageError||db.dag?.detail||boards.next()},location.origin);
-  if($('#diagram'))window.renderViaGeometry($('#diagram'),t.layers);
+  const diag=$('#diagram');
+  if(diag){
+    const layers=previewLayers();
+    if(layers.length){
+      window.renderViaGeometry?.(diag,layers);
+    }else if(db?.antipadPreview){
+      window.renderViaGeometryStatus?.(diag,db.antipadPreview,()=>pollAntipad(true));
+      if(['pending','loading'].includes(db.antipadPreview.state))pollAntipad(false);
+    }
+  }
   if($('#tasks'))$('#tasks').onchange=e=>{
     if(hasModelEdits()){e.target.value=t.id;return notify('请先保存本项或放弃修改，再切换任务。')}
     request('select',{id:e.target.value})
@@ -695,7 +746,8 @@ function details(){
     +boards.details()+(t.signed||t.verification?pair('模型核验',verification()):'')+t.checks.map(e=>pair(e.label,e.value)).join('')
 }
 function side(){
-  if(t.layers.length)return '<section class="panel" id="diagram"></section>';
+  const section=diagramSection();
+  if(section)return section;
   return `<section class="panel">${head('模型与端口',tag('本机记录'))}<div class="inner">${details()}</div></section>`
 }
 function configHint(){
@@ -994,13 +1046,13 @@ function renderPage(){
     const built=t.local&&['native','reviewed'].includes(t.verification);
     return `<div class="columns"><section class="panel">${head(built?'生成版建模检查':'建模检查',tag(t.steps.length+' / 7'))}
       <div class="inner">${db.modeling.map((s,i)=>`<div class="step ${t.steps[i]?'complete':''}"><b>${t.steps[i]?icon('check'):i+1}</b><div>${esc(s)}<small>${esc(t.steps[i])}</small></div></div>`).join('')}</div></section>
-      <section class="panel">${head('送审资料')}<div class="inner">
+      <div class="side-stack"><section class="panel">${head('送审资料')}<div class="inner">
         ${active&&built?`<p>可在 AEDT 中删线或精简叠层。请原位保存并关闭工程。</p>
           <p>点击「审模通过」后，优化将使用<b>当前保存的工程和配套 AEDB</b>。原 Validate 记录只对应生成版。</p>
           <p>通过后进入配置预检，求解需另行授权。</p>`:
           active?`<p>请检查最终 AEDT 模型 <b>${esc(t.version)}</b>。通过后进入配置预检，求解需另行授权。</p>`:''}
         ${active?`<div class="actions trial-actions">${actions}</div>`:''}
-        ${details()}</div></section></div>`
+        ${details()}</div></section>${diagramSection()}</div></div>`
   }
   const last=activeRounds().at(-1),limit=t.frozenValues?.['最大试调轮数'],managed=managedJob();
   return `<div class="columns"><section class="panel">${head(stage==='archive'?'归档结论':stage==='baseline'?'建立基线':'试调记录',tag('已用 '+t.used+(limit==null?'':' / '+limit)+' 轮'))}
@@ -1014,7 +1066,7 @@ function renderPage(){
     ${last.reflectionChange?pair('回损变化',last.reflectionChange):''}
     ${pair('改了什么',last.change)+pair('结果说明',last.result)+pair('决定',last.decision)+pair('理由',last.reason)}</div>`:''}
   ${activeRounds().map(r=>pair('第 '+r.number+' 轮 · '+r.version,r.main+' / '+r.high+' dB · '+r.decision)).join('')}</div></section>
-  <section class="panel">${head('已确认配置',btn('config','查看配置','settings','plain'))}<div class="inner">${pair('配置版本',t.frozen.slice(0,8))+geometryLimits(t.frozenValues)}${details()}</div></section></div>`
+  <div class="side-stack">${diagramSection()}<section class="panel">${head('已确认配置',btn('config','查看配置','settings','plain'))}<div class="inner">${pair('配置版本',t.frozen.slice(0,8))+geometryLimits(t.frozenValues)}${details()}</div></section></div></div>`
 }
 
 function box(title,content,submit='',action=''){
@@ -1077,7 +1129,7 @@ async function openPlots(button){
        <div id="curve-view"></div><div id="antipad-view"></div></section>`);
     const select=$('#curve-round'),view=$('#curve-view');
     const plot=()=>state.roundPlots?.[viaPlotKey(items[select.value])];
-    const antipad=()=>state.antipadPlots?.[items[select.value]?.antipadKey];
+    const antipad=()=>state.antipadPlots?.[viaAntipadKey(items[select.value])];
     const refresh=()=>{view.innerHTML=viaRoundPlots(plot(),{buttons:true});
       $('#antipad-view').innerHTML=viaAntipadFigure(items[select.value],state.antipadPlots||{},{download:true})};
     select.onchange=refresh;
@@ -1323,8 +1375,8 @@ function click(op,button){
     box(title,(i===2?adjustmentFields():'')+
       (t.submission?pair('外部作业编号',t.submission.jobId)+pair('候选版',t.submission.version)+'<p>本轮已计入预算，登记取数不会重复扣除。</p>':'')+
       area(["异常位置、出发版和预期方向","层、孔心、网络、原值、目标和限制","本版调整说明及核对结果","外部求解记录、Setup、Sweep 和结果路径"][i]),'保存记录','step')
-    if(i===2&&t.verification!=='reviewed'&&t.layers?.length)
-      boards.bindLayer($('#form [name="layer"]'),t.layers.map(layer=>layer.name));
+    if(i===2&&t.verification!=='reviewed'&&previewLayers().length)
+      boards.bindLayer($('#form [name="layer"]'),previewLayers().map(layer=>layer.name));
     return
   }
   if(op==='record')return box('登记外部结果',
@@ -1465,6 +1517,12 @@ async function watch(){
         db.roundPlots=fresh.roundPlots;
         db.antipadPlots=fresh.antipadPlots;
         if(caseDesk.active)optimizationDesk.update()
+      }
+      if(!db.antipadLayers?.length&&fresh.antipadLayers?.length){
+        db.antipadLayers=fresh.antipadLayers;
+        db.antipadPreview=fresh.antipadPreview;
+        db.antipadPlots=fresh.antipadPlots;
+        if($('#diagram'))window.renderViaGeometry?.($('#diagram'),previewLayers());
       }
     }
   }catch{

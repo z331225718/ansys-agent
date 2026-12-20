@@ -686,8 +686,13 @@ class Workbench:
         context["optimizations"] = optimizer.rows(db, [ident] if scoped else None)
         context["resultStorage"] = result_storage.view(db, ident if scoped else None)
         context["roundPlots"] = round_plots.view(self.root, task, db.get("optimizations", {}).get(ident))
+        import antipad_extract
         import antipad_plots
-        context["antipadPlots"] = antipad_plots.view(self.root, task, db.get("optimizations", {}).get(ident))
+        preview_layers = (task.get("layers") if task else None) or antipad_extract.cached_layers(self.root, task) or []
+        context["antipadPreview"] = antipad_extract.status(self.root, task)
+        context["antipadLayers"] = preview_layers
+        context["antipadPlots"] = antipad_plots.view(
+            self.root, task, db.get("optimizations", {}).get(ident), layers=preview_layers)
         context["plotSources"] = round_plots.sources(db, task)
         if not scoped:
             import via_queue
@@ -841,6 +846,18 @@ class Workbench:
         if op == "queueStatus":
             import via_queue
             return via_queue.dashboard(self.root, self.read())
+        if op == "antipadPreview":
+            import antipad_extract
+            import antipad_plots
+            db = self.read()
+            ident = body.get("id") or db["current"]
+            task = db["tasks"].get(ident)
+            require(task is not None, "找不到这个任务")
+            res = antipad_extract.preview(self.root, task, force=bool(body.get("force")))
+            if res.get("state") == "ready" and res.get("layers"):
+                res["antipadPlots"] = antipad_plots.view(
+                    self.root, task, db.get("optimizations", {}).get(ident), layers=res["layers"])
+            return dict(revision=db["revision"], id=ident, **res)
         if op in cases.READ or op in ("caseClaim", "caseRelease") or "caseId" in body or "claimKey" in body:
             return self.case_action(body)
         require(type(body.get("revision")) is int, "记录已更新，请刷新后重试")

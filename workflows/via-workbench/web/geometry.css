@@ -5,8 +5,10 @@
 }
 .vg-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px 12px;
   padding: 14px 20px;
 }
 .vg-header .vg-title {
@@ -17,6 +19,7 @@
 }
 .vg-options {
   display: flex;
+  flex-wrap: wrap;
   padding: 3px;
   border-radius: 8px;
   background: #eff3f5;
@@ -97,6 +100,33 @@
 }
 .vg-limit, .vg-value { font-weight: 600; }
 .vg-limit { color: #087c72; }
+.vg-status {
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  border-top: 1px solid #edf1f3;
+}
+.vg-status-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #536779;
+}
+.vg-retry {
+  border: 1px solid #cfdbe3;
+  background: #fff;
+  color: #1b3344;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vg-retry:hover { border-color: #087c72; color: #087c72; }
 @container (max-width: 450px) {
   .vg-header, .vg-readout { padding-inline: 12px; }
   .vg-options .vg-button { padding-inline: 9px; }
