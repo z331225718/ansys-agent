@@ -6,6 +6,7 @@ import base64
 from datetime import datetime
 from functools import lru_cache
 import hashlib
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -13,6 +14,19 @@ import sys
 import tempfile
 import time
 import uuid
+
+
+def _load_quantize():
+    path = Path(__file__).resolve().parents[2] / ".agents" / "skills" / "hfss-via-optimization" / "quantize.py"
+    spec = importlib.util.spec_from_file_location("_via_workbench_quantize", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"无法加载量化模块：{path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_quantize = _load_quantize()
 
 import agent_run
 import board_ground
@@ -230,13 +244,227 @@ def migrate_task(t):
                 t["modelInputHash"] = _input_hash(t)
 
 
-def adjustment(body, values, *, task=None):
-    """核验登记的原生回读证据。Anti-pad 按半径，NFP 按直径，均为 mil。"""
+def _find_duplicate_adjustment(t, adj):
+    """在当前审模周期下按精确物理尺寸查找与历史轮次相同的调整记录，不对历史旧值重新量化。"""
+    if not isinstance(t, dict) or not isinstance(adj, dict):
+        return None
+    target_sig = _quantize.geometry_signature(adj, quantize_values=False)
+    if not target_sig:
+        return None
+    cycle = t.get("cycleId", 1)
+    start = t.get("roundStart", 0)
+
+    def matches(other):
+        if not isinstance(other, dict):
+            return False
+        other_sig = _quantize.geometry_signature(other, quantize_values=False)
+        return other_sig == target_sig
+
+    for row in t.get("rounds", [])[start:]:
+        if row.get("cycleId", 1) != cycle or not row.get("number"):
+            continue
+        if matches(row.get("adjustment")):
+            return {"round": row["number"], "version": row.get("version", ""), "signature": target_sig}
+        sub = row.get("submission") or {}
+        if matches(sub.get("adjustment")):
+            return {"round": row["number"], "version": row.get("version", ""), "signature": target_sig}
+    for attempt in t.get("attempts", []):
+        if (attempt.get("cycleId", 1) != cycle or attempt.get("roundStart", 0) != start
+                or not attempt.get("number")
+                or attempt.get("status") not in ("recorded", "collected", "submitted")):
+            continue
+        if matches(attempt.get("adjustment")):
+            return {"round": attempt["number"], "version": attempt.get("version", ""), "signature": target_sig}
+    return None
+
+
+def _annotate_duplicate(t, adj):
+    dup = _find_duplicate_adjustment(t, adj)
+    if not dup:
+        return
+    adj["duplicateOf"] = {"round": dup["round"], "version": dup["version"]}
+    if "perLayer" in adj:
+        target = adj.get("geometrySignature") or _quantize.geometry_signature(adj)
+        msg = (f"该联合开窗量化签名 {target} "
+               f"与第 {dup['round']} 轮（版号 {dup['version']}）重复，建议确认是否跳过以免浪费求解预算。")
+    else:
+        unit = _quantize.normalize_unit(adj.get("unit", "mil"))
+        msg = (f"该量化尺寸 {_quantize.format_quantity(adj['afterMil'], unit)} "
+               f"与第 {dup['round']} 轮（版号 {dup['version']}）重复，建议确认是否跳过以免浪费求解预算。")
+    warnings = list(adj.get("warnings") or [])
+    if msg not in warnings:
+        warnings.append(msg)
+    adj["warnings"] = warnings
+    log(t, "量化尺寸重复提示", msg)
+
+
+_QUANT_MARKERS = (
+    "proposedMil",
+    "proposedAfterMil",
+    "quantizationStep",
+    "quantized",
+    "limitGridMil",
+    "geometrySignature",
+    "padDiameterGridMil",
+    "duplicateOf",
+)
+_SINGLE_REQUIRED_QUANT_FIELDS = (
+    "unit",
+    "proposedMil",
+    "afterMil",
+    "limitGridMil",
+    "quantizationStep",
+    "quantized",
+    "geometrySignature",
+)
+_NFP_REQUIRED_QUANT_FIELDS = ("padDiameterMil", "padDiameterGridMil")
+_PER_LAYER_TOP_REQUIRED_FIELDS = ("quantized", "geometrySignature")
+
+
+def _adjustment_is_legacy(adj):
+    """仅当记录顶层及全部子层均不含任何 _QUANT_MARKERS 键时，才认定为纯旧记录。"""
+    if not isinstance(adj, dict):
+        return False
+    if any(k in adj for k in _QUANT_MARKERS):
+        return False
+    if "perLayer" in adj:
+        pair = adj.get("perLayer")
+        if not isinstance(pair, list) or not pair:
+            return False
+        if any(not isinstance(part, dict) or any(k in part for k in _QUANT_MARKERS) for part in pair):
+            return False
+    return True
+
+
+def _field_matches(a, b):
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    return a == b
+
+
+def _verify_single_quant_fields(stored, recomputed, label="调整记录"):
+    required = list(_SINGLE_REQUIRED_QUANT_FIELDS)
+    if recomputed.get("kind") == "nfp":
+        required.extend(_NFP_REQUIRED_QUANT_FIELDS)
+    for field in required:
+        require(field in stored and stored.get(field) is not None,
+                f"{label}缺少必需的量化字段 {field}，拒绝生成意图")
+        require(_field_matches(stored[field], recomputed[field]),
+                f"{label}字段 {field}（{stored[field]!r}）与重算结果（{recomputed[field]!r}）不一致，拒绝生成意图")
+
+
+def _verify_quantized_adjustment(adj, values):
+    """对新量化记录执行必需字段完备性校验，并逐项比对重算结果。"""
+    if "perLayer" in adj:
+        pair = adj.get("perLayer")
+        if isinstance(pair, list) and pair:
+            has_step = [isinstance(part, dict) and part.get("quantizationStep") is not None for part in pair]
+            if any(has_step) and not all(has_step):
+                raise ValueError("联合开窗各层量化字段不完整或新旧混用，拒绝放行")
+    recomputed = adjustment(adj, values, legacy=False)
+    if "perLayer" in adj:
+        pair = adj.get("perLayer")
+        require(isinstance(pair, list) and len(pair) == len(recomputed["perLayer"]),
+                "联合开窗 perLayer 结构与重算结果不一致，拒绝生成意图")
+        for field in _PER_LAYER_TOP_REQUIRED_FIELDS:
+            require(field in adj and adj.get(field) is not None,
+                    f"联合开窗顶层缺少必需的量化字段 {field}，拒绝生成意图")
+            require(_field_matches(adj[field], recomputed[field]),
+                    f"联合开窗顶层字段 {field}（{adj[field]!r}）与重算结果（{recomputed[field]!r}）不一致，拒绝生成意图")
+        for stored_part, rec_part in zip(pair, recomputed["perLayer"]):
+            layer_label = f"联合开窗层 {rec_part.get('layer', '?')}"
+            _verify_single_quant_fields(stored_part, rec_part, label=layer_label)
+    else:
+        _verify_single_quant_fields(adj, recomputed, label="调整记录")
+    return recomputed
+
+
+def _require_exact_number(value, label, *, allow_zero=True):
+    """校验有限数值并确保可无损转换为 IEEE-754 float64，返回 (Decimal, float)。"""
+    require(type(value) in (float, int) and value >= 0 and value < float("inf"),
+            f"请核对{label}（须为有限非负数）")
+    dec = _quantize.to_decimal(value, name=label)
+    if not allow_zero:
+        require(dec > 0, f"请核对{label}（须为正数）")
+    exact = _quantize.to_exact_float(dec, name=label)
+    return dec, exact
+
+
+def quantize_proposal(value, values, *, kind, limit_mil, unit="mil", pad_diameter_mil=None):
+    """在改模与构建候选前，先按冻结配置和工程步进计算唯一合法的目标尺寸。
+
+    - 配置上限（`Anti-pad 最大半径` / `NFP 最大直径`）固定为 `mil`，会按精确定义
+      `1 mil = 0.0254 mm` 换算至 `unit` 后再比较并执行 `ROUND_FLOOR` 向内对齐；
+    - `pad_diameter_mil`（仅 NFP）按 `ROUND_CEILING` 向内对齐作为安全下界；
+    - 全程使用 `Decimal` 与 IEEE-754 精确表示校验，越界或无合法网格点直接抛 `ValueError`。
+    """
+    require(kind in ("antiPad", "nfp"), "请选择 Anti-pad 或 NFP")
+    anti = kind == "antiPad"
+    name, size = ("Anti-pad", "半径") if anti else ("NFP", "直径")
+    require(values.get("调整 " + name) == "是", f"冻结配置未启用 {name}")
+    norm_unit = _quantize.normalize_unit(unit)
+    grid_step = _quantize.step_for_unit(norm_unit)
+
+    proposed_dec, proposed_val = _require_exact_number(value, "原始提议尺寸")
+    limit_dec, limit_val = _require_exact_number(limit_mil, f"实测上限（{norm_unit}）")
+
+    cap = values[name + " 最大" + size]
+    if cap == "自动":
+        raw_limit_dec = limit_dec
+    else:
+        cap_dec = _quantize.convert_length(cap, "mil", norm_unit)
+        raw_limit_dec = min(limit_dec, cap_dec)
+    limit_grid_dec = _quantize.quantize_value(raw_limit_dec, norm_unit, mode="floor").quantized
+
+    pad_dec = None
+    pad_val = None
+    pad_grid_dec = None
+    if not anti:
+        require(pad_diameter_mil is not None,
+                "新 NFP 提议必须提供目标信号孔功能 Pad 外径（padDiameterMil）")
+        pad_dec, pad_val = _require_exact_number(
+            pad_diameter_mil, f"目标信号孔功能 Pad 外径（{norm_unit}）", allow_zero=False
+        )
+        pad_grid_dec = _quantize.quantize_value(pad_dec, norm_unit, mode="ceil").quantized
+        require(proposed_dec >= pad_dec,
+                f"NFP 直径不得小于该信号孔功能 Pad 外径 {_quantize.format_quantity(pad_dec, norm_unit)}")
+
+    require(proposed_dec <= raw_limit_dec,
+            f"{name} {size}超过实测或配置上限（上限 {_quantize.format_quantity(raw_limit_dec, norm_unit)}）")
+    q_res = _quantize.quantize_in_bounds(
+        proposed_dec, norm_unit, low=pad_dec, high=raw_limit_dec, clamp=False,
+    )
+    after_dec = q_res.quantized
+    require(after_dec > 0, "量化后目标尺寸须大于 0")
+    after_val = _quantize.to_exact_float(after_dec, name="量化目标尺寸")
+    out = dict(
+        kind=kind,
+        unit=norm_unit,
+        proposedMil=proposed_val,
+        afterMil=after_val,
+        limitMil=limit_val,
+        limitGridMil=_quantize.to_exact_float(limit_grid_dec, name="安全上限网格值"),
+        quantizationStep=_quantize.to_exact_float(grid_step, name="步进值"),
+        quantized=(proposed_dec != after_dec),
+    )
+    if pad_dec is not None and pad_grid_dec is not None:
+        out["padDiameterMil"] = pad_val
+        out["padDiameterGridMil"] = _quantize.to_exact_float(pad_grid_dec, name="功能 Pad 下界网格值")
+    return out
+
+
+def adjustment(body, values, *, task=None, legacy=False):
+    """核验登记的原生回读证据并核对工程步进量化目标。
+
+    - 新提议/登记（`legacy=False`）：先量化提议值（`proposedMil` 或缺省 `afterMil`），
+      再严格核对实测回读 `afterMil == expected_after`，绝不静默篡改非网格实测值。
+    - 历史/旧在途复核（`legacy=True`）：仅校验基础字段与物理边界，不重新量化也不改写原值。
+    """
     names = []
     if task and task.get("verification") != "reviewed":
         names = [x["name"] for x in task.get("layers", []) if isinstance(x, dict) and x.get("name")]
     if "perLayer" not in body:
-        return _single_adjustment(body, values, names)
+        return _single_adjustment(body, values, names, legacy=legacy)
     # 两个相关参考层可验证同一个假设。各自的上限、原尺寸和净距不能混用。
     pair = body["perLayer"]
     require(body.get("kind") == "antiPad" and isinstance(pair, list) and len(pair) == 2,
@@ -245,19 +473,41 @@ def adjustment(body, values, *, task=None):
             "联合开窗请将各层尺寸、加桥与净距分别放入 perLayer")
     require(body.get("netChanged") is True and body.get("validated") is True,
             "请核实联合开窗实铜变化并完成 Validate")
+    top_unit = None
+    if "unit" in body and body.get("unit") is not None:
+        top_unit = _quantize.normalize_unit(body["unit"])
     rows = []
     for item in pair:
         require(isinstance(item, dict) and "perLayer" not in item and item.get("kind", "antiPad") == "antiPad",
                 "请分别提供两层 Anti-pad 回读")
-        rows.append(_single_adjustment(dict(item, kind="antiPad"), values, names))
+        item_body = dict(item, kind="antiPad")
+        if "unit" in item and item.get("unit") is not None:
+            item_unit = _quantize.normalize_unit(item["unit"])
+            if top_unit is not None:
+                require(item_unit == top_unit, "联合开窗顶层与各层单位不一致")
+            item_body["unit"] = item_unit
+        elif top_unit is not None:
+            item_body["unit"] = top_unit
+        rows.append(_single_adjustment(item_body, values, names, legacy=legacy))
     a, b = [item["layer"] for item in rows]
     require(not layer_names.candidates(a, [b]) and not layer_names.candidates(b, [a]),
             "联合开窗须对应两个不同的物理层")
-    return dict(kind="antiPad", perLayer=rows, netChanged=True, validated=True,
-                readback=evidence(body, "readback", "联合开窗回读与 Validate 依据"))
+    result = dict(kind="antiPad", perLayer=rows, netChanged=True, validated=True,
+                  readback=evidence(body, "readback", "联合开窗回读与 Validate 依据"))
+    row_units = {item.get("unit") for item in rows if item.get("unit") is not None}
+    if top_unit is not None and len(row_units) <= 1:
+        result["unit"] = top_unit
+    elif len(row_units) == 1 and all(item.get("unit") is not None for item in rows):
+        result["unit"] = next(iter(row_units))
+    if not legacy:
+        result["quantized"] = any(item.get("quantized") for item in rows)
+        sig = _quantize.geometry_signature(result)
+        if sig is not None:
+            result["geometrySignature"] = sig
+    return result
 
 
-def _single_adjustment(body, values, names):
+def _single_adjustment(body, values, names, *, legacy=False):
     kind = body.get("kind")
     require(kind in ("antiPad", "nfp"), "请选择 Anti-pad 或 NFP")
     anti = kind == "antiPad"
@@ -268,28 +518,122 @@ def _single_adjustment(body, values, names):
     bridge = body.get("bridge", False)
     require(type(bridge) is bool and (not bridge or anti and values.get("开窗形状") == "跑道形"),
             "加桥仅适用于跑道形 Anti-pad")
+    unit = _quantize.normalize_unit(body.get("unit", "mil"))
+    grid_step = _quantize.step_for_unit(unit)
+    grid_label = _quantize.format_quantity(grid_step, unit)
     result = dict(kind=kind, layer=evidence(body, "layer", "实际层"), bridge=bridge,
                   readback=evidence(body, "readback", "实铜差异、回读及 Validate 依据"),
                   netChanged=True, validated=True)
     if names:
         result["layer"] = layer_names.resolve(result["layer"], names, label="物理层", required=False)
+    labels = {
+        "beforeMil": f"修改前尺寸（{unit}）",
+        "afterMil": f"修改后实测尺寸（{unit}）",
+        "limitMil": f"可达上限（{unit}）",
+        "gapMil": f"最小铜间距（{unit}）",
+    }
+    decs = {}
     for key in ("beforeMil", "afterMil", "limitMil", "gapMil"):
-        x = body.get(key)
-        require(type(x) in (float, int) and 0 <= x < float("inf"), "请核对修改前后尺寸、可达上限和铜间距（mil）")
-        result[key] = x
-    before, after = result["beforeMil"], result["afterMil"]
-    require(after > 0 and (before > 0 or not anti), "尺寸须为正，首次添加 NFP 时原直径可填 0")
-    require(before != after or bridge, "尺寸无变化，请检查实铜差异")
-    # 这是目标信号孔的实际回读值，不是 XML 选项。旧版在途回执可继续收尾。
-    if not anti and "padDiameterMil" in body:
-        pad = body["padDiameterMil"]
-        require(type(pad) in (int, float) and 0 < pad < float("inf"), "请核对目标信号孔功能 Pad 外径（mil）")
-        require(after >= pad, f"NFP 直径不得小于该信号孔功能 Pad 外径 {pad} mil")
-        result["padDiameterMil"] = pad
+        dec, exact = _require_exact_number(body.get(key), labels[key])
+        decs[key] = dec
+        result[key] = exact
+    before_dec = decs["beforeMil"]
+    after_dec = decs["afterMil"]
+    limit_dec = decs["limitMil"]
+    gap_dec = decs["gapMil"]
+
+    # 冻结配置中的上限与最小铜间距固定为 mil，必须精确换算到当前 unit 再比较。
     cap = values[name + " 最大" + size]
-    limit = result["limitMil"] if cap == "自动" else min(result["limitMil"], cap)
-    require(max(before, after) <= limit, f"{name} {size}超过实测或配置上限")
-    require(result["gapMil"] >= values["最小铜间距"], "实测铜间距小于配置要求")
+    if cap == "自动":
+        raw_limit_dec = limit_dec
+    else:
+        cap_dec = _quantize.convert_length(cap, "mil", unit)
+        raw_limit_dec = min(limit_dec, cap_dec)
+    min_gap_dec = _quantize.convert_length(values["最小铜间距"], "mil", unit)
+    require(before_dec <= raw_limit_dec,
+            f"{name} 原{size}超过实测或配置上限（上限 {_quantize.format_quantity(raw_limit_dec, unit)}）")
+
+    if legacy:
+        if not anti and "padDiameterMil" in body:
+            pad_dec, pad_val = _require_exact_number(
+                body["padDiameterMil"], f"目标信号孔功能 Pad 外径（{unit}）", allow_zero=False
+            )
+            require(after_dec >= pad_dec,
+                    f"NFP 直径不得小于该信号孔功能 Pad 外径 {_quantize.format_quantity(pad_dec, unit)}")
+            result["padDiameterMil"] = pad_val
+        require(after_dec <= raw_limit_dec,
+                f"{name} {size}超过实测或配置上限（上限 {_quantize.format_quantity(raw_limit_dec, unit)}）")
+        require(after_dec > 0 and (before_dec > 0 or not anti), "尺寸须为正，首次添加 NFP 时原直径可填 0")
+        require(before_dec != after_dec or bridge, "尺寸无变化，请检查实铜差异")
+        require(gap_dec >= min_gap_dec,
+                f"实测铜间距 {_quantize.format_quantity(gap_dec, unit)} 小于配置要求 {_quantize.format_quantity(min_gap_dec, unit)}")
+        if "unit" in body and body.get("unit") is not None:
+            result["unit"] = unit
+        if "proposedMil" in body and body.get("proposedMil") is not None:
+            result["proposedMil"] = body["proposedMil"]
+        return result
+
+    if "proposedMil" in body and body.get("proposedMil") is not None:
+        raw_proposed = body.get("proposedMil")
+    elif "proposedAfterMil" in body and body.get("proposedAfterMil") is not None:
+        raw_proposed = body.get("proposedAfterMil")
+    else:
+        raw_proposed = result["afterMil"]
+    proposed_dec, proposed_val = _require_exact_number(raw_proposed, f"原始提议尺寸（{unit}）")
+    limit_grid_dec = _quantize.quantize_value(raw_limit_dec, unit, mode="floor").quantized
+
+    low_bound = None
+    low_grid_dec = None
+    # 新 NFP 强制要求目标信号孔功能 Pad 外径，仅 legacy=True 允许兼容历史缺项。
+    if not anti:
+        require("padDiameterMil" in body and body.get("padDiameterMil") is not None,
+                "新 NFP 提议必须提供目标信号孔功能 Pad 外径（padDiameterMil）")
+        pad_dec, pad_val = _require_exact_number(
+            body["padDiameterMil"], f"目标信号孔功能 Pad 外径（{unit}）", allow_zero=False
+        )
+        low_bound = pad_dec
+        low_grid_dec = _quantize.quantize_value(pad_dec, unit, mode="ceil").quantized
+        require(proposed_dec >= pad_dec,
+                f"NFP 直径不得小于该信号孔功能 Pad 外径 {_quantize.format_quantity(pad_dec, unit)}")
+        result["padDiameterMil"] = pad_val
+        result["padDiameterGridMil"] = _quantize.to_exact_float(low_grid_dec, name="功能 Pad 下界网格值")
+
+    require(proposed_dec <= raw_limit_dec,
+            f"{name} {size}超过实测或配置上限（上限 {_quantize.format_quantity(raw_limit_dec, unit)}）")
+    # 先量化提议值，再强制核对工程实际回读值是否与量化目标一致，绝不静默改写非网格回读。
+    q_res = _quantize.quantize_in_bounds(
+        proposed_dec, unit, low=low_bound, high=raw_limit_dec, clamp=False,
+    )
+    expected_after_dec = q_res.quantized
+    require(
+        after_dec == expected_after_dec,
+        f"实测回读尺寸 {_quantize.format_quantity(after_dec, unit)} 与工程步进量化目标 "
+        f"{_quantize.format_quantity(expected_after_dec, unit)} 不一致，"
+        f"请先按 {_quantize.format_quantity(expected_after_dec, unit)} 修改实铜并重新回读后再登记",
+    )
+    expected_after_val = _quantize.to_exact_float(expected_after_dec, name="量化目标尺寸")
+    result["afterMil"] = expected_after_val
+
+    require(expected_after_dec > 0 and (before_dec > 0 or not anti), "尺寸须为正，首次添加 NFP 时原直径可填 0")
+    require(before_dec != expected_after_dec or bridge, "尺寸无变化，请检查实铜差异")
+    require(gap_dec >= min_gap_dec,
+            f"实测铜间距 {_quantize.format_quantity(gap_dec, unit)} 小于配置要求 {_quantize.format_quantity(min_gap_dec, unit)}")
+
+    result.update(
+        unit=unit,
+        proposedMil=proposed_val,
+        limitGridMil=_quantize.to_exact_float(limit_grid_dec, name="安全上限网格值"),
+        quantizationStep=_quantize.to_exact_float(grid_step, name="步进值"),
+        quantized=(proposed_dec != expected_after_dec),
+    )
+    sig = _quantize.geometry_signature(result)
+    if sig is not None:
+        result["geometrySignature"] = sig
+    if before_dec and not _quantize.is_on_grid(before_dec, unit):
+        result["warnings"] = [
+            f"实测起始值 {_quantize.format_quantity(before_dec, unit)} 未在 {grid_label} 网格上，"
+            f"首步已直接过渡至工程网格值 {_quantize.format_quantity(expected_after_dec, unit)}。"
+        ]
     return result
 
 
@@ -304,7 +648,10 @@ def prepare(t, body):
         require(len(t["trial"]) == 3 and t["adjustment"], "请先登记修改、实铜回读和 Validate 依据")
         require(not t.get("observation") or valid_observation(t, t["frozenValues"]),
                 "旧版观察期缺少可比 TDR，请中断未提交的旧方案，核对保留版后重新试调")
-        adjustment(t["adjustment"], t["frozenValues"])
+        if _adjustment_is_legacy(t["adjustment"]):
+            adjustment(t["adjustment"], t["frozenValues"], legacy=True)
+        else:
+            _verify_quantized_adjustment(t["adjustment"], t["frozenValues"])
         require(t["used"] < t["frozenValues"]["最大试调轮数"], "试调预算已用尽")
         require(version != t["signed"] and not any(
             x["version"] == version for x in t["rounds"][t["roundStart"]:]),
@@ -1302,6 +1649,7 @@ class Workbench:
                 detail = evidence(b, "detail", "步骤依据")
                 if i == 2:
                     t["adjustment"] = adjustment(b, c["values"], task=t)
+                    _annotate_duplicate(t, t["adjustment"])
                 t["trial"].append(detail)
                 if i == 3:
                     t["attempts"][-1].update(status="collected", collection=detail)

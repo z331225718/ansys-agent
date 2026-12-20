@@ -151,16 +151,23 @@ function viaAntipadFigure(round, plots={}, {download=false, best=false}={}){
   const vers=safe(snap.version||round.version||'');
   const number=snap.number===0?'基线':snap.number!=null&&snap.number!==''?'第 '+safe(snap.number)+' 轮':'';
   const cards=snap.layers.map((layer,i)=>{
-    const axes=(layer.axes||[]).map(a=>`<span><b>${safe(a.label||'')}</b> R ${num(a.afterMil)} mil
-      <small>原 ${num(a.beforeMil)} · 上限 ${num(a.limitMil)}${a.gapMil!=null?' · 净距 '+num(a.gapMil):''}${a.bridge?' · 拟加桥':''}</small></span>`).join('');
+    const axes=(layer.axes||[]).map(a=>{
+      const unit=safe(a.unit||'mil');
+      const hasProposed=a.proposedMil!=null&&Number.isFinite(Number(a.proposedMil))&&(Number(a.proposedMil)!==Number(a.afterMil)||a.quantized===true);
+      const dual=hasProposed?` · 提议 ${num(Number(a.proposedMil))} → 下发 ${num(a.afterMil)}`:'';
+      return `<span><b>${safe(a.label||'')}</b> R ${num(a.afterMil)} ${unit}
+      <small>原 ${num(a.beforeMil)}${dual} · 上限 ${num(a.limitMil)}${a.gapMil!=null?' · 净距 '+num(a.gapMil):''}${a.bridge?' · 拟加桥':''}</small></span>`;
+    }).join('');
     return `<figure class="antipad-layer${layer.changed?' changed':''}">
       <figcaption><strong>${safe(layer.layer)}</strong>${layer.changed?'<span class="antipad-tag">本轮调整</span>':''}
       ${download?`<button type="button" class="btn plain" data-antipad="${i}" aria-label="下载 ${safe(layer.layer)} 反焊盘尺寸图">下载 SVG</button>`:''}</figcaption>
       <div class="antipad-svg">${layer.svg||''}</div><div class="antipad-dims">${axes}</div></figure>`;
   }).join('');
+  const units=[...new Set(snap.layers.flatMap(l=>(l.axes||[]).map(a=>a.unit||'mil')))];
+  const unitText=units.length===1?units[0]:units.join(' / ');
   return `<section class="antipad"><h3>反焊盘逐层尺寸图 ${number}${vers?' · '+vers:''}${best?' <small>最终报告 · 最佳组</small>':''}</h3>
     <div class="antipad-grid">${cards}</div>
-    <p>图示为任务记录的反焊盘几何预估与登记尺寸，半径单位 mil，黄色尺寸线标出本轮/该版端半径，右下小字为原半径、可达上限、异网最小净距及形状。供 Layout 修改参考，实际工程以软件回读、DRC 和 Validate 为准。</p></section>`;
+    <p>图示为任务记录的反焊盘几何预估与登记尺寸，半径单位 ${safe(unitText)}，黄色尺寸线标出本轮/该版端半径，右下小字为原半径、可达上限、异网最小净距及形状。供 Layout 修改参考，实际工程以软件回读、DRC 和 Validate 为准。</p></section>`;
 }
 const viaPlotStyle=`
 .round-waves{min-width:0;container-type:inline-size;break-inside:avoid}
@@ -308,12 +315,17 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={},antip
       ${mock?'':(t.submission||t.intent?mark('本轮出发版',(t.submission||t.intent).baseVersion||'未记录'):t.phase===4?mark('下轮出发版',t.resumeVersion):'')+mark('观察期',t.observation==null?'':'剩余 '+t.observation+' 轮')}
       ${storage(identity(best))}</div></div>`
   }
-  function geometry(a){
+  function geometry(a,parentUnit=''){
     if(!a)return '';
-    if(Array.isArray(a.perLayer))return note('联合开窗',a.readback)+a.perLayer.map(geometry).join('');
+    if(Array.isArray(a.perLayer))return note('联合开窗',a.readback)+a.perLayer.map(p=>geometry(p,a.unit||parentUnit)).join('');
+    const unit=a.unit||parentUnit||'mil';
     const kind=a.kind==='antiPad'?'Anti-pad 半径':a.kind==='nfp'?'NFP 直径':'尺寸';
-    const pad=a.kind==='nfp'&&finite(a.padDiameterMil)?' · 功能 Pad 外径 '+fmt(a.padDiameterMil,'mil'):'';
-    return note('几何',`${a.layer} · ${kind} ${num(a.beforeMil)} → ${num(a.afterMil)} mil${a.bridge?' · 加桥':''}${pad} · 可达上限 ${fmt(a.limitMil,'mil')} · 同层异网最小铜间距 ${fmt(a.gapMil,'mil')}`)
+    const pad=a.kind==='nfp'&&finite(a.padDiameterMil)?' · 功能 Pad 外径 '+fmt(a.padDiameterMil,unit):'';
+    const hasProposed=finite(a.proposedMil)&&(a.proposedMil!==a.afterMil||a.quantized===true);
+    const span=hasProposed?`${num(a.beforeMil)} → 提议 ${num(a.proposedMil)} → 下发 ${num(a.afterMil)} ${unit}`:`${num(a.beforeMil)} → ${num(a.afterMil)} ${unit}`;
+    const limitGrid=finite(a.limitGridMil)&&a.limitGridMil!==a.limitMil?`（网格上限 ${fmt(a.limitGridMil,unit)}）`:'';
+    const dup=a.duplicateOf?` · 与第 ${a.duplicateOf.round??a.duplicateOf.number??'?'} 轮${a.duplicateOf.version?'（'+a.duplicateOf.version+'）':''}量化尺寸重复`:'';
+    return note('几何',`${a.layer} · ${kind} ${span}${a.bridge?' · 加桥':''}${pad} · 可达上限 ${fmt(a.limitMil,unit)}${limitGrid} · 同层异网最小铜间距 ${fmt(a.gapMil,unit)}${dup}`)
       +note('回读',a.readback)
   }
   function timeDomain(r){

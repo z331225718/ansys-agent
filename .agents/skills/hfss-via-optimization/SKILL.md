@@ -23,7 +23,7 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 ## 确认出发版和几何限制
 
-**每轮由 Agent 自主选择调整量。** 根据分段回损、同一时间窗内的 Diff1 TDR、前轮响应和各层可用空间，决定改哪里、改什么、改到多少，并说明依据。Anti-pad 调半径，已有 NFP 调直径。忽略旧配置的 `stepMil`，不按固定增量扫参或取整。响应可靠时可按灵敏度预测，临近目标、响应反转或证据不足时缩小改动或换方向。
+**每轮由 Agent 自主选择调整量，并按工程步进量化下发。** 根据分段回损、同一时间窗内的 Diff1 TDR、前轮响应和各层可用空间，决定改哪里、改什么、改到多少，并说明依据。Anti-pad 调半径，已有 NFP 调直径。参数按原单位自动对齐工程步进：`mil` 对齐 `0.5 mil`，`mm` 对齐 `0.01 mm`（`1 mil = 0.0254 mm` 精确换算校验配置上限与铜间距）；普通提议值用 `ROUND_HALF_UP` 对齐最近网格，安全上限/几何净限用 `ROUND_FLOOR` 向内对齐（绝不向上越界），NFP 功能 Pad 下界用 `ROUND_CEILING` 向内对齐。旧配置含 `stepMil` 时仅输出非阻断 `warnings`（`ready=true`），不拦截旧配置、不写入有效配置快照，运行时统一由 `0.5 mil` / `0.01 mm` 工程步进接管。响应可靠时可按灵敏度预测，临近目标、响应反转或证据不足时缩小改动或换方向。
 
 - 在途作业以本轮 `submission.baseVersion` 或 `intent.baseVersion` 为准。下一轮读最新 `resumeVersion`，观察期内它可以与最佳版不同。上一轮的方向文字只作历史建议，不能据此回退或换版。
 - **NFP 最小直径和首次加盘直径均取目标信号孔的功能 Pad 外径。** 从目标工程回读，不能用钻孔直径、旧 NFP 直径或其他案例的尺寸代替，不要求用户填写下限。实测上限或配置上限小于该外径时跳过该候选。
@@ -31,18 +31,20 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 ## 同板跨出线层借鉴
 
-选层前按[同板跨层复用](references/reuse.md)主动查同一板次、器件和界面的历史最佳版。核实对应孔段 P/N 孔心距、拓扑和真实铜形。入口窗口保留物理层，出线挖空保持相对侧别，孔身 NFP 按有效孔深和本案 TDR 推断。用 [reuse_layers.py](reuse_layers.py) 提出候选。照常建立目标案基线，不能借用其它层的结果。没有可靠参考时按原流程继续。
+选层前按[同板跨层复用](references/reuse.md)主动查同一板次、器件和界面的历史最佳版。核实对应孔段 P/N 孔心距、拓扑和真实铜形。入口窗口保留物理层，出线挖空保持相对侧别，孔身 NFP 按有效孔深和本案 TDR 推断。用 [reuse_layers.py](reuse_layers.py) 提出候选（保留 `sourceRadiusMil`/`sourceDiameterMil` 原值并附 `gridRadiusMil`/`gridDiameterMil` 网格参考）。照常建立目标案基线，不能借用其它层的结果。没有可靠参考时按原流程继续。
 
 ## 登记几何改动
 
-单案 `autoTrial` 调整 NFP 时，随回读证据提交 `padDiameterMil`，取自本次出发版中对应信号孔的功能 Pad 外径，单位 mil。先核对 P/N 各自的 Pad。如两极外径不同而拟使用同一直径，须同时满足两极下限和净距。无法核实外径时跳过该候选，不填猜测值。`beforeMil=0` 仅表示原层无 NFP。
+单案 `autoTrial` 调整 NFP 时，随回读证据必填 `padDiameterMil`（功能 Pad 外径按 `ROUND_CEILING` 作为安全下界），取自本次出发版中对应信号孔的功能 Pad 外径。**单位约定**：`unit` 缺省按 `"mil"` 解释与校验（步进 `0.5 mil`）；若参数采用毫米（步进 `0.01 mm`），**必须显式传入 `unit: "mm"`**，切勿漏传——若漏传 `unit`，系统会默认按 `mil` 校验，可能使实际超限的 `mm` 数值被误当作 `mil` 放行并产生错误物理签名。显式传入 `unit: "mm"` 时，同层全部 `*Mil` 数值字段（`beforeMil`、`afterMil`、`proposedMil`、`limitMil`、`gapMil`、`padDiameterMil`）均按 `mm` 解释。XML 冻结配置的上限与最小铜间距仍固定使用 `mil`，运行时自动按 `1 mil = 0.0254 mm` 精确换算校验。先核对 P/N 各自的 Pad。如两极外径不同而拟使用同一直径，须同时满足两极下限和净距。无法核实外径时跳过该候选，不填猜测值。`beforeMil=0` 仅表示原层无 NFP。
+
+改模前先用 [quantize.py](quantize.py) 或 `workflow.quantize_proposal()` 算出合法网格目标（`mil` 按 `0.5 mil`、`mm` 按 `0.01 mm`），按该网格值修改实铜并保存重开回读后，再通过工作台登记 `afterMil`（须与量化目标一致；若用 `mm` 须显式传 `unit: "mm"`），可选留痕原始连续提议 `proposedMil`。实测回读 `beforeMil`/`limitMil`/`gapMil` 保持原精度不篡改；允许非网格 `beforeMil` 首步过渡到最近合法网格点。每轮完整记录 `proposedMil`、`afterMil`、`limitGridMil` 与精确物理 `mm` 签名 `geometrySignature`，防止不同连续提议落入同一网格点重复仿真。历史纯旧记录向后兼容，不重做量化。
 
 ### 两层联合开窗怎样登记
 
 `autoTrial`、手工回读 `step` 和候选计划沿用各自原有的任务、版本和证据字段。**两层实际都有改动时**，几何部分按以下方式登记一次。参见[联合开窗示例](references/record.md#联合开窗示例)。
 
 - 顶层传 `kind="antiPad"`、`netChanged=true`、`validated=true`、`readback` 和 `perLayer`。总回读说明入口或出线部位、联合意图和整体验收。若移过地孔，写明孔号、前后坐标与单位、可动范围、各层连通、回流和 DRC 结果。
-- `perLayer` 传两个不同实际层的对象。每项均传 `layer`、`beforeMil`、`afterMil`、`limitMil`、`gapMil`、`readback`、`netChanged=true`、`validated=true`，有加桥再传 `bridge=true`。各层分别用实际原半径、重开回读半径、可达上限和异网最小铜间距，单位 mil。层名、尺寸、净距和加桥标记只在各层对象内填写，禁止在顶层重复填写或取均值。
+- `perLayer` 传两个不同实际层的对象。每项均传 `layer`、`beforeMil`、`afterMil`、`limitMil`、`gapMil`、`readback`、`netChanged=true`、`validated=true`，有加桥再传 `bridge=true`，可选传 `proposedMil`（并记录 `limitGridMil` 与精确物理 `mm` 的 `geometrySignature`）。两层分别按工程步进（`mil -> 0.5 mil`、`mm -> 0.01 mm`）先量化后改模，各层分别用实际原半径、重开回读半径、可达上限和异网最小铜间距；`beforeMil`/`limitMil`/`gapMil` 保持原精度不篡改。**单位继承与混用**：`unit` 缺省按 `"mil"` 解释与校验，用 `mm` 时必须显式传 `unit: "mm"`（切勿漏传，否则会被默认按 `mil` 校验并可能误放行且产生错误物理签名；同层全部 `*Mil` 字段均按该单位解释，XML 冻结配置的上限与最小铜间距仍固定为 `mil` 并按 `1 mil = 0.0254 mm` 自动换算）；两层同单位时可在顶层写 `unit` 由省略 `unit` 的子层继承；若两层混用 `mil` 与 `mm`，**必须省略顶层 `unit` 并逐层显式声明 `unit`**（其中 `mm` 子层必传 `unit: "mm"`，`mil` 子层运行时虽可缺省但调用约定要求显式声明以防歧义；顶层与子层 `unit` 冲突会被拒绝）。层名、尺寸、净距和加桥标记只在各层对象内填写，禁止在顶层重复填写或取均值。
 - 只有一层产生实铜变化时按单层登记，注明另一层跳过原因。Anti-pad 原半径取该面实际有效避空的正值，显式 void 缺失时核实隐式避空。无法核实时先补证据，不能填零或虚构数值。
 
 ## 2.1.0 · 单案连续自动优化
@@ -119,6 +121,6 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 恢复时区分保留版 best、上一试调版 lastTrial 与本轮出发版 resumeVersion。先核对审模周期 cycleId、当前基线、派发计划 intent、在途 submission 和冻结快照。返工或重建基线后，不能凭同一版号沿用旧重评。
 
-1. 已有可比基线直接 record。试调按方向、预览、回读分别登记 step。第三次带 detail，联合开窗按上文传 perLayer。单层带 kind（antiPad 半径或 nfp 直径）、layer、beforeMil、afterMil、limitMil、gapMil、readback、netChanged=true 和 validated=true。尺寸、实测上限和最小铜间距用 mil。首次添加 NFP 的原直径填 0，同半径双圆加桥用 bridge=true 并核实桥下净距。
+1. 已有可比基线直接 record。试调按方向、预览、回读分别登记 step。第三次带 detail，联合开窗按上文传 perLayer。单层带 kind（antiPad 半径或 nfp 直径）、layer、beforeMil、afterMil、limitMil、gapMil、readback、netChanged=true 和 validated=true（新 NFP 必填 padDiameterMil）。`unit` 缺省按 `"mil"` 解释与校验（步进 `0.5 mil`）；若采用毫米（步进 `0.01 mm`），必须显式传 `unit: "mm"`，切勿漏传（否则会默认按 `mil` 校验，可能使实际超限的 `mm` 数值被误当作 `mil` 放行并产生错误物理签名），此时同层全部 `*Mil` 字段（`beforeMil`/`afterMil`/`proposedMil`/`limitMil`/`gapMil`/`padDiameterMil`）均按 `mm` 解释；联合开窗同单位时可在顶层声明 `unit` 由缺省子层继承，混用 `mil` 与 `mm` 时必须省略顶层 `unit` 并逐层显式声明 `unit`（`mm` 子层必传 `unit: "mm"`，`mil` 子层运行时虽可缺省但调用约定要求显式声明以防歧义，顶层与子层 `unit` 冲突则拒绝）；XML 冻结配置的上限与最小铜间距固定为 `mil`，运行时自动按 `1 mil = 0.0254 mm` 精确换算。实测回读（beforeMil/limitMil/gapMil）保留原精度不篡改，允许非网格 beforeMil 首步过渡到最近合法网格点。先用 quantize.py / workflow.quantize_proposal() 按原单位对齐工程步进（mil→0.5 mil、mm→0.01 mm；普通提议 ROUND_HALF_UP，上限净限 ROUND_FLOOR，下界 ROUND_CEILING），改模回读后再登记与量化目标一致的 afterMil，可选传 proposedMil 留痕原始提议，工作台记录 limitGridMil 与精确物理 mm 签名 geometrySignature 用于去重。历史旧记录向后兼容，不重做量化。首次添加 NFP 的原直径填 0，同半径双圆加桥用 bridge=true 并核实桥下净距。
 2. 需要派发时先核实授权，用 prepare(version, detail) 记录计划。发现已有计划或作业时，先查外部队列，禁止重派。基线不扣试调预算，试调绑定回执时只扣一轮。托管作业按上文处理。仅在手动流程中，实际提交后立即用 submit(intentId, version, jobId, detail) 绑定回执。试调取数再用 step，结果用 record。中断用 abort 说明原因，已扣轮数保留。只有核实未派发才可用 notSubmitted=true 撤回计划。按原快照收尾后再确认变更。
 3. 以 TDR 续调时，出发版和当前版要有相同 tdrWindow、完整 tdrOffset 和 tdrRipple（Ω），曲线更平坦且偏移受控才标 flatter=true。两版均达标后，换版要有针对当前保留版的 bandEvidence，核对全带、高段和求解波动。最差值不得变差，单段改善、持平或取舍时还需 bandBetter=true。

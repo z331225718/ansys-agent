@@ -561,8 +561,8 @@ class WorkflowTests(unittest.TestCase):
         self.configure(**{"Anti-pad 最大半径": 12})
         self.baseline()
         self.trial(2)
-        first = self.readback(layer="L2", afterMil=10.125, limitMil=10.125)
-        second = self.readback(layer="L3", afterMil=11.7, limitMil=12.2)
+        first = self.readback(layer="L2", proposedMil=10.125, afterMil=10.0, limitMil=10.125)
+        second = self.readback(layer="L3", proposedMil=11.7, afterMil=11.5, limitMil=12.2)
         change = dict(kind="antiPad", netChanged=True, validated=True, readback="联合回读且 Validate 通过",
                       detail="BGA 入口两层联合开窗")
         for bad in (dict(layer="l02"), dict(layer="L2_GND"), dict(kind="nfp"), dict(readback=""),
@@ -577,21 +577,279 @@ class WorkflowTests(unittest.TestCase):
         t = self.submit("R2")
         self.assertEqual(t["used"], 1)
         rows = t["submission"]["adjustment"]["perLayer"]
-        self.assertEqual([r["afterMil"] for r in rows], [10.125, 11.7])
+        self.assertEqual([r["proposedMil"] for r in rows], [10.125, 11.7])
+        self.assertEqual([r["afterMil"] for r in rows], [10.0, 11.5])
+        self.assertEqual([r["limitGridMil"] for r in rows], [10.0, 12.0])
+        self.assertTrue(t["submission"]["adjustment"]["quantized"])
+        # 10 mil = 0.254 mm, 11.5 mil = 0.2921 mm
+        self.assertEqual(t["submission"]["adjustment"]["geometrySignature"], "antiPad[l2=0.254mm:b0,l3=0.2921mm:b0]")
         self.assertEqual(workflow.adjustment(t["adjustment"], self.values), t["adjustment"])
-        self.assertIn("L3 · Anti-pad 半径 8 → 11.7 mil", dag.direction_context(t)["geometry"])
+        self.assertIn("L3 · Anti-pad 半径 8 → 11.5 mil", dag.direction_context(t)["geometry"])
 
     def test_nfp_diameter_is_free_within_pad_and_frozen_limits(self):
         self.configure(**{"调整 Anti-pad": "否", "调整 NFP": "是", "NFP 最大直径": 12})
         self.baseline()
         self.trial(2)
         self.reject("step", detail="禁用项", **self.readback())
-        nfp = self.readback(kind="nfp", beforeMil=11.8, afterMil=11.953, limitMil=13, padDiameterMil=11,
-                            readback="L2 重开直径 11.953 mil，核实新增实铜与孔壁连通和 Validate")
+        raw_nfp = self.readback(kind="nfp", beforeMil=11.8, afterMil=11.953, limitMil=13, padDiameterMil=11,
+                                readback="L2 重开直径 11.953 mil，核实新增实铜与孔壁连通和 Validate")
+        # 缺陷 2 回归：未按量化网格修改实铜，直接登记非网格回读 11.953 必须被拒绝
+        self.reject("step", detail="拒绝非网格实测回读", **raw_nfp)
         for changes in (dict(afterMil=12.1), dict(afterMil=10.99), dict(limitMil=11.95), dict(bridge=True)):
-            self.reject("step", detail="不合规 NFP", **dict(nfp, **changes))
-        self.act("step", detail="NFP 直径增大 0.153 mil", **nfp)
-        self.assertEqual(self.submit("R2")["submission"]["adjustment"]["afterMil"], 11.953)
+            self.reject("step", detail="不合规 NFP", **dict(raw_nfp, **changes))
+        # 先调用 quantize_proposal(11.953) -> 12.0，再按 12.0 回读登记，保留 proposedMil/afterMil 双值
+        plan_q = workflow.quantize_proposal(11.953, self.values, kind="nfp", limit_mil=13, pad_diameter_mil=11)
+        self.assertEqual((plan_q["proposedMil"], plan_q["afterMil"], plan_q["quantized"]), (11.953, 12.0, True))
+        nfp = dict(raw_nfp, proposedMil=plan_q["proposedMil"], afterMil=plan_q["afterMil"],
+                   readback="L2 按量化目标 12 mil 修改并重开回读，Validate 通过")
+        self.act("step", detail="NFP 直径增大至量化网格", **nfp)
+        adj = self.submit("R2")["submission"]["adjustment"]
+        self.assertEqual(adj["proposedMil"], 11.953)
+        self.assertEqual(adj["afterMil"], 12.0)
+        self.assertEqual(adj["beforeMil"], 11.8)
+        self.assertEqual(adj["padDiameterMil"], 11)
+        self.assertEqual(adj["padDiameterGridMil"], 11.0)
+        # 12 mil = 0.3048 mm
+        self.assertEqual(adj["geometrySignature"], "nfp:l2=0.3048mm:b0")
+        self.assertTrue(adj["quantized"])
+        self.assertTrue(any("未在 0.5mil 网格上" in w for w in adj["warnings"]))
+
+    def test_quantization_bounds_mm_step_and_duplicate_hint(self):
+        self.configure(**{"Anti-pad 最大半径": "自动", "调整 NFP": "是", "NFP 最大直径": "自动"})
+        self.baseline()
+        self.trial(2)
+        # 回归 1：limitMil=14.87 -> floor=14.5；提议 14.8（无论传 afterMil=14.8 或 proposedMil=14.8, afterMil=15.0）被拒，14.5 通过
+        self.reject("step", detail="越过 floor 上限", **self.readback(beforeMil=14.0, afterMil=14.8, limitMil=14.87))
+        self.reject("step", detail="提议与回读同越上限", **self.readback(beforeMil=14.0, proposedMil=14.8, afterMil=15.0, limitMil=14.87))
+        # 回归 2：NFP padDiameterMil=11.1 -> ceil=11.5；提议 11.2（half_up=11.0）被拒，11.5 通过
+        self.reject("step", detail="低于 ceil 下界", **self.readback(kind="nfp", beforeMil=0, afterMil=11.2,
+                                                                      limitMil=15, padDiameterMil=11.1))
+        ok_nfp = workflow.adjustment(
+            self.readback(kind="nfp", beforeMil=0, proposedMil=11.5, afterMil=11.5, limitMil=15, padDiameterMil=11.1),
+            self.values,
+        )
+        self.assertEqual((ok_nfp["afterMil"], ok_nfp["padDiameterGridMil"]), (11.5, 11.5))
+        # 回归 4：proposedMil=10.26 与 afterMil=14.5 不一致配对必须被拒绝
+        self.reject("step", detail="提议与回读不一致", **self.readback(beforeMil=8.0, proposedMil=10.26, afterMil=14.5, limitMil=14.87))
+        # 回归 6：超大整数 9007199254740995 必须被直接拒绝，绝不转 float 越界成 9007199254740996
+        big = 9007199254740995
+        self.reject("step", detail="超大整数越界", **self.readback(beforeMil=8, proposedMil=big, afterMil=big, limitMil=big))
+        # 非网格 beforeMil=8.23 首步过渡到合法网格 14.5（提议 14.7 -> half_up 14.5 <= 14.5）
+        t = self.act("step", detail="安全区间内量化", **self.readback(beforeMil=8.23, proposedMil=14.7, afterMil=14.5, limitMil=14.87))
+        adj = t["adjustment"]
+        self.assertEqual((adj["beforeMil"], adj["proposedMil"], adj["afterMil"], adj["limitMil"], adj["limitGridMil"]),
+                         (8.23, 14.7, 14.5, 14.87, 14.5))
+        self.assertTrue(adj["quantized"])
+        # 14.5 mil = 0.3683 mm
+        self.assertEqual(adj["geometrySignature"], "antiPad:l2=0.3683mm:b0")
+        self.assertTrue(any("未在 0.5mil 网格上" in w for w in adj["warnings"]))
+        # 回归 3：mm 单位与 10 mil（0.254 mm）配置上限、4 mil（0.1016 mm）最小铜间距精确换算
+        mm_values = dict(self.values, **{"Anti-pad 最大半径": 10, "最小铜间距": 4})
+        with self.assertRaisesRegex(ValueError, "超过实测或配置上限"):
+            workflow.adjustment(
+                self.readback(unit="mm", beforeMil=0.20, proposedMil=0.256, afterMil=0.26, limitMil=0.30, gapMil=0.2),
+                mm_values,
+            )
+        with self.assertRaisesRegex(ValueError, "实测铜间距"):
+            workflow.adjustment(
+                self.readback(unit="mm", beforeMil=0.20, proposedMil=0.252, afterMil=0.25, limitMil=0.30, gapMil=0.10),
+                mm_values,
+            )
+        mm_adj = workflow.adjustment(
+            self.readback(unit="mm", beforeMil=0.20, proposedMil=0.252, afterMil=0.25, limitMil=0.30, gapMil=0.11),
+            mm_values,
+        )
+        self.assertEqual((mm_adj["unit"], mm_adj["proposedMil"], mm_adj["afterMil"], mm_adj["limitGridMil"], mm_adj["quantizationStep"]),
+                         ("mm", 0.252, 0.25, 0.25, 0.01))
+        self.assertEqual(mm_adj["geometrySignature"], "antiPad:l2=0.25mm:b0")
+        # 提交第 1 轮后，第 2 轮用不同连续值 14.6 量化撞点到 14.5，应产生非阻断 duplicateOf 提示
+        self.submit("R2")
+        self.act("step", detail="取数证据")
+        self.act("record", **self.result("R2"))
+        self.trial(2)
+        dup_task = self.act("step", detail="重复量化点", **self.readback(beforeMil=8.0, proposedMil=14.6, afterMil=14.5, limitMil=14.87))
+        self.assertEqual(dup_task["adjustment"]["duplicateOf"], {"round": 1, "version": "R2"})
+        self.assertTrue(any("重复" in w for w in dup_task["adjustment"]["warnings"]))
+
+    def test_joint_window_top_level_unit_mm_and_conflict(self):
+        self.configure(**{"Anti-pad 最大半径": 10, "最小铜间距": 4})
+        self.baseline()
+        self.trial(2)
+        base = dict(kind="antiPad", unit="mm", netChanged=True, validated=True,
+                    readback="联合回读 mm", detail="顶层 mm 联合开窗")
+        # 0.5 mm 超过配置上限 10 mil (0.254 mm)，必须被拒绝
+        over_layers = [
+            dict(layer="L2", beforeMil=0.2, afterMil=0.5, limitMil=0.6, gapMil=4,
+                 netChanged=True, validated=True, readback="L2 0.5mm"),
+            dict(layer="L3", beforeMil=0.2, afterMil=0.5, limitMil=0.6, gapMil=4,
+                 netChanged=True, validated=True, readback="L3 0.5mm"),
+        ]
+        self.reject("step", **base, perLayer=over_layers)
+        # 顶层 mm 与子层 mil 冲突必须被拒绝
+        conflict_layers = [
+            dict(over_layers[0], afterMil=0.25),
+            dict(over_layers[1], afterMil=0.25, unit="mil"),
+        ]
+        self.reject("step", **base, perLayer=conflict_layers)
+        # 合法 0.25 mm 通过，签名与 DAG 均展示为 mm
+        ok_layers = [
+            dict(over_layers[0], afterMil=0.25),
+            dict(over_layers[1], afterMil=0.25),
+        ]
+        t = self.act("step", **base, perLayer=ok_layers)
+        adj = t["adjustment"]
+        self.assertEqual(adj["unit"], "mm")
+        self.assertEqual([r["unit"] for r in adj["perLayer"]], ["mm", "mm"])
+        self.assertEqual(adj["geometrySignature"], "antiPad[l2=0.25mm:b0,l3=0.25mm:b0]")
+        self.assertIn("L2 · Anti-pad 半径 0.2 → 0.25 mm", dag.direction_context(t)["geometry"])
+        self.assertIn("L3 · Anti-pad 半径 0.2 → 0.25 mm", dag.direction_context(t)["geometry"])
+
+    def test_new_nfp_requires_pad_diameter_and_legacy_allows_missing(self):
+        self.configure(**{"调整 Anti-pad": "否", "调整 NFP": "是", "NFP 最大直径": 12})
+        self.baseline()
+        self.trial(2)
+        with self.assertRaisesRegex(ValueError, "padDiameterMil"):
+            workflow.quantize_proposal(11, self.values, kind="nfp", limit_mil=12)
+        missing_nfp = self.readback(kind="nfp", beforeMil=0, afterMil=11, limitMil=12,
+                                    readback="新 NFP 缺省功能 Pad 外径")
+        self.reject("step", detail="新 NFP 缺少 padDiameterMil", **missing_nfp)
+        # 旧在途记录（legacy=True）省略 padDiameterMil 仍可复核收尾
+        legacy_adj = workflow.adjustment(missing_nfp, self.values, legacy=True)
+        self.assertEqual(legacy_adj["afterMil"], 11)
+        self.assertNotIn("padDiameterMil", legacy_adj)
+        # 通过 prepare 复核旧在途记录也应允许
+        self.act("step", detail="暂存", **dict(missing_nfp, padDiameterMil=10))
+        db = self.wb.read()
+        db["tasks"][db["current"]]["adjustment"] = dict(missing_nfp)
+        self.wb.write(db)
+        intent = self.prepare("R2")
+        self.assertEqual(intent["adjustment"]["afterMil"], 11)
+
+    def test_mixed_per_layer_rejected_on_prepare(self):
+        self.configure(**{"Anti-pad 最大半径": 15})
+        self.baseline()
+        self.trial(2)
+        first = self.readback(layer="L2", proposedMil=10.5, afterMil=10.5, limitMil=15)
+        second = self.readback(layer="L3", proposedMil=11.0, afterMil=11.0, limitMil=15)
+        self.act("step", kind="antiPad", netChanged=True, validated=True,
+                 readback="联合回读", detail="联合", perLayer=[first, second])
+        db = self.wb.read()
+        task = db["tasks"][db["current"]]
+        # 一层带 quantizationStep 且含非法配对 10.26->14.5，另一层缺少 quantizationStep
+        bad_l2 = dict(first, proposedMil=10.26, afterMil=14.5, quantizationStep=0.5)
+        legacy_l3 = dict(layer="L3", kind="antiPad", beforeMil=8, afterMil=11.0, limitMil=15, gapMil=4,
+                         bridge=False, netChanged=True, validated=True, readback="L3 旧记录")
+        task["adjustment"] = dict(kind="antiPad", perLayer=[bad_l2, legacy_l3],
+                                  netChanged=True, validated=True, readback="混合记录")
+        self.wb.write(db)
+        with self.assertRaisesRegex(ValueError, "新旧混用"):
+            self.prepare("R2")
+
+    def test_tampered_or_incomplete_new_records_rejected_on_prepare(self):
+        self.configure(**{"Anti-pad 最大半径": 15, "调整 NFP": "是", "NFP 最大直径": 12})
+        self.baseline()
+        self.trial(2)
+        first = self.readback(layer="L2", proposedMil=10.5, afterMil=10.5, limitMil=15)
+        second = self.readback(layer="L3", proposedMil=11.0, afterMil=11.0, limitMil=15)
+        t = self.act("step", kind="antiPad", netChanged=True, validated=True,
+                     readback="联合回读", detail="联合", perLayer=[first, second])
+        good_joint = json.loads(json.dumps(t["adjustment"]))
+
+        # 1) 联合开窗保留双层 quantizationStep，单删 L3 的 proposedMil -> prepare() 拒绝
+        db = self.wb.read()
+        drop_proposed = json.loads(json.dumps(good_joint))
+        drop_proposed["perLayer"][1].pop("proposedMil", None)
+        db["tasks"][db["current"]]["adjustment"] = drop_proposed
+        self.wb.write(db)
+        with self.assertRaisesRegex(ValueError, "proposedMil"):
+            self.prepare("R2")
+
+        # 2) 联合开窗保留双层 quantizationStep，单删 L3 的 geometrySignature -> prepare() 拒绝
+        db = self.wb.read()
+        drop_sig = json.loads(json.dumps(good_joint))
+        drop_sig["perLayer"][1].pop("geometrySignature", None)
+        db["tasks"][db["current"]]["adjustment"] = drop_sig
+        self.wb.write(db)
+        with self.assertRaisesRegex(ValueError, "geometrySignature"):
+            self.prepare("R2")
+
+        # 3) 联合开窗篡改 L3 的 geometrySignature -> prepare() 拒绝
+        db = self.wb.read()
+        bad_sig = json.loads(json.dumps(good_joint))
+        bad_sig["perLayer"][1]["geometrySignature"] = "antiPad:l3=0.9999mm:b0"
+        db["tasks"][db["current"]]["adjustment"] = bad_sig
+        self.wb.write(db)
+        with self.assertRaisesRegex(ValueError, "geometrySignature.*不一致"):
+            self.prepare("R2")
+
+        # 4) 新 NFP 删除 quantizationStep 与 padDiameterMil，保留 proposedMil=11 且改 afterMil=10.1 -> prepare() 拒绝
+        db = self.wb.read()
+        tampered_nfp = dict(
+            kind="nfp",
+            layer="L4",
+            bridge=False,
+            beforeMil=0,
+            proposedMil=11,
+            afterMil=10.1,
+            limitMil=12,
+            gapMil=4,
+            netChanged=True,
+            validated=True,
+            readback="篡改的新 NFP 记录",
+        )
+        db["tasks"][db["current"]]["adjustment"] = tampered_nfp
+        self.wb.write(db)
+        with self.assertRaisesRegex(ValueError, "padDiameterMil"):
+            self.prepare("R2")
+
+    def test_quantize_proposal_rejects_zero_result(self):
+        self.configure(**{"Anti-pad 最大半径": "自动"})
+        with self.assertRaisesRegex(ValueError, "须大于 0"):
+            workflow.quantize_proposal(0.1, self.values, kind="antiPad", limit_mil=10)
+
+    def test_history_dedup_does_not_false_positive_on_legacy_10_625(self):
+        self.configure(**{"Anti-pad 最大半径": 15})
+        self.baseline()
+        self.trial(2)
+        self.act("step", detail="占位", **self.readback(beforeMil=8, afterMil=10.5, limitMil=12))
+        self.submit("R2")
+        self.act("step", detail="取数")
+        self.act("record", **self.result("R2"))
+        # 将第 1 轮历史调整（rounds 与 attempts）改写为旧实测 10.625 mil（无 quantizationStep）
+        db = self.wb.read()
+        task = db["tasks"][db["current"]]
+        legacy_10_625 = self.readback(beforeMil=8, afterMil=10.625, limitMil=12)
+        task["rounds"][-1]["submission"]["adjustment"] = dict(legacy_10_625)
+        task["attempts"][-1]["adjustment"] = dict(legacy_10_625)
+        self.wb.write(db)
+        # 新登记 10.5 mil 不得误判为与旧实测 10.625 mil 重复
+        self.trial(2)
+        ok_task = self.act("step", detail="新 10.5", **self.readback(beforeMil=8, afterMil=10.5, limitMil=12))
+        self.assertNotIn("duplicateOf", ok_task["adjustment"])
+        self.assertFalse(any("重复" in w for w in ok_task["adjustment"].get("warnings", [])))
+        # 提交第 2 轮（已落盘 10.5）后，第 3 轮再登记 10.5 必须正常触发重复提示
+        self.submit("R3")
+        self.act("step", detail="取数")
+        self.act("record", **self.result("R3"))
+        self.trial(2)
+        dup_task = self.act("step", detail="再 10.5", **self.readback(beforeMil=8, afterMil=10.5, limitMil=12))
+        self.assertEqual(dup_task["adjustment"]["duplicateOf"], {"round": 2, "version": "R3"})
+        self.assertTrue(any("重复" in w for w in dup_task["adjustment"].get("warnings", [])))
+
+    def test_legacy_inflight_adjustment_passes_prepare_without_requantization(self):
+        self.configure(**{"Anti-pad 最大半径": 12})
+        self.baseline()
+        self.trial(2)
+        # 先登记合法调整，再模拟升级前遗留的旧在途记录 8 -> 8.0375（无 quantizationStep）
+        self.act("step", detail="初始登记", **self.readback(beforeMil=8, afterMil=8.5, limitMil=10))
+        db = self.wb.read()
+        task = db["tasks"][db["current"]]
+        task["adjustment"] = self.readback(beforeMil=8, afterMil=8.0375, limitMil=10)
+        self.wb.write(db)
+        intent = self.prepare("R2")
+        self.assertEqual(intent["adjustment"]["beforeMil"], 8)
+        self.assertEqual(intent["adjustment"]["afterMil"], 8.0375)
+        self.assertNotIn("quantizationStep", intent["adjustment"])
 
     def test_intent_needs_positive_reconciliation_across_pause_restart_and_switch(self):
         old = self.baseline()

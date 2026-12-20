@@ -882,10 +882,12 @@ function configPanel(){
     const unit={GHz:'GHz',Db:'dB',Mil:'mil',Ohm:'Ω',Pct:'%'}[suffix]||'';
     return `<div class="issue"><div>${esc(label)}<small><code>${esc(path)}</code></small>${message!=='待填写'?`<small>${esc(message)}</small>`:''}</div><span>${unit}</span></div>`
   }).join('');
+  const cfgWarnings=(Array.isArray(c.warnings)?c.warnings:[]).filter((w,i,a)=>w&&a.indexOf(w)===i);
   return `<section class="panel config">${head('优化配置',status)}<div class="inner">
    <div class="sheet">${icon('file')}<div><strong>${esc(c.filename)}</strong><small>${c.preview?'示例预览 · 尚未导入正式配置':c.source==='model'?'已读取工程目录的配置':'已绑定任务目录的配置'}</small></div>${btn('values','查看','', 'plain')}</div>
    ${manualConfig?`<div class="discovery"><p>网页只记录工程路径。可授权 DSH 先查工程同目录的 <b>config.xml</b>，或在这里直接选择已有的优化配置。请勿导入叠层 XML。</p>${act?btn('upload','导入 XML','upload','primary'):''}</div>`:''}
    ${rows?`<div class="issues">${rows}</div>`:`<div class="issues">${pair('主频段回损',band(false))+pair('高频段回损',band(true))+pair('试调预算',c.values['最大试调轮数']+' 轮')}</div>`}
+   ${cfgWarnings.length?`<div class="config-warnings" role="note">${cfgWarnings.map(w=>`<p class="adj-warn">${esc(w)}</p>`).join('')}</div>`:''}
    ${geometryHelp(c.preview)}
    <p class="hint">${configHint()}</p>
    ${c.changed?.length?`<p>已变化 · ${esc(c.changed.join('、'))}</p>`:''}
@@ -949,6 +951,57 @@ function ruling(r){
     ${pair('判定',r.decision)+pair('理由',r.reason)}
     </div>`
 }
+function adjustmentPart(adj,parentUnit=''){
+  if(!adj||typeof adj!=='object')return '';
+  const unit=adj.unit||parentUnit||'mil';
+  const stepText=unit==='mm'?'0.01 mm':'0.5 mil';
+  const hasProposed=adj.proposedMil!=null&&Number.isFinite(Number(adj.proposedMil))&&(Number(adj.proposedMil)!==Number(adj.afterMil)||adj.quantized===true);
+  const layer=adj.layer?`${adj.layer} · `:'';
+  const line=hasProposed
+    ? `${layer}原值 ${adj.beforeMil} → 提议 ${adj.proposedMil} → 下发 ${adj.afterMil} ${unit} (${stepText} 步进)`
+    : `${layer}原值 ${adj.beforeMil} → 下发 ${adj.afterMil} ${unit}`;
+  const hasLimitGrid=adj.limitGridMil!=null&&Number.isFinite(Number(adj.limitGridMil))&&Number(adj.limitGridMil)!==Number(adj.limitMil);
+  const limitLine=hasLimitGrid?pair('上限网格值',`${adj.limitGridMil} ${unit}`):'';
+  const notes=[];
+  if(Array.isArray(adj.warnings))for(const w of adj.warnings)if(w&&!notes.includes(w))notes.push(w);
+  if(adj.duplicateOf&&!notes.some(n=>n.includes('重复'))){
+    const dup=adj.duplicateOf;
+    notes.push(`与第 ${dup.round??dup.number??'?'} 轮${dup.version?'（'+dup.version+'）':''}量化尺寸重复`);
+  }
+  return pair('尺寸演变',line)+limitLine+notes.map(n=>`<p class="adj-warn">提示 · ${esc(n)}</p>`).join('');
+}
+function hasPartQuantization(part,parentUnit=''){
+  if(!part||typeof part!=='object')return false;
+  const unit=part.unit||parentUnit;
+  if(unit==='mm')return true;
+  if(part.quantized===true)return true;
+  if(part.proposedMil!=null&&Number.isFinite(Number(part.proposedMil))&&Number(part.proposedMil)!==Number(part.afterMil))return true;
+  if(part.limitGridMil!=null&&Number.isFinite(Number(part.limitGridMil))&&Number(part.limitGridMil)!==Number(part.limitMil))return true;
+  if(part.duplicateOf)return true;
+  if(Array.isArray(part.warnings)&&part.warnings.some(Boolean))return true;
+  return false;
+}
+function hasQuantizationDetails(adj){
+  if(!adj||typeof adj!=='object')return false;
+  if(adj.unit==='mm'||adj.duplicateOf||(Array.isArray(adj.warnings)&&adj.warnings.some(Boolean)))return true;
+  if(Array.isArray(adj.perLayer))return adj.perLayer.some(p=>hasPartQuantization(p,adj.unit));
+  return hasPartQuantization(adj);
+}
+function adjustmentSummary(adj){
+  if(!hasQuantizationDetails(adj))return '';
+  if(Array.isArray(adj.perLayer)){
+    const parentNotes=[];
+    if(Array.isArray(adj.warnings))for(const w of adj.warnings)if(w&&!parentNotes.includes(w))parentNotes.push(w);
+    if(adj.duplicateOf&&!parentNotes.some(n=>n.includes('重复'))){
+      const dup=adj.duplicateOf;
+      parentNotes.push(`与第 ${dup.round??dup.number??'?'} 轮${dup.version?'（'+dup.version+'）':''}量化尺寸重复`);
+    }
+    return adj.perLayer.map(p=>adjustmentPart(p,adj.unit)).join('')+
+      parentNotes.map(n=>`<p class="adj-warn">提示 · ${esc(n)}</p>`).join('');
+  }
+  if(adj.beforeMil==null&&adj.afterMil==null)return '';
+  return adjustmentPart(adj);
+}
 function decisions(){
   const grades=(t.regrades||[]).slice().reverse().map((g,i)=>`<details ${i||!currentSeries(g)||g.snapshot!==t.frozen?'':'open'}>
     <summary>周期 ${esc(g.cycleId||1)} · ${currentSeries(g)?'':'历史基线 · '}重评 · ${esc(g.previousSnapshot.slice(0,8))} → ${esc(g.snapshot.slice(0,8))}</summary>
@@ -962,6 +1015,7 @@ function decisions(){
     ${r.baseVersion?pair('出发版',r.baseVersion):''}
     ${r.submission?pair('外部作业',r.submission.jobId):''}
     ${ruling(r)}
+    ${adjustmentSummary(r.adjustment||r.submission?.adjustment)}
     ${plotButton(t.rounds.length-1-i)}
     ${pair('本轮改动',r.change)+pair('结果与 TDR',r.result)}
     ${r.tdrWindow?pair('观察窗口',r.tdrWindow):''}
@@ -987,13 +1041,15 @@ function adjustmentFields(){
   const kinds=[];
   if(v['调整 Anti-pad']==='是')kinds.push(['antiPad','Anti-pad 半径']);
   if(v['调整 NFP']==='是')kinds.push(['nfp','NFP 直径']);
-  const num=(label,key)=>field(label,key,'mil',true,'number','','min="0"');
+  const num=(label,key,attrs='min="0"',req=true,hint='')=>field(label,key,hint||'mil',req,'number','',attrs);
   return `<div class="grid2">
     <label>调整对象<select name="kind" required><option value="">选择已启用项</option>${kinds.map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
     <div class="layer-field">${field('物理层','layer','例如 L2_GND')}</div>
-    ${num('原尺寸 (mil)','beforeMil')+num('重开后尺寸 (mil)','afterMil')}
-    ${num('本层可达上限 (mil)','limitMil')+num('同层异网铜边最小净距 (mil)','gapMil')}
-    </div><p>修改后同层异网铜边净距至少 ${esc(v['最小铜间距'])} mil。新增 NFP 时原直径填 0，新直径取目标孔功能 Pad 外径，后续不得缩到该外径以下。</p>
+    ${num('原尺寸 (mil)','beforeMil','min="0" step="any"')+num('重开后尺寸 (mil · 0.5 步进)','afterMil','min="0" step="0.5"')}
+    ${num('本层可达上限 (mil)','limitMil','min="0" step="any"')+num('同层异网铜边最小净距 (mil)','gapMil','min="0" step="any"')}
+    ${num('原始提议值 (mil，可选)','proposedMil','min="0" step="any"',false,'留空则同重开后尺寸')}
+    </div>
+    <p>修改后同层异网铜边净距至少 ${esc(v['最小铜间距'])} mil。新增 NFP 时原直径填 0，新直径取目标孔功能 Pad 外径，后续不得缩到该外径以下。重开后尺寸必须填写已按 0.5 mil（mm 单位按 0.01 mm）对齐并完成实铜修改后的回读值；可选的原始提议值用于留痕记录连续提议尺寸。</p>
     ${geometryHelp()}
     ${kinds.some(([k])=>k==='antiPad')&&v['开窗形状']==='跑道形'?check('bridge','同半径双圆加桥，已核实中段净距'):''}
     ${area('重开回读记录及证据位置','readback')}
@@ -1194,7 +1250,7 @@ function handoffBox(title,prompt,summary,target=agentName){
     <textarea id="handoff" data-target="${target}" aria-label="交接指令" readonly rows="6">${esc(prompt)}</textarea>
     <div class="actions">${direct?btn('send-task-chat','直接发给本任务对话','play','primary'):''}${append?btn('draft','追加到草稿','edit',direct?'':'primary'):''}${btn('copy','复制给 '+target,'list',direct||append?'':'primary')}</div>`)
 }
-const field=(label,key,placeholder='',required=true,type='text',value='',attrs='')=>`<label>${esc(label)}<input type="${type}" ${type==='number'?'step="any"':''} name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required?'required':''} ${attrs}></label>`;
+const field=(label,key,placeholder='',required=true,type='text',value='',attrs='')=>`<label>${esc(label)}<input type="${type}" ${type==='number'&&!/\bstep\s*=/i.test(attrs)?'step="any"':''} name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required?'required':''} ${attrs}></label>`;
 const area=(label,key='detail',required=true)=>`<label>${esc(label)}<textarea name="${key}" rows="3" ${required?'required':''}></textarea></label>`;
 const check=(key,label,required=false)=>`<label class="tick"><input type="checkbox" name="${key}" ${required?'required':''}>${esc(label)}</label>`;
 function taskNameField(value='',systemName=''){
@@ -1242,8 +1298,12 @@ async function openPlots(button){
     const select=$('#curve-round'),view=$('#curve-view');
     const plot=()=>state.roundPlots?.[viaPlotKey(items[select.value])];
     const antipad=()=>state.antipadPlots?.[viaAntipadKey(items[select.value])];
-    const refresh=()=>{view.innerHTML=viaRoundPlots(plot(),{buttons:true});
-      $('#antipad-view').innerHTML=viaAntipadFigure(items[select.value],state.antipadPlots||{},{download:true})};
+    const refresh=()=>{
+      const cur=items[select.value];
+      view.innerHTML=viaRoundPlots(plot(),{buttons:true});
+      const adjHtml=adjustmentSummary(cur?.adjustment||cur?.submission?.adjustment);
+      $('#antipad-view').innerHTML=viaAntipadFigure(cur,state.antipadPlots||{},{download:true})+(adjHtml?`<div class="plot-adj">${adjHtml}</div>`:'');
+    };
     select.onchange=refresh;
     view.onclick=e=>{
       const download=e.target.closest('[data-wave]')?.dataset.wave;
@@ -1599,8 +1659,8 @@ modal.addEventListener('submit',async e=>{
    {confirmDelete:true,removeFiles:fields.removeFiles==='on'},fields.removeFiles?'任务和专属目录已删除':'任务记录已删除，磁盘文件已保留');
  if(e.target.dataset.op==='back')return request('back',fields.step==null?{}:{step:Number(fields.step)},'已返回，原记录保留');
  for(const k of ['netChanged','bridge','notSubmitted','validated','reviewed','verified','flatter','dip','bandBetter'])if(k in fields)fields[k]=fields[k]==='on';
- for(const k of ['tdrOffset','tdrRipple','tdrWindow','bandEvidence'])if(!fields[k]?.trim())delete fields[k];
- for(const k of ['beforeMil','afterMil','limitMil','gapMil','step','main','mainFreq','high','highFreq','tdrOffset','tdrRipple'])if(k in fields)fields[k]=Number(fields[k]);
+ for(const k of ['tdrOffset','tdrRipple','tdrWindow','bandEvidence','proposedMil'])if(!fields[k]?.trim())delete fields[k];
+ for(const k of ['beforeMil','afterMil','limitMil','gapMil','proposedMil','step','main','mainFreq','high','highFreq','tdrOffset','tdrRipple'])if(k in fields)fields[k]=Number(fields[k]);
  if(e.target.dataset.op==='submit'&&t.intent)Object.assign(fields,{intentId:t.intent.intentId,version:t.intent.version});
  request(e.target.dataset.op,{...fields,hash:c?.hash},'工作记录已更新')
 });
@@ -1631,7 +1691,7 @@ async function watch(){
       fresh.tasks?.some((x,i)=>x.nameVersion!==db.tasks?.[i]?.nameVersion);
     const autoChanged=JSON.stringify(db.baselinePlan)!==JSON.stringify(fresh.baselinePlan)||
       JSON.stringify(db.localInterruption)!==JSON.stringify(fresh.localInterruption);
-    if(disconnected||view!==selectionOf(fresh)||revision!==fresh.revision||casesChanged||autoChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)){
+    if(disconnected||view!==selectionOf(fresh)||revision!==fresh.revision||casesChanged||autoChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)||JSON.stringify(c?.warnings||[])!==JSON.stringify(fresh.config?.warnings||[])){
       showState(fresh);
       if(!render())return;
       if(!caseDesk.active)notify('已同步本机工作记录');

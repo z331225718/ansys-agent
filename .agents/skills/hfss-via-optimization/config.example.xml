@@ -18,7 +18,8 @@
     <!-- enabled 可填 true 或 false。至少启用一种调整。
          racetrack 为跑道形，circles 为双圆形。Anti-pad 按半径调整。
          auto 按实际版图计算，填正数只会收紧上限。
-         Agent 根据回损、TDR 和本层几何余量自主决定每轮调整量。 -->
+         Agent 根据回损、TDR 和本层几何余量自主选择调整量，下发前按工程步进量化：
+         mil 对齐 0.5 mil、mm 对齐 0.01 mm（上限 ROUND_FLOOR、下界 ROUND_CEILING）。 -->
     <antiPad enabled="true" shape="racetrack" maxRadiusMil="auto"/>
     <!-- 必填 3　启用 NFP 时填最大直径 maxDiameterMil。最小直径和首次加盘直径
          均取目标信号孔的功能 Pad 外径，无需填写。最大直径单位为 mil。 -->

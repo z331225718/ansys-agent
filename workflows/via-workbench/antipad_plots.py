@@ -18,6 +18,8 @@ import uuid
 import antipad_extract
 import layer_names
 
+MM_PER_MIL = 0.0254
+
 
 def _esc(value):
     return html.escape(str(value if value is not None else ""), quote=True)
@@ -25,6 +27,13 @@ def _esc(value):
 
 def _num(value):
     return type(value) in (int, float) and math.isfinite(value)
+
+
+def _to_mil(value, unit="mil"):
+    if not _num(value):
+        return None
+    v = float(value)
+    return v / MM_PER_MIL if unit == "mm" else v
 
 
 def _fmt(value):
@@ -97,24 +106,52 @@ def _apply(state, adjustment):
         if not entry or not entry["axes"]:
             continue
         before, after = part.get("beforeMil"), part.get("afterMil")
+        unit = part.get("unit") or adjustment.get("unit")
+        unit = unit if isinstance(unit, str) and unit in ("mil", "mm") else None
+        geom_unit = unit or "mil"
+        before_mil = _to_mil(before, geom_unit)
+        after_mil = _to_mil(after, geom_unit)
         axes = entry["axes"]
         matched = [i for i, axis in enumerate(axes)
-                   if _num(before) and abs(axis["r"] - float(before)) <= max(1e-6, abs(float(before)) * 1e-9)]
+                   if before_mil is not None and abs(axis["r"] - before_mil) <= max(1e-6, abs(before_mil) * 1e-9)]
         if not matched and len(axes) == 1:
             matched = [0]
         if not matched:
             matched = list(range(len(axes)))
         for i in matched:
             axis = axes[i]
-            axis["beforeMil"] = float(before) if _num(before) else axis["r"]
-            if _num(after):
-                axis["r"] = float(after)
+            orig_base_r = axis["baseR"]
+            axis["beforeMil"] = before_mil if before_mil is not None else axis["r"]
+            if after_mil is not None:
+                axis["r"] = after_mil
             axis["bridge"] = bool(part.get("bridge"))
             axis["changed"] = True
-            if _num(part.get("gapMil")):
-                axis["gapMil"] = float(part["gapMil"])
-            if _num(part.get("limitMil")):
-                axis["limitMil"] = float(part["limitMil"])
+            gap_raw = part.get("gapMil")
+            gap_mil = _to_mil(gap_raw, geom_unit)
+            if gap_mil is not None:
+                axis["gapMil"] = gap_mil
+            limit_raw = part.get("limitMil")
+            limit_mil = _to_mil(limit_raw, geom_unit)
+            if limit_mil is not None:
+                axis["limitMil"] = limit_mil
+            proposed_raw = part.get("proposedMil")
+            axis["proposedMil"] = _to_mil(proposed_raw, geom_unit) if _num(proposed_raw) else None
+            axis["quantized"] = bool(part.get("quantized"))
+            limit_grid_raw = part.get("limitGridMil")
+            axis["limitGridMil"] = _to_mil(limit_grid_raw, geom_unit) if _num(limit_grid_raw) else None
+            if unit == "mm":
+                axis["unit"] = "mm"
+                axis["dispBefore"] = float(before) if _num(before) else axis["beforeMil"] * MM_PER_MIL
+                axis["dispAfter"] = float(after) if _num(after) else axis["r"] * MM_PER_MIL
+                axis["dispBase"] = orig_base_r * MM_PER_MIL
+                axis["dispLimit"] = float(limit_raw) if _num(limit_raw) else axis["limitMil"] * MM_PER_MIL
+                axis["dispGap"] = float(gap_raw) if _num(gap_raw) else None
+                axis["dispProposed"] = float(proposed_raw) if _num(proposed_raw) else None
+                axis["dispLimitGrid"] = float(limit_grid_raw) if _num(limit_grid_raw) else None
+            elif unit == "mil":
+                axis["unit"] = "mil"
+                for k in ("dispBefore", "dispAfter", "dispBase", "dispLimit", "dispGap", "dispProposed", "dispLimitGrid"):
+                    axis.pop(k, None)
         entry["changed"] = True
 
 
@@ -176,6 +213,18 @@ def _axis_dim(axis):
     return anchor, tip, (ux, uy)
 
 
+def _has_diff_proposed(axis):
+    if axis.get("unit") == "mm":
+        proposed = axis.get("dispProposed")
+        after = axis.get("dispAfter", axis["r"] * MM_PER_MIL)
+    else:
+        proposed = axis.get("proposedMil")
+        after = axis["r"]
+    if not _num(proposed):
+        return False
+    return abs(float(proposed) - float(after)) > 1e-9 or bool(axis.get("quantized"))
+
+
 def _svg(layer, axes, *, version, number, seq):
     """与任务页反焊盘预览同源的静态 SVG，增加半径尺寸线与数值标记。"""
     geometry = layer["geom"]
@@ -211,7 +260,8 @@ def _svg(layer, axes, *, version, number, seq):
     vb_left = min_x - 16.0
     leader_x = max(max_x + 6.5, max(tip[0] for _, tip, _ in dims) + 6.5)
     label_x = leader_x + 2.0
-    vb_width = max(165.0, (label_x + 88.0) - vb_left)
+    label_pad = 104.0 if any(_has_diff_proposed(a) for a in axes) else 88.0
+    vb_width = max(165.0, (label_x + label_pad) - vb_left)
     mid_y = (min_y + max_y) / 2.0
     vb_height = max(max_y - min_y + 28.0, 78.0 if len(axes) > 1 else 96.0)
     vb_top = -mid_y - vb_height / 2.0
@@ -297,9 +347,11 @@ def _svg(layer, axes, *, version, number, seq):
         out.append(f'<circle cx="{_fmt(tip[0])}" cy="{_fmt(tip[1])}" r=".55" fill="#ffe09a"/>')
         for hit in axis.get("hits", []):
             if isinstance(hit, dict) and isinstance(hit.get("hit"), list) and len(hit["hit"]) >= 2:
+                hit_limit = axis.get("dispLimit", axis["limitMil"] * MM_PER_MIL) if axis.get("unit") == "mm" else axis["limitMil"]
+                hit_unit = "mm" if axis.get("unit") == "mm" else "mil"
                 out.append(f'<circle cx="{_fmt(hit["hit"][0])}" cy="{_fmt(hit["hit"][1])}" r="1.05" '
                            f'fill="#ff764f" stroke="#ffe3bf" stroke-width=".32">'
-                           f'<title>{_esc(hit.get("obstacle"))} #{_esc(hit.get("id"))} · R {_fmt(axis["limitMil"])} mil</title></circle>')
+                           f'<title>{_esc(hit.get("obstacle"))} #{_esc(hit.get("id"))} · R {_fmt(hit_limit)} {hit_unit}</title></circle>')
     out.append('</g>')
     for axis in axes:
         for text, point in (("P", axis["p"]), ("N", axis["n"])):
@@ -314,17 +366,34 @@ def _svg(layer, axes, *, version, number, seq):
         else:
             out.append(f'<path d="M{_fmt(x)} {_fmt(y)} H{_fmt(leader_x)}" stroke="#70c6be" stroke-width=".28"/>')
         out.append(f'<circle cx="{_fmt(x)}" cy="{_fmt(y)}" r=".75" fill="#7ff2dc"/>')
+        unit = axis.get("unit") or "mil"
+        if unit == "mm":
+            r_disp = axis.get("dispAfter", axis["r"] * MM_PER_MIL)
+            base_disp = axis.get("dispBase", axis["baseR"] * MM_PER_MIL)
+            limit_disp = axis.get("dispLimit", axis["limitMil"] * MM_PER_MIL)
+            gap_disp = axis.get("dispGap")
+            prop_disp = axis.get("dispProposed")
+        else:
+            r_disp = axis["r"]
+            base_disp = axis["baseR"]
+            limit_disp = axis["limitMil"]
+            gap_disp = axis.get("gapMil")
+            prop_disp = axis.get("proposedMil")
         out.append(f'<text x="{_fmt(label_x)}" y="{_fmt(ly)}" dy=".35em" font-size="3.35" fill="#d9fff7" '
-                   f'font-weight="700">{_esc(axis.get("label", ""))} · R {_fmt(axis["r"])} mil</text>')
-        detail = f"原 {_fmt(axis['baseR'])} · 上限 {_fmt(axis['limitMil'])}"
-        if axis.get("gapMil") is not None:
-            detail += f" · 净距 {_fmt(axis['gapMil'])}"
+                   f'font-weight="700">{_esc(axis.get("label", ""))} · R {_fmt(r_disp)} {unit}</text>')
+        if _has_diff_proposed(axis):
+            detail = f"原 {_fmt(base_disp)} · 提议 {_fmt(prop_disp)} → 下发 {_fmt(r_disp)} · 上限 {_fmt(limit_disp)}"
+        else:
+            detail = f"原 {_fmt(base_disp)} · 上限 {_fmt(limit_disp)}"
+        if gap_disp is not None:
+            detail += f" · 净距 {_fmt(gap_disp)}"
         detail += " · 拟加桥" if axis.get("bridge") else " · 原避空"
         out.append(f'<text x="{_fmt(label_x)}" y="{_fmt(ly + 4.2)}" dy=".35em" font-size="2.45" fill="#9fc7d6">'
                    f'{_esc(detail)}</text>')
     scale_x, scale_y = leader_x, vb_top + vb_height - 13.0
+    scale_label = "0.254 mm (10 mil)" if any(a.get("unit") == "mm" for a in axes) else "10 mil"
     out.append(f'<path d="M{_fmt(scale_x)} {_fmt(scale_y)} v2 h10 v-2" stroke="#a8bdcc" fill="none" stroke-width=".4"/>')
-    out.append(f'<text x="{_fmt(scale_x + 5)}" y="{_fmt(scale_y + 7)}" fill="#bcd0df" text-anchor="middle" font-size="3.35">10 mil</text>')
+    out.append(f'<text x="{_fmt(scale_x + 5)}" y="{_fmt(scale_y + 7)}" fill="#bcd0df" text-anchor="middle" font-size="3.35">{scale_label}</text>')
     out.append('</svg>')
     return "".join(out)
 
@@ -345,10 +414,36 @@ def _render(task, row, rounds=None, fallback=None, *, layers=None):
             continue
         axes = []
         for axis in layer["axes"]:
-            axes.append(dict(label=axis.get("label", ""), beforeMil=axis["beforeMil"],
+            if axis.get("unit") == "mm":
+                entry = dict(label=axis.get("label", ""),
+                             beforeMil=axis.get("dispBefore", axis["beforeMil"] * MM_PER_MIL),
+                             afterMil=axis.get("dispAfter", axis["r"] * MM_PER_MIL),
+                             baseMil=axis.get("dispBase", axis["baseR"] * MM_PER_MIL),
+                             limitMil=axis.get("dispLimit", axis["limitMil"] * MM_PER_MIL),
+                             gapMil=axis.get("dispGap"),
+                             bridge=bool(axis.get("bridge")),
+                             changed=bool(axis.get("changed")))
+                if _num(axis.get("dispProposed")):
+                    entry["proposedMil"] = axis["dispProposed"]
+                if axis.get("quantized"):
+                    entry["quantized"] = True
+                if _num(axis.get("dispLimitGrid")):
+                    entry["limitGridMil"] = axis["dispLimitGrid"]
+                entry["unit"] = "mm"
+            else:
+                entry = dict(label=axis.get("label", ""), beforeMil=axis["beforeMil"],
                              afterMil=axis["r"], baseMil=axis["baseR"], limitMil=axis["limitMil"],
                              gapMil=axis.get("gapMil"), bridge=bool(axis.get("bridge")),
-                             changed=bool(axis.get("changed"))))
+                             changed=bool(axis.get("changed")))
+                if _num(axis.get("proposedMil")):
+                    entry["proposedMil"] = axis["proposedMil"]
+                if axis.get("quantized"):
+                    entry["quantized"] = True
+                if _num(axis.get("limitGridMil")):
+                    entry["limitGridMil"] = axis["limitGridMil"]
+                if axis.get("unit"):
+                    entry["unit"] = axis["unit"]
+            axes.append(entry)
         out_layers.append(dict(layer=layer["name"], changed=bool(layer.get("changed")),
                                axes=axes, svg=svg))
     if not out_layers:

@@ -1,4 +1,5 @@
 """逐轮反焊盘尺寸图：调整链累积、分支复位、SVG 尺寸标记与摘要归档。"""
+from copy import deepcopy
 from pathlib import Path
 import json
 import tempfile
@@ -97,6 +98,87 @@ class AntipadPlotTests(unittest.TestCase):
             viewed = antipad_plots.view(root, t)
             self.assertNotIn(row["antipadKey"], viewed)
             self.assertNotIn("auto:1:1:r1", viewed)
+
+    def test_dual_proposed_and_quantized_values_single_and_per_layer(self):
+        t = task()
+        t["rounds"].append(dict(
+            number=3, version="r3", baseVersion="base", cycleId=1,
+            adjustment=dict(
+                kind="antiPad",
+                layer="L2",
+                beforeMil=10,
+                proposedMil=12.3,
+                afterMil=12.5,
+                limitMil=18.2,
+                limitGridMil=18.0,
+                gapMil=6,
+                bridge=True,
+                quantized=True,
+            ),
+        ))
+        t["rounds"].append(dict(
+            number=4, version="r4", baseVersion="base", cycleId=1,
+            adjustment=dict(
+                kind="antiPad",
+                unit="mm",
+                perLayer=[
+                    dict(layer="L2", beforeMil=0.254, proposedMil=0.278, afterMil=0.28,
+                         limitMil=0.35, gapMil=0.10, bridge=False, quantized=True),
+                    dict(layer="L4", beforeMil=0.2794, proposedMil=0.33, afterMil=0.33,
+                         limitMil=0.4064, gapMil=0.1016, bridge=False, quantized=False),
+                ],
+            ),
+        ))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snap3 = antipad_plots.record(root, t, t["rounds"][4])
+            l2 = {l["layer"]: l for l in snap3["layers"]}["L2"]
+            self.assertIn("提议 12.3 → 下发 12.5", l2["svg"])
+            self.assertIn("原 10 · 提议 12.3 → 下发 12.5 · 上限 18.2 · 净距 6 · 拟加桥", l2["svg"])
+            self.assertEqual(l2["axes"][0]["proposedMil"], 12.3)
+            self.assertEqual(l2["axes"][0]["afterMil"], 12.5)
+            self.assertEqual(l2["axes"][0]["limitGridMil"], 18.0)
+            self.assertTrue(l2["axes"][0]["quantized"])
+
+            state4 = antipad_plots.effective_state(t, t["rounds"][5])
+            state4_l2 = {l["name"]: l for l in state4}["L2"]
+            expected_r_mil = 0.28 / antipad_plots.MM_PER_MIL
+            self.assertAlmostEqual(state4_l2["axes"][0]["r"], expected_r_mil, places=4)
+            self.assertGreater(state4_l2["axes"][0]["r"], 10.0)
+            self.assertAlmostEqual(state4_l2["axes"][0]["beforeMil"], 10.0, places=4)
+            self.assertTrue(state4_l2["changed"])
+
+            snap4 = antipad_plots.record(root, t, t["rounds"][5])
+            layers4 = {l["layer"]: l for l in snap4["layers"]}
+            self.assertIn("微孔 · R 0.28 mm", layers4["L2"]["svg"])
+            self.assertIn("原 0.254 · 提议 0.278 → 下发 0.28 · 上限 0.35 · 净距 0.1 · 原避空", layers4["L2"]["svg"])
+            self.assertIn("0.254 mm (10 mil)", layers4["L2"]["svg"])
+            self.assertEqual(layers4["L2"]["axes"][0]["unit"], "mm")
+            self.assertEqual(layers4["L2"]["axes"][0]["afterMil"], 0.28)
+            self.assertEqual(layers4["L2"]["axes"][0]["proposedMil"], 0.278)
+            # proposedMil == afterMil and quantized=False keeps original detail format
+            self.assertNotIn("提议 0.33", layers4["L4"]["svg"])
+            self.assertIn("原 0.2794 · 上限 0.4064 · 净距 0.1016 · 原避空", layers4["L4"]["svg"])
+
+            # Verify geometry matching with dual axes (only the matching 10 mil axis is updated)
+            dual_t = deepcopy(t)
+            dual_t["layers"][0]["axes"].append(dict(
+                label="深孔", p=[40, 0], n=[60, 0], r=14.0, cap=20.0, hits=[],
+            ))
+            dual_state = antipad_plots.effective_state(dual_t, dual_t["rounds"][5])
+            dual_l2 = {l["name"]: l for l in dual_state}["L2"]
+            self.assertAlmostEqual(dual_l2["axes"][0]["r"], expected_r_mil, places=4)
+            self.assertTrue(dual_l2["axes"][0]["changed"])
+            self.assertAlmostEqual(dual_l2["axes"][1]["r"], 14.0, places=4)
+            self.assertFalse(dual_l2["axes"][1]["changed"])
+
+            # Legacy round without proposedMil retains no new keys or text
+            snap_legacy = antipad_plots.record(root, t, t["rounds"][1])
+            legacy_l2 = {l["layer"]: l for l in snap_legacy["layers"]}["L2"]
+            self.assertNotIn("proposedMil", legacy_l2["axes"][0])
+            self.assertNotIn("提议", legacy_l2["svg"])
+            self.assertIn("原 10 · 上限 18 · 净距 6 · 拟加桥", legacy_l2["svg"])
+            self.assertIn(">10 mil</text>", legacy_l2["svg"])
 
 
 if __name__ == "__main__":

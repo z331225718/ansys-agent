@@ -209,6 +209,29 @@ class DagTests(unittest.TestCase):
         self.assertEqual(dag.direction_context(task)["baseVersion"], "T03")
         self.assertEqual(dag.direction_context(task)["direction"], "")
 
+    def test_direction_context_displays_actual_unit_mm(self):
+        task = dict(
+            phase=4,
+            best={"version": "V0"},
+            resumeVersion="V0",
+            trial=["按 mm 调整", "预览", "回读"],
+            submission={
+                "version": "V1",
+                "baseVersion": "V0",
+                "adjustment": {
+                    "kind": "antiPad",
+                    "layer": "L2",
+                    "unit": "mm",
+                    "beforeMil": 0.2,
+                    "afterMil": 0.25,
+                    "bridge": False,
+                },
+            },
+        )
+        ctx = dag.direction_context(task)
+        self.assertIn("L2 · Anti-pad 半径 0.2 → 0.25 mm", ctx["geometry"])
+        self.assertNotIn("mil", ctx["geometry"])
+
     def test_config_change_before_or_after_collection(self):
         self.baseline()
         path = Path(self.wb.state()["task"]["directory"]) / "config.xml"
@@ -300,6 +323,24 @@ class DagTests(unittest.TestCase):
         dag = self.position("archive.finish", "archived")
         self.assertEqual(dag["nodes"][3]["state"], "done")
         self.assertEqual(dag["nodes"][4]["state"], "skipped")
+
+    def test_joint_direction_context_inherits_top_level_mm_unit(self):
+        task = {
+            "phase": 4,
+            "trial": ["方向", "预览", "回读"],
+            "adjustment": {
+                "kind": "antiPad",
+                "unit": "mm",
+                "perLayer": [
+                    {"layer": "L2", "beforeMil": 0.2, "afterMil": 0.25},
+                    {"layer": "L3", "beforeMil": 0.2, "afterMil": 0.25, "unit": None},
+                ],
+            },
+        }
+        ctx = dag.direction_context(task)
+        self.assertIn("L2 · Anti-pad 半径 0.2 → 0.25 mm", ctx["geometry"])
+        self.assertIn("L3 · Anti-pad 半径 0.2 → 0.25 mm", ctx["geometry"])
+        self.assertNotIn("mil", ctx["geometry"])
 
 
 if __name__ == "__main__":

@@ -68,7 +68,7 @@ WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
 **2.1.9 · [入口低阻与双层开窗](workflows/via-workbench/README.md#入口低阻与双层开窗)**　优先处理 BGA 或 Bump 下方两层，再检查走线 Pad 两侧。两层分别回读，一起求解只计一轮。使用队列时请一并[升级 JobQueue 主控](workflows/via-workbench/JOBQUEUE.md#工作台回执与旧作业)。
 
-**2.1.8 · [自主选择调整量](workflows/via-workbench/README.md#自主选择调整量)**　Agent 依据回损、TDR 和几何余量选择 Anti-pad 半径或 NFP 直径。旧 XML 中的几何步长自动忽略，无需重新配置。
+**2.1.8 · [自主选择调整量](workflows/via-workbench/README.md#自主选择调整量)**　Agent 依据回损、TDR 和几何余量选择 Anti-pad 半径或 NFP 直径。旧 XML 中的几何步长仅提示非阻断警告、不写入有效快照，运行时统一由 `0.5 mil` / `0.01 mm` 工程步进接管。
 
 **2.1.7 · [多任务交接与状态回写](workflows/via-workbench/README.md#多任务交接与状态回写)**　交接后可切页和新建任务。建模和自动优化回执写回原任务，切回原任务可查看进度。升级后重新生成待发送的草稿，在途作业先核对原单。
 

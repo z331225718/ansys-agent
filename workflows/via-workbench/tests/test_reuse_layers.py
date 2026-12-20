@@ -82,3 +82,11 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual([x["layer"] for x in self.rows()][:2], ["PWR_REF","L10"])
         self.dst.update(route="L10",antiPadLayers=["L9","L1"])
         self.assertEqual([x["layer"] for x in self.rows()], ["L9"])
+
+    def test_grid_reference_fields_preserve_raw_source_values(self):
+        self.src["adjustments"][0]["afterMil"] = 10.625
+        self.src["adjustments"][-1]["afterMil"] = 14.8
+        a, _b, _c, pad = self.rows()
+        self.assertEqual((a["sourceRadiusMil"], a["gridRadiusMil"]), (10.625, 10.5))
+        self.assertEqual((pad["sourceDiameterMil"], pad["gridDiameterMil"]), (14.8, 15.0))
+        self.assertNotIn("afterMil", pad)

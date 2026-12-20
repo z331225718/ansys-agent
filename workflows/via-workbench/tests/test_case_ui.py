@@ -508,6 +508,95 @@ setImmediate(async()=>{
 });
 """)
 
+    def test_config_warnings_watch_and_adjustment_dual_values(self):
+        self.check_client(r"""
+const baseCfg={filename:'config.xml',ready:true,hash:'h1',errors:{},warnings:[],values:{
+  '起始频率':0,'分界频率':14,'截止频率':28,'主频段比较符':'≤','主频段门限':-12,
+  '高频段比较符':'<','高频段门限':-6,'最大试调轮数':5,'最小铜间距':4,
+  '调整 Anti-pad':'是','开窗形状':'跑道形','调整 NFP':'否'
+}};
+const legacyRound={number:0,cycleId:1,version:'base',main:-9,mainFreq:5,high:-7,highFreq:20,
+  decision:'保留',reason:'ok',change:'baseline',result:'ok',evidence:'e',direction:'d',
+  adjustment:{kind:'antiPad',layer:'L2',beforeMil:10,afterMil:10,limitMil:18,gapMil:6}};
+const warnTask={...a,phase:2,mode:'active',cycleId:1,roundStart:0,trial:[],
+  frozenValues:baseCfg.values,
+  rounds:[
+    legacyRound,
+    {number:1,cycleId:1,version:'r1',main:-10,mainFreq:5,high:-8,highFreq:20,
+     decision:'保留',reason:'ok',change:'test',result:'ok',evidence:'e',direction:'d',
+     adjustment:{kind:'antiPad',layer:'L2',beforeMil:10,proposedMil:12.3,afterMil:12.5,
+       limitMil:18.2,limitGridMil:18,gapMil:6,quantized:true,
+       duplicateOf:{round:0,version:'base'},warnings:['<b>warn</b>']}},
+    {number:2,cycleId:1,version:'r2',main:-11,mainFreq:5,high:-8,highFreq:20,
+     decision:'保留',reason:'ok',change:'test',result:'ok',evidence:'e',direction:'d',
+     adjustment:{kind:'antiPad',perLayer:[
+       {layer:'L3',beforeMil:0.25,proposedMil:0.304,afterMil:0.3,limitMil:0.5,gapMil:0.1,unit:'mm'}
+     ],warnings:['联合提示']}}
+  ]};
+let latest={...state,revision:10,tasks:[warnTask],task:warnTask,config:{...baseCfg,warnings:['非阻断提示 <x>'],configHint:'string-hint-not-object'}};
+const origFetch=context.fetch;
+context.fetch=async(path,opts)=>{
+  if(path==='api/version')return origFetch(path,opts);
+  return {ok:true,json:async()=>latest};
+};
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(async()=>{
+  const cfgHtml=vm.runInNewContext('configPanel()',context);
+  assert.match(cfgHtml,/class="config-warnings" role="note"/);
+  assert.match(cfgHtml,/class="adj-warn"/);
+  assert.match(cfgHtml,/预检通过/);
+  assert.match(cfgHtml,/非阻断提示 &lt;x&gt;/);
+  assert.doesNotMatch(cfgHtml,/<x>|string-hint-not-object/);
+  const fieldsHtml=vm.runInNewContext('adjustmentFields()',context);
+  assert.match(fieldsHtml,/name="proposedMil"/);
+  assert.doesNotMatch(fieldsHtml,/name="quantize"/);
+  assert.doesNotMatch(fieldsHtml,/可填写非网格目标值由后端对齐/);
+  assert.match(fieldsHtml,/重开后尺寸必须填写已按 0\.5 mil/);
+  // Verify afterMil input has exactly one step="0.5" attribute and no duplicate step="any"
+  const afterInput=fieldsHtml.match(/<input[^>]*name="afterMil"[^>]*>/)?.[0]||'';
+  assert.equal((afterInput.match(/\bstep=/g)||[]).length,1,afterInput);
+  assert.match(afterInput,/step="0\.5"/);
+  const beforeInput=fieldsHtml.match(/<input[^>]*name="beforeMil"[^>]*>/)?.[0]||'';
+  assert.equal((beforeInput.match(/\bstep=/g)||[]).length,1,beforeInput);
+  assert.match(beforeInput,/step="any"/);
+  // decisions(): legacy round renders NO extra 尺寸演变 block; new rounds DO
+  const decHtml=vm.runInNewContext('decisions()',context);
+  const baseBlock=decHtml.match(/<details[^>]*>\s*<summary>[^<]*第 0 轮 · base<\/summary>[\s\S]*?<\/details>/)?.[0]||'';
+  assert.ok(baseBlock,'legacy round block missing');
+  assert.doesNotMatch(baseBlock,/尺寸演变|上限网格值|adj-warn/);
+  assert.match(decHtml,/L2 · 原值 10 → 提议 12\.3 → 下发 12\.5 mil \(0\.5 mil 步进\)/);
+  assert.match(decHtml,/上限网格值[\s\S]*?18 mil/);
+  assert.match(decHtml,/&lt;b&gt;warn&lt;\/b&gt;/);
+  assert.match(decHtml,/与第 0 轮（base）量化尺寸重复/);
+  assert.match(decHtml,/L3 · 原值 0\.25 → 提议 0\.304 → 下发 0\.3 mm \(0\.01 mm 步进\)/);
+  assert.match(decHtml,/联合提示/);
+  // openPlots(): legacy round has NO .plot-adj block; new round WITH dual values/warnings DOES
+  context.viaPlotKey=r=>r.plotKey||'';
+  context.viaAntipadKey=r=>r.antipadKey||'';
+  context.viaRoundPlots=()=>'<svg class="wave-stub"></svg>';
+  context.viaAntipadFigure=()=>'<div class="antipad-stub"></div>';
+  context.viaPlotStyle='';
+  context.ANTIPAD_MODAL_STYLE='';
+  await context.openPlots();
+  const sel=element('#curve-round');
+  sel.value='0';
+  sel.onchange();
+  assert.doesNotMatch(element('#antipad-view').innerHTML,/class="plot-adj"|尺寸演变/);
+  sel.value='1';
+  sel.onchange();
+  assert.match(element('#antipad-view').innerHTML,/class="plot-adj"[\s\S]*?提议 12\.3 → 下发 12\.5/);
+  sel.value='2';
+  sel.onchange();
+  assert.match(element('#antipad-view').innerHTML,/class="plot-adj"[\s\S]*?提议 0\.304 → 下发 0\.3 mm/);
+  element('#modal').close();
+  // watch() refreshes when config.warnings changes even if revision & hash match
+  latest={...latest,config:{...baseCfg,warnings:['新出现的警告']}};
+  await context.watch();
+  assert.match(vm.runInNewContext('configPanel()',context),/新出现的警告/);
+  console.log('ok');
+});
+""")
+
 
 CLIENT_BASE = r"""
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');

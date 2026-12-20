@@ -95,6 +95,49 @@ assert.doesNotMatch(render({task:reportTask,antipadPlots:{}}),/class="antipad"/)
 console.log('ok');
 """)
 
+    def test_report_and_antipad_figure_show_dual_values_and_units(self):
+        self.check_client(r"""
+const dims={version:'alt',number:2,layers:[
+  {layer:'L2',changed:true,axes:[
+    {label:'微孔',beforeMil:10,proposedMil:12.3,afterMil:12.5,limitMil:18.2,gapMil:6,bridge:true,quantized:true}
+  ],svg:'<svg class="antipad-fixture"><text>L2</text></svg>'},
+  {layer:'L4',changed:false,axes:[
+    {label:'深孔',beforeMil:0.25,proposedMil:0.304,afterMil:0.3,limitMil:0.5,gapMil:0.1,unit:'mm'}
+  ],svg:'<svg class="antipad-fixture"><text>L4</text></svg>'}
+]};
+const round={...trial,version:'alt',number:2,antipadKey:'k-dual',submission:{intentId:'intent2',jobId:'J02',
+  adjustment:{kind:'antiPad',perLayer:[
+    {kind:'antiPad',layer:'L2',beforeMil:10,proposedMil:12.3,afterMil:12.5,limitMil:18.2,limitGridMil:18,gapMil:6,
+      duplicateOf:{round:1,version:'r1'}},
+    {kind:'antiPad',layer:'L4',beforeMil:0.25,proposedMil:0.304,afterMil:0.3,limitMil:0.5,gapMil:0.1,unit:'mm'}
+  ]}}};
+const reportTask={...sample,best:round,rounds:[sample.rounds[0],baseline,round],attempts:[]};
+const html=render({task:reportTask,antipadPlots:{'k-dual':dims}});
+for(const expected of [
+  '提议 12.3 → 下发 12.5',
+  'R 0.3 mm',
+  '提议 0.304 → 下发 0.3',
+  '半径单位 mil / mm',
+  '10 → 提议 12.3 → 下发 12.5 mil',
+  '网格上限 18 mil',
+  '与第 1 轮（r1）量化尺寸重复',
+  '0.25 → 提议 0.304 → 下发 0.3 mm'
+])assert.ok(html.includes(expected),expected);
+// Pure mm snapshot prints 半径单位 mm
+const mmDims={version:'alt',number:2,layers:[dims.layers[1]]};
+const mmHtml=render({task:reportTask,antipadPlots:{'k-dual':mmDims}});
+assert.match(mmHtml,/半径单位 mm/);
+// Legacy round without proposedMil/unit stays unchanged
+const legacyDims={version:'base',number:0,layers:[
+  {layer:'L2',changed:false,axes:[{label:'微孔',beforeMil:10,afterMil:10,limitMil:18,gapMil:6,bridge:false}],
+   svg:'<svg></svg>'}]};
+const legacyHtml=render({task:{...sample,best:baseline,rounds:[baseline]},antipadPlots:{'auto:2:0:base':legacyDims}});
+assert.match(legacyHtml,/R 10 mil\s*<small>原 10 · 上限 18 · 净距 6/);
+assert.match(legacyHtml,/半径单位 mil/);
+assert.doesNotMatch(legacyHtml,/提议|网格上限|量化尺寸重复/);
+console.log('ok');
+""")
+
 
 REPORT = r"""
 vm.runInNewContext(fs.readFileSync('web/report.js','utf8'),context);

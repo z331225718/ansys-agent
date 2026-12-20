@@ -1,9 +1,23 @@
 """把一个已核实的最佳版映射为本案候选。只处理 Agent 提取的 JSON，不读写 AEDT。"""
 import argparse
+import importlib.util
 import json
 import math
 from collections import Counter
 from pathlib import Path
+
+
+def _load_quantize():
+    path = Path(__file__).resolve().with_name("quantize.py")
+    spec = importlib.util.spec_from_file_location("_reuse_layers_quantize", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"无法加载量化模块：{path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_quantize = _load_quantize()
 
 
 def _number(v):
@@ -105,10 +119,13 @@ def propose(data):
                 target = layers[index]
                 if target not in dst.get("antiPadLayers", []):
                     raise ValueError(f"{target} 无可调参考铜或未通过目标几何检查")
-                row.update(layer=target, sourceRadiusMil=item["afterMil"], sourceBridge=item.get("bridge"))
+                row.update(layer=target, sourceRadiusMil=item["afterMil"],
+                           gridRadiusMil=float(_quantize.quantize_value(item["afterMil"], "mil", mode="half_up").quantized),
+                           sourceBridge=item.get("bridge"))
                 signal = "entryLow" if role == "entry" else "exitLow"
             elif kind == "nfp" and role == "barrel":
-                row.update(_nfp(src, dst, layers, layer), sourceDiameterMil=item["afterMil"])
+                row.update(_nfp(src, dst, layers, layer), sourceDiameterMil=item["afterMil"],
+                           gridDiameterMil=float(_quantize.quantize_value(item["afterMil"], "mil", mode="half_up").quantized))
                 signal = "barrelHigh"
             else:
                 raise ValueError("结构用途不明确或不支持自动映射")

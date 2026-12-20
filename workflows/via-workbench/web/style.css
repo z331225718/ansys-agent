@@ -107,6 +107,8 @@ dialog .error{font-size:13px;padding:10px 20px;color:var(--danger);background:va
 .geometry-help p{margin:7px 0 0;font-size:12px;color:var(--text);line-height:1.65}
 .decisions summary{padding:12px 0;cursor:pointer;font-weight:600;color:var(--text)}
 .decisions .gap{color:var(--warn)}
+.config-warnings{margin:8px 0 4px;display:grid;gap:6px}
+.adj-warn{margin:4px 0;padding:6px 10px;border-left:3px solid var(--warn-line);background:var(--warn-bg);color:var(--warn);border-radius:4px;font-size:12px;line-height:1.55;overflow-wrap:anywhere}
 .plot-panel select{font-variant-numeric:tabular-nums}
 .round-input{margin:0;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:12px;border:1px solid var(--line);border-radius:9px}
 .round-input legend,.round-input summary{font-size:13px;font-weight:600;color:var(--accent)}

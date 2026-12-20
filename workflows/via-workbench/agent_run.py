@@ -181,12 +181,12 @@ def _best_reference(t, source):
             if version != source["signed"]:
                 return
             break
-        a = workflow.adjustment(sub["adjustment"], source["frozenValues"])
+        a = workflow.adjustment(sub["adjustment"], source["frozenValues"], legacy=True)
         for part in a.get("perLayer", [a]):
             if not re.fullmatch(r"[\w][\w.+()-]{0,79}", part["layer"]):
                 return
-            changes.setdefault((part["layer"].casefold(), part["kind"]),
-                               {k: part[k] for k in ("layer", "kind", "afterMil", "bridge")})
+            entry = {k: part[k] for k in ("layer", "kind", "afterMil", "bridge", "proposedMil", "unit") if k in part}
+            changes.setdefault((part["layer"].casefold(), part["kind"]), entry)
         version = row["baseVersion"]
     else:
         return  # 当前审模周期内没有完整的出发版链
@@ -246,7 +246,7 @@ def next_action(wb, t, tasks=None):
                     remaining=t["frozenValues"]["最大试调轮数"] - t["used"],
                     detail="以本次 baseVersion 和 baseEntry 为准，历史建议不决定出发版。复制独立候选到 candidates/<新版号>/，仅在新副本按配置验证一个假设并回读 Validate。"
                            f"{GEOMETRY_RULE}"
-                           "结合分段回损、同窗 Diff1 TDR、前轮响应和本层几何余量，自主选择 Anti-pad 半径或 NFP 直径，无固定步长。说明调整量和依据。"
+                           "结合分段回损、同窗 Diff1 TDR、前轮响应和本层几何余量，自主选择 Anti-pad 半径或 NFP 直径；目标值按 0.5 mil（若参数单位为 mm 则按 0.01 mm）工程步进 half_up 对齐，安全上限按 ROUND_FLOOR 向内对齐、下界（如 NFP padDiameterMil）按 ROUND_CEILING 向内对齐，工作台同时保留 proposedMil 原始提议值与量化后 afterMil。说明调整量和依据。"
                            "gapMil 为改后同层异网铜边最小净距。NFP 由你从目标工程读取功能 Pad 外径 padDiameterMil，作为初值和下限，不让用户填。"
                            "登记 autoTrial 带 autoRunId,baseVersion,version,entry(绝对路径),direction,preview,detail,"
                            "kind(antiPad/nfp),layer,bridge,beforeMil,afterMil,limitMil,gapMil,netChanged=true,"
@@ -354,6 +354,7 @@ def _trial(t, b, folder):
     if b.get("kind") == "nfp":
         require("padDiameterMil" in b, "请从出发工程回读对应信号孔功能 Pad 外径，随本次 NFP 证据返回 padDiameterMil（mil）")
     t["adjustment"] = workflow.adjustment(b, t["frozenValues"], task=t)
+    workflow._annotate_duplicate(t, t["adjustment"])
     t["trial"] = [evidence(b, key, title) for key, title in zip(("direction", "preview", "detail"), workflow.TRIAL)]
     for title, detail in zip(workflow.TRIAL, t["trial"]):
         workflow.log(t, title, detail)

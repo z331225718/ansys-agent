@@ -51,7 +51,7 @@
 }
 ```
 
-`antiPadLayers`、`nfpLayers` 只列**目标已查实可调**的物理层。三个布尔值分别表示本案 TDR 支持入口低阻、出口低阻、孔身高阻的调整方向，未知时省略。脚本只允许 0.000001 mm 的孔距计算舍入差。示例中 L2 保留，L6 和 L8 映到 L8 和 L10，NFP 从 0.30 / 0.60 投影到 0.50 mm，最近的合格层为 L6。`candidates` 只供排序，`held` 记录待核原因。工具仅实现归一深度法，不能替代原生几何与 DRC 检查。
+`antiPadLayers`、`nfpLayers` 只列**目标已查实可调**的物理层。三个布尔值分别表示本案 TDR 支持入口低阻、出口低阻、孔身高阻的调整方向，未知时省略。脚本只允许 0.000001 mm 的孔距计算舍入差。输出中保留原始参考值 `sourceRadiusMil` / `sourceDiameterMil`（不篡改历史实测），并附工程步进参考值 `gridRadiusMil` / `gridDiameterMil`（`0.5 mil` 网格 `ROUND_HALF_UP` 对齐）。示例中 L2 保留，L6 和 L8 映到 L8 和 L10，NFP 从 0.30 / 0.60 投影到 0.50 mm，最近的合格层为 L6。`candidates` 只供排序，`held` 记录待核原因。工具仅实现归一深度法，不能替代原生几何与 DRC 检查。
 
 ## 在目标案验证
 

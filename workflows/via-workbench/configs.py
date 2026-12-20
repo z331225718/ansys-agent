@@ -61,7 +61,9 @@ def _validate(data):
         raise ValueError(f"无法读取 UTF-8 XML 配置。{exc}") from exc
     if not any(nodes.get(node) for _, node, _ in _checker.FIELDS.values()):
         raise ValueError("没有可识别的优化参数，请从 config.example.xml 开始填写。")
-    return _checker.validate(nodes)
+    values, errors = _checker.validate(nodes)
+    warnings = _checker.collect_warnings(nodes, values) if hasattr(_checker, "collect_warnings") else []
+    return values, errors, warnings
 
 
 def _replace(path, data):
@@ -148,12 +150,12 @@ def _compare(task_dir, result):
 
 def _inspect(task_dir, model, freeze, expected_hash=None):
     result = dict(ready=False, source="missing", preview=False, filename="", path="", values={},
-                  errors={}, hash="", snapshot="", changed=[], impacts=[])
+                  errors={}, warnings=[], hash="", snapshot="", changed=[], impacts=[])
     try:
         source, path = _locate(task_dir, model)
         if path is None or not path.is_file():
             result.update(preview=True, filename=template_path().name)
-            result["values"], result["errors"] = _validate(_read(template_path()))
+            result["values"], result["errors"], result["warnings"] = _validate(_read(template_path()))
             if path is not None:
                 result["errors"]["配置文件"] = [f"已绑定的配置文件不存在，请恢复 {path} 或重新导入。"]
             return result
@@ -162,7 +164,7 @@ def _inspect(task_dir, model, freeze, expected_hash=None):
         result["hash"] = hashlib.sha256(data).hexdigest()
         if expected_hash is not None and result["hash"] != expected_hash:
             raise ValueError("配置文件已变化，请重新核对后再冻结。")
-        result["values"], result["errors"] = _validate(data)
+        result["values"], result["errors"], result["warnings"] = _validate(data)
         if not result["errors"]:
             _compare(task_dir, result)
             if freeze:

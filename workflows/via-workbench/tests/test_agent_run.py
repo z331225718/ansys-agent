@@ -113,8 +113,10 @@ class AutoTests(unittest.TestCase):
         hint = state["autoNext"]["detail"]
         for phrase in ("GND 过孔铜外缘", "正下相邻层", "零点几 dB", "perLayer"):
             self.assertIn(phrase, hint)
-        parts = [dict(layer=layer, beforeMil=8, afterMil=r, limitMil=r, gapMil=4.2, readback=layer+" 已回读",
-                      netChanged=True, validated=True) for layer, r in (("L02", 10.625), ("L03", 12))]
+        parts = [dict(layer="L02", beforeMil=8, proposedMil=10.625, afterMil=10.5, limitMil=10.625, gapMil=4.2,
+                      readback="L02 已回读", netChanged=True, validated=True),
+                 dict(layer="L03", beforeMil=8, afterMil=12, limitMil=12, gapMil=4.2,
+                      readback="L03 已回读", netChanged=True, validated=True)]
         self.trial(perLayer=parts)
         self.dispatch()
         source = act(self.wb, "autoRecord", **self.measurements(.5))["task"]
@@ -122,9 +124,20 @@ class AutoTests(unittest.TestCase):
         source.update(boardId="same", sourceSha256="a"*64)
         target = dict(source, id="d"*14, route="L9")
         refs = agent_run._references(target, {source["id"]: source})
-        self.assertEqual([(x["layer"], x["afterMil"]) for x in refs[0]["adjustments"]], [("L02", 10.625), ("L03", 12)])
+        self.assertEqual([(x["layer"], x["afterMil"], x["proposedMil"]) for x in refs[0]["adjustments"]],
+                         [("L02", 10.5, 10.625), ("L03", 12.0, 12)])
+        # 历史记录（无 quantizationStep）中的原始 10.625 与 proposedMil 绝不能被 _best_reference 重新量化覆盖
+        legacy_source = json.loads(json.dumps(source))
+        legacy_parts = legacy_source["rounds"][-1]["submission"]["adjustment"]["perLayer"]
+        for lp in legacy_parts:
+            lp.pop("quantizationStep", None)
+        legacy_parts[0]["afterMil"] = 10.625
+        legacy_parts[0]["proposedMil"] = 10.625
+        legacy_ref = agent_run._best_reference(target, legacy_source)
+        self.assertEqual([(x["layer"], x["afterMil"], x["proposedMil"]) for x in legacy_ref["adjustments"]],
+                         [("L02", 10.625, 10.625), ("L03", 12, 12)])
 
-    def test_legacy_active_job_survives_upgrade_and_next_trial_is_not_quantized(self):
+    def test_legacy_active_job_survives_upgrade_and_next_trial_is_quantized(self):
         self.start()
         self.dispatch()
         db = self.wb.read()
@@ -139,9 +152,18 @@ class AutoTests(unittest.TestCase):
         self.assertFalse(any("步长" in k for k in info["frozenValues"]))
         self.assertFalse(any("步长" in k for k in self.wb.read()["tasks"][self.ident]["policy"]))
         s = act(self.wb, "autoRecord", **self.measurements())
-        self.assertIn("自主选择", s["autoNext"]["detail"])
-        self.trial(afterMil=8.0375)
-        self.assertEqual(self.info()["intent"]["adjustment"]["afterMil"], 8.0375)
+        detail = s["autoNext"]["detail"]
+        for phrase in ("0.5 mil", "0.01 mm", "ROUND_FLOOR", "ROUND_CEILING", "proposedMil"):
+            self.assertIn(phrase, detail)
+        self.assertNotIn("无固定步长", detail)
+        with self.assertRaisesRegex(ValueError, "尺寸无变化"):
+            self.trial("Rnoop", proposedMil=8.0375, afterMil=8.0)
+        self.trial(proposedMil=8.375, afterMil=8.5)
+        adj = self.info()["intent"]["adjustment"]
+        self.assertEqual((adj["proposedMil"], adj["afterMil"]), (8.375, 8.5))
+        self.assertTrue(adj["quantized"])
+        # 8.5 mil * 0.0254 = 0.2159 mm
+        self.assertEqual(adj["geometrySignature"], "antiPad:l2=0.2159mm:b0")
         self.dispatch()
         s = act(self.wb, "autoRecord", **self.measurements(.5))
         self.assertEqual((s["task"]["phase"], s["task"]["used"], len(self.client.jobs)), (5, 1, 2))
@@ -332,8 +354,8 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(nxt["references"], [dict(
             id=origin, version="V4", route="L7", mainOK=True, highOK=True,
             modelRef="candidates/V4/variant.aedt", entryHash=before["tasks"][origin]["best"]["entryHash"],
-            adjustments=[dict(layer="L1", kind="antiPad", afterMil=10, bridge=False),
-                         dict(layer="L2", kind="antiPad", afterMil=9, bridge=False)])])
+            adjustments=[dict(layer="L1", kind="antiPad", afterMil=10.0, bridge=False, proposedMil=10, unit="mil"),
+                         dict(layer="L2", kind="antiPad", afterMil=9.0, bridge=False, proposedMil=9, unit="mil")])])
         scoped = self.wb.act(dict(action="caseSummary", id=self.ident))
         self.assertNotIn(origin, json.dumps(scoped))
         self.assertNotIn("autoNext", scoped)

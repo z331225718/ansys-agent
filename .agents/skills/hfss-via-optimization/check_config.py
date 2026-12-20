@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
+import importlib.util
 import json
 import math
 from pathlib import Path
@@ -10,6 +11,19 @@ import re
 import sys
 import tempfile
 from xml.etree import ElementTree as ET
+
+
+def _load_quantize():
+    path = Path(__file__).resolve().parent / "quantize.py"
+    spec = importlib.util.spec_from_file_location("_hfss_via_quantize", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"无法加载量化模块：{path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_quantize = _load_quantize()
 
 
 BANDS, GEOMETRY, TDR, BUDGET = "频段与门限", "几何约束", "TDR 与扫频", "轮数"
@@ -223,25 +237,86 @@ def snapshot(run_dir, values, *, xml=None):
     return record
 
 
+_LEGACY_STEP_NODES = (
+    ("geometry.antiPad", "stepMil", "Anti-pad 半径步长"),
+    ("geometry.nfp", "stepMil", "NFP 直径步长"),
+)
+
+
+def collect_warnings(nodes, values):
+    """基于原始 XML nodes 与有效 values 生成非阻断警告，绝不拦截旧配置或篡改快照。"""
+    warnings = []
+    nodes = nodes if isinstance(nodes, dict) else {}
+    values = values if isinstance(values, dict) else {}
+
+    for node, attr, label in _LEGACY_STEP_NODES:
+        attrs = nodes.get(node)
+        if not isinstance(attrs, dict):
+            continue
+        raw = str(attrs.get(attr, "")).strip()
+        if not raw:
+            continue
+        try:
+            dec = _quantize.to_decimal(raw, name=label)
+        except ValueError:
+            warnings.append(
+                f"{node}.{attr} {label}　旧配置值 {raw!r} 不是有效正数；"
+                "该属性已从有效快照移除，运行时由 0.5mil 工程步进接管（仅提示，不拦截）。"
+            )
+            continue
+        if dec <= 0:
+            warnings.append(
+                f"{node}.{attr} {label}　旧配置值 {_quantize.format_quantity(dec, 'mil')} 须为正数；"
+                "该属性已从有效快照移除，运行时由 0.5mil 工程步进接管（仅提示，不拦截）。"
+            )
+        elif not _quantize.is_step_multiple(dec, "mil"):
+            warnings.append(
+                f"{node}.{attr} {label}　旧配置值 {_quantize.format_quantity(dec, 'mil')} "
+                "不是 0.5mil 的正整数倍；该属性已从有效快照移除，运行时由 0.5mil 工程步进接管（仅提示，不拦截）。"
+            )
+        else:
+            warnings.append(
+                f"{node}.{attr} {label}　旧配置值 {_quantize.format_quantity(dec, 'mil')} "
+                "已从有效快照移除，运行时统一由 0.5mil 工程步进接管（仅提示，不拦截）。"
+            )
+
+    for name in (ANTIPAD_LIMIT, "NFP 最大直径"):
+        val = values.get(name)
+        if val != AUTO and type(val) in (int, float) and math.isfinite(val) and val > 0:
+            if not _quantize.is_on_grid(val, "mil"):
+                _, node, attr = FIELDS[name]
+                floor_val = _quantize.quantize_value(val, "mil", mode="floor").quantized
+                warnings.append(
+                    f"{node}.{attr} {name}　当前值 {_quantize.format_quantity(val, 'mil')} "
+                    f"未落在 0.5mil 工程网格上；下发前将按 0.5mil ROUND_FLOOR 向内安全对齐至 "
+                    f"{_quantize.format_quantity(floor_val, 'mil')}（快照保留原值，不拦截）。"
+                )
+    return warnings
+
+
 def check(run_dir, model=None, config=None, save=False):
     path = discover(run_dir, model, config)
     example = str(Path(__file__).resolve().with_name("config.example.xml"))
     if path is None or not path.is_file():
         prefix = f"找不到 {path}。" if path else "未找到 config.xml。"
         return {"ready": False, "example": example, "errors": {"配置文件": [
-            prefix + "请复制 config.example.xml 为任务目录中的 config.xml，或用 --config 指定。"]}}
+            prefix + "请复制 config.example.xml 为任务目录中的 config.xml，或用 --config 指定。"]},
+            "warnings": []}
     preview = path.name.lower().endswith(".example.xml")
     try:
         if path.suffix.lower() != ".xml":
             raise ValueError("请指定 UTF-8 编码的 config.xml 文件")
         with path.open("rb") as stream:
             data = stream.read(4 * 1024 * 1024 + 1)
-        values, errors = validate(parse_xml(data))
+        nodes = parse_xml(data)
+        values, errors = validate(nodes)
+        warnings = collect_warnings(nodes, values)
     except (OSError, ValueError, ET.ParseError) as exc:
         values = {}
         errors = {"配置文件": [f"请检查 UTF-8 XML 文件。{exc}"]}
+        warnings = []
     result = {"path": str(path), "preview": preview, "ready": not preview and not errors,
-              "values": values, "errors": errors}
+              "values": values, "errors": errors, "warnings": warnings}
     if save and result["ready"]:
         result["snapshot"] = snapshot(run_dir, values, xml=data)
     return result
@@ -270,6 +345,8 @@ def main():
             print("可填写示例", result["example"])
         for group, items in result["errors"].items():
             print(f"【{group}】", *items, sep="\n")
+        if result.get("warnings"):
+            print("【提示】", *result["warnings"], sep="\n")
         if result["ready"]:
             print("配置预检通过。未启动仿真。")
         if "snapshot" in result:

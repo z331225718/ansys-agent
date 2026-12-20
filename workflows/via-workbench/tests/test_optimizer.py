@@ -7,7 +7,7 @@ import sys
 import tempfile
 from threading import Lock
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
 
@@ -56,6 +56,311 @@ class CurveQueue(Fake):
         (destination / "curve.s4p").write_bytes(self.curves[job_id])
         (destination / "Diff1_TDR.csv").write_bytes(self.tdr[job_id])
         return result
+
+
+class MockPackageTests(unittest.TestCase):
+    def setUp(self):
+        self.entry = MagicMock()
+        edb = self.entry.with_suffix.return_value
+        self.paired = edb / "edb.def"
+        edb.iterdir.return_value = [self.paired]
+        self.entry.stat.return_value.st_size = self.paired.stat.return_value.st_size = 128
+        self.adj = dict(kind="antiPad", perLayer=[
+            dict(layer="L2", afterMil=10), dict(layer="L3", afterMil=11),
+        ])
+
+    def verify(self, **geometry):
+        raw = json.dumps(dict(synthetic=True, **geometry)).encode()
+        self.entry.read_bytes.return_value = self.paired.read_bytes.return_value = raw
+        optimizer._verify_package_adjustment(self.entry, "mock", self.adj)
+
+    def test_mapping_key_must_match_inner_layer(self):
+        with self.assertRaisesRegex(ValueError, "层名冲突"):
+            self.verify(layers={"L2": 10, "L4": {"layer": "L3", "radiusMil": 11}})
+        self.verify(layers={"L2": 10, "L3": {"layer": " l3 ", "radiusMil": 11}})
+
+    def test_mapping_package_metadata_names_are_layers(self):
+        for container in ("layers", "antiPad", "nfp", "perLayer"):
+            kind = "nfp" if container == "nfp" else "antiPad"
+            for key in ("label", "version", "synthetic"):
+                with self.subTest(container=container, key=key):
+                    self.adj = dict(kind=kind, layer=key.upper(), afterMil=10)
+                    self.verify(**{container: {"kind": kind, "unit": "mil", key: 10}})
+                    with self.assertRaisesRegex(ValueError, f"层 {key}.*重复声明"):
+                        self.verify(**{container: {key: 99, f" {key.upper()} ": 10}})
+
+    def test_auxiliary_geometry_cannot_be_stubs(self):
+        for key in (
+            "padDiameterMil", "padDiameterMm", "proposedMil", "proposedAfterMil",
+            "beforeMil", "beforeMm", "limitMil", "limitMm", "gapMil", "gapMm",
+            "padDiameterGridMil", "limitGridMil", "bridge", "geometrySignature",
+            "quantizationStep", "quantized", "pitchMil", "optimumMil",
+        ):
+            for value in (False, 10):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    self.verify(**{key: value})
+        for key in ("padDiameterMil", "proposedMil", "quantizationStep", "geometrySignature"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.verify(layers={"L2": 10, "L3": 11}, **{key: False})
+        self.verify(case={"notes": ["stub"]})
+        with self.assertRaises(ValueError):
+            self.verify(case=[{"padDiameterMil": False}])
+        with self.assertRaises(ValueError):
+            self.verify(widthMm=False)
+
+    def test_baseline_rejects_duplicate_normalized_layers(self):
+        self.adj = None
+        self.verify(radiusMil=10)
+        self.verify(perLayer=[{"layer": "L2", "radiusMil": 10}, {"layer": "L3", "radiusMil": 11}])
+        with self.assertRaisesRegex(ValueError, "层 l2.*重复声明"):
+            self.verify(perLayer=[{"layer": "L2", "radiusMil": 10}, {"layer": " l2 ", "radiusMil": 99}])
+        with self.assertRaisesRegex(ValueError, "层 l2.*重复声明"):
+            self.verify(layers={"L2": 10}, adjustment={"layer": " l2 ", "afterMil": 99})
+        with self.assertRaisesRegex(ValueError, "缺少层名"):
+            self.verify(perLayer=[{"radiusMil": 10}, {"radiusMil": 99}])
+        with self.assertRaisesRegex(ValueError, "单位冲突"):
+            self.verify(unit="mil", layers={"L2": {"radiusMm": 10}})
+        with self.assertRaisesRegex(ValueError, "类型冲突"):
+            self.verify(antiPad={"L2": {"diameterMil": 10}})
+
+    def test_baseline_per_layer_requires_antipad(self):
+        self.adj = None
+        for second in (dict(diameterMil=11), dict(kind="nfp", afterMil=11)):
+            with self.subTest(second=second), self.assertRaisesRegex(ValueError, "类型冲突"):
+                self.verify(perLayer=[dict(layer="L2", radiusMil=10), dict(layer="L3", **second)])
+        with self.assertRaisesRegex(ValueError, "类型冲突"):
+            self.verify(perLayer={"L2": 10, "L3": {"diameterMm": "0.2794"}})
+
+    def test_baseline_aux_units_and_limits(self):
+        self.adj = None
+        with self.assertRaisesRegex(ValueError, "单位冲突"):
+            self.verify(layer="L2", unit="mil", radiusMil=10, limitMm=0.1)
+        for key in ("proposedMil", "limitGridMil", "padDiameterGridMil"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "单位冲突"):
+                self.verify(layer="L2", unit="mm", diameterMm=1, **{key: 10})
+        for key in ("limitMm", "beforeMm", "gapMm", "proposedMm", "limitGridMm", "pitchMm",
+                    "padDiameterMm", "padDiameterGridMm"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "单位冲突"):
+                self.verify(unit="mil", layers={"L2": {"diameterMil": 10, key: 1}})
+        for aux in (dict(limitMil=8), dict(limitMm=0.1), dict(limitMil=10, beforeMil=11),
+                    dict(limitMil=10, proposedMil=11), dict(limitMm="0.253" + "9" * 40)):
+            with self.subTest(aux=aux), self.assertRaisesRegex(ValueError, "上限"):
+                self.verify(layer="L2", radiusMil=10, **aux)
+        self.verify(layer="L2", radiusMil=10, beforeMm="0.254", limitMm="0.254")
+        with self.assertRaisesRegex(ValueError, "上限"):
+            self.verify(limitMil=10, perLayer={"L2": 10, "L3": 11})
+        with self.assertRaisesRegex(ValueError, "上限"):
+            self.verify(limitMil=10, layers={"L2": {"radiusMil": 10, "proposedAfterMil": 11}})
+        with self.assertRaisesRegex(ValueError, "超出支持范围"):
+            self.verify(layer="L2", radiusMil=10, limitMil="1e1000000")
+
+    def test_baseline_nfp_pad_and_bridge(self):
+        self.adj = None
+        nfp = dict(kind="nfp", layer="L2", diameterMil=10)
+        for aux in (dict(padDiameterMil=11), dict(padDiameterMm="0.254" + "0" * 40 + "1"),
+                    dict(bridge=True), dict(bridge=1), dict(bridge=None)):
+            with self.subTest(aux=aux), self.assertRaises(ValueError):
+                self.verify(**nfp, **aux)
+        self.verify(**nfp, padDiameterMm="0.254", beforeMil=0, bridge=False)
+        for geometry in (dict(bridge=True, layers={"L2": {"diameterMil": 10}}),
+                         dict(kind="nfp", bridge=True, layers={"L2": 10}),
+                         dict(padDiameterMil=11, nfp={"L2": 10}),
+                         dict(radiusMil=10, padDiameterMil=8),
+                         dict(padDiameterGridMil=8, layers={"L2": {"radiusMil": 10}})):
+            with self.subTest(geometry=geometry), self.assertRaises(ValueError):
+                self.verify(**geometry)
+
+    def test_nfp_proposal_bounds(self):
+        nfp = dict(kind="nfp", layer="L2", diameterMil=10, padDiameterMil=10)
+        for adj in (None, dict(kind="nfp", layer="L2", afterMil=10)):
+            self.adj = adj
+            for proposal in (dict(proposedMil=9.99), dict(proposedMil=10, proposedAfterMil=9.99),
+                             dict(proposedMil=9.99, proposedMm="0.254"),
+                             dict(proposedAfterMm="0.253" + "9" * 80, proposedAfterMil=10)):
+                with self.subTest(adj=adj, proposal=proposal), self.assertRaisesRegex(ValueError, "小于 Pad 外径"):
+                    self.verify(**nfp, **proposal)
+            with self.subTest(adj=adj):
+                self.verify(**nfp, proposedMil=10)
+                self.verify(**nfp, beforeMil=0, proposedMil=10, proposedAfterMm="0.254", limitMil=10)
+
+    def test_nfp_inherited_proposal_bounds(self):
+        for adj in (None, dict(kind="nfp", layer="L2", afterMil=10)):
+            self.adj = adj
+            for outer, inner in (
+                (dict(padDiameterMm="0.254"), dict(proposedMil=9.99)),
+                (dict(padDiameterMm="0.254"), dict(padDiameterMil=9, proposedAfterMil=9.99)),
+                (dict(proposedMil=9.99), dict(padDiameterMm="0.254", proposedMil=10)),
+            ):
+                with self.subTest(adj=adj, outer=outer, inner=inner), self.assertRaisesRegex(
+                    ValueError, "小于 Pad 外径"
+                ):
+                    self.verify(**outer, layers={"L2": dict(diameterMil=10, **inner)})
+            for outer, inner in (
+                (dict(limitMm="0.254"), dict(limitMil=11, proposedAfterMil=10.01)),
+                (dict(proposedMil=10.01), dict(limitMm="0.254", proposedMil=10)),
+            ):
+                with self.subTest(adj=adj, outer=outer, inner=inner), self.assertRaisesRegex(ValueError, "上限"):
+                    self.verify(**outer, layers={"L2": dict(diameterMil=10, **inner)})
+            with self.subTest(adj=adj):
+                self.verify(padDiameterMm="0.254", limitMm="0.254",
+                            layers={"L2": dict(diameterMil=10, proposedMil=10)})
+
+    def test_nfp_declared_bounds(self):
+        self.adj = dict(kind="nfp", layer="L2", unit="mil", beforeMil=0, padDiameterMil=10,
+                        proposedMil=10, afterMil=10, limitMil=10, gapMil=4)
+        for bounds in ({}, dict(padDiameterMil=9, limitMil=11)):
+            nfp = dict(kind="nfp", layer="L2", diameterMil=10, **bounds)
+            for field, value, error in (("proposedMil", 9.99, "小于 Pad 外径"),
+                                        ("proposedAfterMil", 10.01, "上限"), ("beforeMil", 10.01, "上限")):
+                with self.subTest(bounds=bounds, field=field), self.assertRaisesRegex(ValueError, error):
+                    self.verify(**nfp, **{field: value})
+            self.verify(**nfp, proposedMil=10, proposedAfterMil=10, beforeMil=0)
+
+    def test_nfp_declared_bounds_across_units_and_containers(self):
+        self.adj = dict(kind="nfp", layer="L2", unit="mm", afterMil=0.25, padDiameterMil=0.25, limitMil=0.254)
+        layers = {"L2": dict(diameterMm=0.25, proposedMil=10, proposedAfterMm=0.25, beforeMil=0)}
+        self.verify(proposedMil=10, geometry=dict(proposedAfterMm=0.25, layers=layers))
+        with self.assertRaisesRegex(ValueError, "小于 Pad 外径"):
+            self.verify(proposedMm="0.24" + "9" * 120, geometry=dict(proposedMm=0.25, layers=layers))
+        for key in ("proposedAfterMil", "beforeMil"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "上限"):
+                self.verify(geometry=dict(layers=layers, **{key: "10." + "0" * 120 + "1"}))
+
+    def test_joint_declared_limits_by_layer(self):
+        self.adj = dict(kind="antiPad", perLayer=[
+            dict(layer="L2", afterMil=10, limitMil=10),
+            dict(layer="L3", unit="mm", afterMil=0.30, limitMil=0.3048),
+        ])
+        l2 = dict(layer="L2", radiusMil=10, proposedAfterMm=0.254)
+        l3 = dict(layer="L3", radiusMm=0.30, proposedMil=12)
+        self.verify(perLayer=[l3, l2])
+        for rows in ([l3, dict(l2, proposedMil=10.01)], [dict(l3, proposedAfterMil=12.01), l2]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "上限"):
+                self.verify(perLayer=rows)
+        with self.assertRaisesRegex(ValueError, "上限"):
+            self.verify(proposedMil=10.01, layers={"L3": dict(radiusMm=0.30), "L2": 10})
+
+    def test_single_package_bridge_and_signature(self):
+        sig = "antiPad:l2=0.254mm:b0"
+        self.adj = dict(kind="antiPad", layer="L2", afterMil=10, bridge=False, geometrySignature=sig)
+        self.verify(layer="L2", radiusMil=10, bridge=False, geometrySignature=sig)
+        for markers in (dict(bridge=True), dict(geometrySignature="antiPad:l2=0.254mm:b1"),
+                        dict(geometrySignature=" "), dict(geometrySignature=1)):
+            with self.subTest(markers=markers), self.assertRaises(ValueError):
+                self.verify(layer="L2", radiusMil=10, **markers)
+            with self.subTest(nested=markers), self.assertRaises(ValueError):
+                self.verify(layers={"L2": dict(radiusMm="0.254", **markers)})
+        with self.assertRaises(ValueError):
+            self.verify(bridge=True, layers={"L2": {"radiusMil": 10, "bridge": False}})
+        self.adj["geometrySignature"] = "antiPad:l2=0.254mm:b1"
+        with self.assertRaises(ValueError):
+            self.verify(layer="L2", radiusMil=10)
+
+    def test_joint_package_bridge_and_signature(self):
+        sig = "antiPad[l2=0.254mm:b0,l3=0.2794mm:b1]"
+        l2 = dict(layer="L2", radiusMil=10, bridge=False, geometrySignature="antiPad:l2=0.254mm:b0")
+        l3 = dict(layer=" l3 ", radiusMm="0.2794", bridge=True, geometrySignature="antiPad:l3=0.2794mm:b1")
+        self.adj["perLayer"][1]["bridge"] = True
+        self.adj["geometrySignature"] = sig
+        self.verify(perLayer=[l3, l2], geometrySignature=sig)
+        self.verify(layers={"L2": 10, "L3": 11})
+        for bad in (dict(l3, bridge=False), dict(l3, geometrySignature=l2["geometrySignature"]),
+                    dict(l3, geometrySignature="antiPad:l3=0.2794mm:b0")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.verify(perLayer=[l2, bad], geometrySignature=sig)
+        with self.assertRaises(ValueError):
+            self.verify(perLayer=[l2, l3], geometrySignature=sig.replace("b1", "b0"))
+        with self.assertRaises(ValueError):
+            self.verify(adjustment=dict(perLayer=[l2, l3], geometrySignature=l2["geometrySignature"]))
+        self.adj["perLayer"][1]["geometrySignature"] = l2["geometrySignature"]
+        with self.assertRaises(ValueError):
+            self.verify(perLayer=[l2, l3], geometrySignature=sig)
+
+    def test_extreme_package_exponent_has_bounded_error(self):
+        for adj in (self.adj, None):
+            with self.subTest(adj=adj):
+                self.adj = adj
+                with self.assertRaises(ValueError) as error:
+                    self.verify(layers={"L2": {"radiusMm": "1e1000000"}, "L3": 11})
+                self.assertIn("L2", str(error.exception))
+                self.assertLess(len(str(error.exception)), 200)
+
+    def test_kind_and_unit_conflicts_at_every_level(self):
+        for geometry in (
+            dict(kind="nfp", antiPad={"L2": 10, "L3": 11}),
+            dict(antiPad={"L2": {"diameterMil": 10}, "L3": 11}),
+            dict(layers={"L2": {"kind": "nfp", "radiusMil": 10}, "L3": 11}),
+            dict(geometry={"adjustment": {"kind": "nfp", "perLayer": {"L2": 10, "L3": 11}}}),
+            dict(nfp={"L2": 10, "L3": 11}),
+        ):
+            with self.subTest(geometry=geometry), self.assertRaisesRegex(ValueError, "类型冲突"):
+                self.verify(**geometry)
+        for geometry in (
+            dict(unit="mm", geometry={"unit": "mil", "layers": {"L2": 10, "L3": 11}}),
+            dict(layers={"unit": "mm", "L2": {"afterMil": 0.254}, "L3": 0.2794}),
+            dict(layers={"L2": {"unit": "mil", "radiusMm": 0.254}, "L3": 11}),
+        ):
+            with self.subTest(geometry=geometry), self.assertRaisesRegex(ValueError, "单位冲突"):
+                self.verify(**geometry)
+        self.verify(kind="antiPad", geometry={"unit": "MM", "antiPad": {
+            "L2": {"radiusMm": "0.254"}, "L3": {"afterMm": "0.2794"},
+        }})
+
+    def test_duplicate_normalized_layers_with_inferred_kind(self):
+        for geometry in (
+            dict(perLayer=[{"layer": "L2", "radiusMil": 10}, {"layer": " l2 ", "afterMil": 10},
+                           {"layer": "L3", "radiusMil": 11}]),
+            dict(layers={"L2": 10, " l2 ": 10, "L3": 11}),
+            dict(antiPad={"L2": 10, " l2 ": 10, "L3": 11}),
+            dict(layers={"L2": 10, "L3": 11}, adjustment={"layer": " l2 ", "afterMil": 10}),
+        ):
+            with self.subTest(geometry=geometry), self.assertRaisesRegex(ValueError, "重复声明"):
+                self.verify(**geometry)
+
+    def test_duplicate_json_keys_in_either_file(self):
+        for raw in (
+            b'{"synthetic":true,"layers":{"L2":99,"L2":10,"L3":11}}',
+            b'{"synthetic":false,"synthetic":true}',
+            b'{"synthetic":true,"case":[{"x":1,"x":2}]}',
+        ):
+            for bad in (self.entry, self.paired):
+                self.entry.read_bytes.return_value = self.paired.read_bytes.return_value = b'{"synthetic":true}'
+                bad.read_bytes.return_value = raw
+                with self.subTest(raw=raw, entry=bad is self.entry), self.assertRaisesRegex(
+                    ValueError, "合成包 JSON 含重复键"
+                ):
+                    optimizer._manifest(self.entry, "mock")
+
+    def test_invalid_sizes_cannot_be_stubs(self):
+        with self.assertRaisesRegex(ValueError, "布尔值"):
+            self.verify(layers={"L2": True, "L3": False})
+        for bad in (True, False, None, [], {}, 0, -1, "NaN", "Infinity", "bad", float("inf")):
+            for geometry in (dict(layers={"L2": bad, "L3": 11}), dict(radiusMil=bad)):
+                with self.subTest(geometry=geometry), self.assertRaises(ValueError):
+                    self.verify(**geometry)
+        self.entry.read_bytes.return_value = b'{"synthetic":true,"radiusMil":1}'
+        self.paired.read_bytes.return_value = b'{"synthetic":true,"radiusMil":true}'
+        with self.assertRaisesRegex(ValueError, "布尔值"):
+            optimizer._verify_package_adjustment(self.entry, "mock", dict(layer="L2", afterMil=1))
+
+    def test_empty_or_malformed_geometry_cannot_be_stubs(self):
+        self.verify(case="stub")
+        for key in ("layers", "perLayer", "antiPad", "nfp", "adjustment", "adjustments", "geometry"):
+            for bad in ({}, [], None, True, "unknown", [None], [{"layer": "L2"}], {"unit": "mil"}):
+                with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                    self.verify(**{key: bad})
+        for geometry in (
+            dict(layer="L2"), dict(kind="antiPad"), dict(unit="mm"),
+            dict(layers={"L2": 10, "L3": 11}, geometry={}),
+            dict(layers={"L2": 10, "L3": 11, "L4": {"kind": "antiPad"}}),
+            dict(layers={"L2": 10, "L3": 11}, perLayer=[{"afterMil": 10}]),
+            dict(layers={"L2": 10, "L3": 11}, kind=None),
+            dict(layers={"L2": 10, "L3": 11}, unit=None),
+            dict(layers={"L2": 10, "L3": {"layer": "", "afterMil": 11}}),
+            dict(geometry={"layers": {"L2": 10, "L3": 11}, "L4": 12}),
+        ):
+            with self.subTest(geometry=geometry), self.assertRaises(ValueError):
+                self.verify(**geometry)
 
 
 class OptimizerTests(unittest.TestCase):
@@ -168,14 +473,186 @@ class OptimizerTests(unittest.TestCase):
         row = {k: change.pop(k) for k in ("layer", "beforeMil", "afterMil", "gapMil", "limitMil")}
         row.update(netChanged=True, validated=True, readback="本层回读通过")
         change.pop("bridge", None)
-        change["perLayer"] = [row, dict(row, layer="L3", afterMil=8.375)]
+        change["perLayer"] = [row, dict(row, layer="L3", proposedMil=8.375, afterMil=8.5)]
+        entry = Path(change["entry"])
+        model = json.loads(entry.read_bytes())
+        paired = {k: v for k, v in model.items() if k != "layer"}
+        paired["layers"] = {"L2": {"radiusMil": row["afterMil"]}, "L3": {"radiusMil": 8.5}}
+        for path in (entry, entry.with_suffix(".aedb") / "edb.def"):
+            lab.write_json(path, paired)
         self.start_candidate()
         self.tick()
         self.client.jobs[2]["status"] = "SUCCEEDED"
         self.tick()
         last = self.current()["rounds"][-1]
         self.assertEqual((last["version"], self.current()["used"]), (change["version"], 1))
-        self.assertEqual([p["afterMil"] for p in last["adjustment"]["perLayer"]], [row["afterMil"], 8.375])
+        self.assertEqual([p["proposedMil"] for p in last["adjustment"]["perLayer"]], [row["afterMil"], 8.375])
+        self.assertEqual([p["afterMil"] for p in last["adjustment"]["perLayer"]], [7.0, 8.5])
+        # 7 mil = 0.1778 mm, 8.5 mil = 0.2159 mm
+        self.assertEqual(last["adjustment"]["geometrySignature"], "antiPad[l2=0.1778mm:b0,l3=0.2159mm:b0]")
+
+    def test_authorize_rejects_quantized_collision_and_off_grid_readback(self):
+        first = self.plan["candidates"][0]
+        entry1 = Path(first["entry"])
+        model1 = json.loads(entry1.read_bytes())
+        entry2 = lab.project(entry1.parent.parent / "R3", dict(model1, version="R3", radiusMil=10.30))
+        # 非网格实测回读 11.953 直接授权必须被拒绝
+        with self.assertRaisesRegex(ValueError, "实测回读尺寸 11.953mil 与工程步进量化目标 12mil 不一致"):
+            optimizer.authorize(self.root, self.ident, self.revision,
+                                dict(self.plan, candidates=[dict(first, afterMil=11.953, limitMil=12)]))
+        c1 = dict(first, proposedMil=10.26, afterMil=10.5, limitMil=12, detail="连续提议 10.26")
+        c2 = dict(first, version="R3", entry=str(entry2), proposedMil=10.30, afterMil=10.5, limitMil=12, detail="连续提议 10.30")
+        with self.assertRaisesRegex(ValueError, "量化后几何签名.*重复"):
+            optimizer.authorize(self.root, self.ident, self.revision, dict(self.plan, candidates=[c1, c2]))
+        # 联合开窗层序不同但量化后签名相同也应被拦截
+        r_a = dict(layer="L2", beforeMil=6, proposedMil=10.26, afterMil=10.5, limitMil=12, gapMil=4, netChanged=True, validated=True, readback="L2 回读")
+        r_b = dict(layer="L3", beforeMil=6, proposedMil=10.8, afterMil=11.0, limitMil=12, gapMil=4, netChanged=True, validated=True, readback="L3 回读")
+        p1 = dict(version="R2", entry=first["entry"], baseVersion="R1", kind="antiPad",
+                  netChanged=True, validated=True, readback="联合回读 1", detail="联合 1", perLayer=[r_a, r_b])
+        p2 = dict(version="R3", entry=str(entry2), baseVersion="R1", kind="antiPad",
+                  netChanged=True, validated=True, readback="联合回读 2", detail="联合 2",
+                  perLayer=[dict(r_b, proposedMil=11.2, afterMil=11.0), dict(r_a, proposedMil=10.30, afterMil=10.5)])
+        with self.assertRaisesRegex(ValueError, "量化后几何签名.*重复"):
+            optimizer.authorize(self.root, self.ident, self.revision, dict(self.plan, candidates=[p1, p2]))
+
+    def test_authorize_binds_mock_package_geometry_to_declared_after_mil(self):
+        first = self.plan["candidates"][0]
+        entry = Path(first["entry"])
+        model = json.loads(entry.read_bytes())
+        # 包内 L2 radiusMil=11.953，申报 proposedMil=11.953, afterMil=12 -> 必须拒绝
+        for path in (entry, entry.with_suffix(".aedb") / "edb.def"):
+            lab.write_json(path, dict(model, radiusMil=11.953))
+        bad_change = dict(first, proposedMil=11.953, afterMil=12, limitMil=12)
+        with self.assertRaisesRegex(ValueError, "实际尺寸 11.953mil.*申报回读 12mil 不一致"):
+            optimizer.authorize(self.root, self.ident, self.revision, dict(self.plan, candidates=[bad_change]))
+
+        # 包内 L2 radiusMil=12 与申报 proposedMil=11.953, afterMil=12 一致 -> 通过
+        for path in (entry, entry.with_suffix(".aedb") / "edb.def"):
+            lab.write_json(path, dict(model, radiusMil=12))
+        row = optimizer.authorize(self.root, self.ident, self.revision, dict(self.plan, candidates=[bad_change]))
+        self.assertEqual(row["state"], "ready")
+
+        # 联合开窗包内任一层不符 -> 拒绝
+        joint_entry = lab.project(
+            entry.parent.parent / "R3",
+            dict(synthetic=True, label="A", version="R3", layers={"L2": {"radiusMil": 10}, "L3": {"radiusMil": 10.9}}),
+        )
+        joint_change = dict(
+            version="R3",
+            entry=str(joint_entry),
+            baseVersion="R1",
+            kind="antiPad",
+            netChanged=True,
+            validated=True,
+            readback="联合回读",
+            detail="联合开窗包内校验",
+            perLayer=[
+                dict(layer="L2", beforeMil=8, afterMil=10, limitMil=12, gapMil=4, netChanged=True, validated=True, readback="L2 回读"),
+                dict(layer="L3", beforeMil=8, proposedMil=10.9, afterMil=11, limitMil=12, gapMil=4, netChanged=True, validated=True, readback="L3 回读"),
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "包内层 l3 实际尺寸 10.9mil.*申报回读 11mil 不一致"):
+            optimizer.authorize(self.root, self.ident, self.revision, dict(self.plan, candidates=[joint_change]))
+
+        # 最小占位合成包（不含任何几何字段）保持向后兼容
+        optimizer.stop(self.root, self.ident, row["runId"], "结束前一个授权以测占位包")
+        stub_entry = lab.project(entry.parent.parent / "R4", dict(synthetic=True, label="A", version="R4", case="stub"))
+        stub_change = dict(first, version="R4", entry=str(stub_entry), afterMil=9, limitMil=12)
+        new_rev = self.wb.read()["caseVersions"][self.ident]
+        stub_row = optimizer.authorize(self.root, self.ident, new_rev, dict(self.plan, candidates=[stub_change]))
+        self.assertEqual(stub_row["state"], "ready")
+
+    def test_authorize_rejects_extra_missing_duplicate_layers_and_mapping_unit_mismatch(self):
+        first = self.plan["candidates"][0]
+        entry = Path(first["entry"])
+        joint_base = dict(
+            version="R3",
+            baseVersion="R1",
+            kind="antiPad",
+            netChanged=True,
+            validated=True,
+            readback="联合回读",
+            detail="联合开窗逐层绑定",
+            perLayer=[
+                dict(layer="L2", beforeMil=8, afterMil=10, limitMil=12, gapMil=4, netChanged=True, validated=True, readback="L2 回读"),
+                dict(layer="L3", beforeMil=8, afterMil=11, limitMil=12, gapMil=4, netChanged=True, validated=True, readback="L3 回读"),
+            ],
+        )
+        cases_bad = [
+            ("extra_layer", dict(synthetic=True, label="A", version="R3", layers={"L2": 10, "L4": 99}), "不在申报层集合"),
+            ("mapping_unit_mm", dict(synthetic=True, label="A", version="R3", layers={"unit": "mm", "L2": 10, "L3": 11}), "10mm.*10mil"),
+            ("duplicate_layer", dict(synthetic=True, label="A", version="R3", perLayer=[
+                {"layer": "L2", "radiusMil": 10}, {"layer": "L2", "radiusMil": 10},
+            ]), "重复声明"),
+            ("missing_layer", dict(synthetic=True, label="A", version="R3", layers={"L2": 10}), "缺少申报层"),
+            ("unit_conflict", dict(synthetic=True, label="A", version="R3", layers={
+                "unit": "mm", "L2": {"unit": "mil", "radiusMil": 10}, "L3": {"radiusMil": 11},
+            }), "单位冲突"),
+        ]
+        for idx, (tag, payload, pattern) in enumerate(cases_bad, start=10):
+            pkg = lab.project(entry.parent.parent / f"R{idx}", payload)
+            cand = dict(joint_base, version=f"R{idx}", entry=str(pkg))
+            with self.subTest(case=tag), self.assertRaisesRegex(ValueError, pattern):
+                optimizer.authorize(self.root, self.ident, self.revision, dict(self.plan, candidates=[cand]))
+
+    def test_authorize_rejects_high_precision_decimal_near_miss_in_json(self):
+        first = self.plan["candidates"][0]
+        entry = Path(first["entry"])
+        model = json.loads(entry.read_bytes())
+        # JSON 数字 11.9999999999999999（默认 json.loads 会转成 float64 的 12.0）必须被 Decimal 拒绝
+        raw_num_json = json.dumps(dict(model, radiusMil="__NUM__")).replace('"__NUM__"', "11.9999999999999999").encode("utf-8")
+        for path in (entry, entry.with_suffix(".aedb") / "edb.def"):
+            path.write_bytes(raw_num_json)
+        decl_12 = dict(first, proposedMil=12, afterMil=12, limitMil=12)
+        with self.assertRaisesRegex(ValueError, "11.9999999999999999mil.*12mil 不一致"):
+            optimizer.authorize(self.root, self.ident, self.revision, dict(self.plan, candidates=[decl_12]))
+
+        # 字符串 "11." + "9"*32（跨单位或同单位）必须被拒绝
+        almost_12 = "11." + "9" * 32
+        for path in (entry, entry.with_suffix(".aedb") / "edb.def"):
+            lab.write_json(path, dict(model, radiusMil=almost_12))
+        with self.assertRaisesRegex(ValueError, "11\\.9{32}mil.*12mil 不一致"):
+            optimizer.authorize(self.root, self.ident, self.revision, dict(self.plan, candidates=[decl_12]))
+
+        # 申报 0.3048 mm（精确等于 12 mil），包内 11.999...9 mil（32 个 9）也必须被跨单位精确比对拒绝
+        with self.assertRaisesRegex(ValueError, "11\\.9{32}mil.*0.3048mm 不一致"):
+            optimizer._verify_package_adjustment(
+                entry, "mock", dict(kind="antiPad", layer="L2", unit="mm", afterMil=0.3048)
+            )
+
+    def test_authorize_enforces_frozen_package_limit(self):
+        first = self.plan["candidates"][0]
+        cap = self.wb.read()["tasks"][self.ident]["frozenValues"]["NFP 最大直径"]
+        change = dict(first, kind="nfp", beforeMil=0, padDiameterMil=10, afterMil=10, limitMil=cap + 1)
+        plan = dict(self.plan, candidates=[change])
+        entry = Path(change["entry"])
+        for proposal in (cap + 0.01, cap):
+            model = dict(synthetic=True, layer="L2", diameterMil=10, proposedAfterMil=proposal)
+            for path in (entry, entry.with_suffix(".aedb") / "edb.def"):
+                lab.write_json(path, model)
+            if proposal > cap:
+                with self.assertRaisesRegex(ValueError, "包内.*proposedAfterMil.*上限"):
+                    optimizer.authorize(self.root, self.ident, self.revision, plan)
+            else:
+                self.assertEqual(optimizer.authorize(self.root, self.ident, self.revision, plan)["state"], "ready")
+
+    def test_authorize_rejects_new_nfp_missing_pad_diameter(self):
+        import base64
+        from xml.etree import ElementTree as ET
+        xml_root = ET.fromstring(config_xml())
+        xml_root.find("geometry/nfp").set("enabled", "true")
+        xml_root.find("geometry/nfp").set("maxDiameterMil", "12")
+        upload = act(self.wb, "upload", filename="config.xml", data=base64.b64encode(ET.tostring(xml_root, encoding="utf-8")).decode())
+        act(self.wb, "freeze", hash=upload["config"]["hash"])
+        new_rev = self.wb.read()["caseVersions"][self.ident]
+        first = self.plan["candidates"][0]
+        entry = Path(first["entry"])
+        for path in (entry, entry.with_suffix(".aedb") / "edb.def"):
+            lab.write_json(path, dict(synthetic=True, label="A", version="R2", diameterMil=11))
+        nfp_cand = dict(first, kind="nfp", beforeMil=0, afterMil=11, limitMil=12, gapMil=4)
+        nfp_cand.pop("bridge", None)
+        with self.assertRaisesRegex(ValueError, "padDiameterMil"):
+            optimizer.authorize(self.root, self.ident, new_rev, dict(self.plan, candidates=[nfp_cand]))
 
     def test_identities_stale_revision_and_replays(self):
         body = self.grant()

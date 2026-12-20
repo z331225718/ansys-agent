@@ -64,7 +64,11 @@ def _config_hint(t, config):
                 "config.xml，也可请工程师在网页导入已有文件，核实后再补缺项。")
     if not config.get("ready"):
         return "请先核对当前 XML 的预检错误。"
-    return "当前 XML 已通过预检，配置确认由工程师完成。"
+    hint = "当前 XML 已通过预检，配置确认由工程师完成。"
+    warnings = [str(w).strip() for w in (config.get("warnings") or []) if str(w).strip()]
+    if warnings:
+        hint += " 非阻断提示：" + "；".join(warnings)
+    return hint
 
 
 def summary(state):

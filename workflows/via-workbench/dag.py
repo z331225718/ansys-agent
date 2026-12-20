@@ -52,6 +52,20 @@ def _config_position(task, config):
     return 2, "waiting", "预检通过，等待工程师确认配置快照。"
 
 
+def _fmt_mil(value):
+    return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+
+
+def _norm_unit(value):
+    if isinstance(value, str):
+        key = value.strip().lower()
+        if key == "mm":
+            return "mm"
+        if key in ("mil", "mils"):
+            return "mil"
+    return "mil"
+
+
 def direction_context(task):
     """按当前作业和本轮回读显示方向，不把上次评分前的建议当作派发依据。"""
     phase = task["phase"]
@@ -68,7 +82,8 @@ def direction_context(task):
         parts = change.get("perLayer") or [change]
         if label and all(k in part for part in parts for k in ("layer", "beforeMil", "afterMil")):
             context["geometry"] = " / ".join(
-                f"{part['layer']} · {label} {part['beforeMil']} → {part['afterMil']} mil"
+                f"{part['layer']} · {label} {_fmt_mil(part['beforeMil'])} → {_fmt_mil(part['afterMil'])} "
+                f"{_norm_unit(part.get('unit') if part.get('unit') is not None else change.get('unit', 'mil'))}"
                 + (" · 加桥" if part.get("bridge") else "") for part in parts)
     elif phase != 5 and task.get("direction"):
         # 旧任务共用 direction 保存上轮建议和手动输入；仅展示本周期明确指定的方向。
