@@ -7,10 +7,13 @@ window.__ModuleLoader__.load({
     const id = "via-workbench";
     const title = "过孔优化";
     const api = "/api/hfss-via";
-    const shellVersion = "2.1.15";
+    const shellVersion = "2.1.16";
+    const TASK_CHAT_SLOT = "via.task.conversation";
+    const SPLIT_KEY = "hfss-via:split-pct";
 
-    const hostApi = { sidebarRight: null, sessions: null, uiWorkspace: null };
+    const hostApi = { sidebarRight: null, sessions: null, uiWorkspace: null, layout: null };
     const hostListeners = new Set();
+    const inFlightSessions = new Map();
     function notifyHost() { for (const fn of hostListeners) fn(); }
     function useHostApi() {
       const [, bump] = React.useReducer(n => n + 1, 0);
@@ -19,6 +22,17 @@ window.__ModuleLoader__.load({
         return () => hostListeners.delete(bump);
       }, []);
       return hostApi;
+    }
+
+    function readSplitPct() {
+      try {
+        const v = Number(window.localStorage.getItem(SPLIT_KEY));
+        if (Number.isFinite(v) && v >= 35 && v <= 78) return v;
+      } catch { /* ignore */ }
+      return 60;
+    }
+    function saveSplitPct(v) {
+      try { window.localStorage.setItem(SPLIT_KEY, String(Math.round(v))); } catch { /* ignore */ }
     }
 
     async function fetchTaskSession(query) {
@@ -39,42 +53,94 @@ window.__ModuleLoader__.load({
       return res.json();
     }
 
-    async function openTaskChat({ taskId, taskName, cwd, prompt, send }) {
-      const { sessions, uiWorkspace, sidebarRight } = hostApi;
-      if (!sessions?.create || !uiWorkspace?.openSession) {
-        throw new Error("当前 DSH 环境不支持直接打开任务专属对话");
-      }
+    async function ensureTaskSession({ taskId, taskName, cwd }) {
+      const { sessions } = hostApi;
+      if (!sessions?.create) throw new Error("当前 DSH 环境不支持创建任务专属对话");
       if (typeof taskId !== "string" || !/^[0-9a-f]{14}$/.test(taskId)) {
         throw new Error("任务编号无效");
       }
-      let sessionId = null;
-      try {
-        const saved = await fetchTaskSession("taskId=" + encodeURIComponent(taskId));
-        if (saved?.sessionId) {
-          let byId = sessions.list?.getSnapshot?.()?.byId;
-          if (!byId || !(saved.sessionId in byId)) {
-            await sessions.refresh?.().catch(() => {});
-            byId = sessions.list?.getSnapshot?.()?.byId;
-          }
-          if (!byId || saved.sessionId in byId) sessionId = saved.sessionId;
-        }
-      } catch { /* fall through and create a fresh session */ }
-
-      const label = taskName ? "过孔 · " + taskName : "过孔任务 " + taskId;
-      if (!sessionId) {
+      if (inFlightSessions.has(taskId)) return inFlightSessions.get(taskId);
+      const work = (async () => {
+        let sessionId = null;
         try {
-          sessionId = await sessions.create(cwd ? { cwd } : {});
-        } catch {
-          sessionId = await sessions.create({});
+          const saved = await fetchTaskSession("taskId=" + encodeURIComponent(taskId));
+          if (saved?.sessionId) {
+            let byId = sessions.list?.getSnapshot?.()?.byId;
+            if (!byId || !(saved.sessionId in byId)) {
+              await sessions.refresh?.().catch(() => {});
+              byId = sessions.list?.getSnapshot?.()?.byId;
+            }
+            if (!byId || saved.sessionId in byId) sessionId = saved.sessionId;
+          }
+        } catch { /* fall through and create a fresh session */ }
+
+        const label = taskName ? "过孔 · " + taskName : "过孔任务 " + taskId;
+        if (!sessionId) {
+          try {
+            sessionId = await sessions.create(cwd ? { cwd } : {});
+          } catch {
+            sessionId = await sessions.create({});
+          }
+          await saveTaskSession(taskId, sessionId, taskName);
+          if (typeof sessions.using === "function") {
+            sessions.using(sessionId, { source: "via-workbench", connection: false }, async ref => {
+              await ref.binding?.session?.rename?.(label);
+            }).catch(() => {});
+          }
         }
-        await saveTaskSession(taskId, sessionId, taskName);
-        if (typeof sessions.using === "function") {
-          sessions.using(sessionId, { source: "via-workbench", connection: false }, async ref => {
-            await ref.binding?.session?.rename?.(label);
+        return sessionId;
+      })();
+      inFlightSessions.set(taskId, work);
+      try {
+        return await work;
+      } finally {
+        if (inFlightSessions.get(taskId) === work) inFlightSessions.delete(taskId);
+      }
+    }
+
+    async function deliverPrompt(sessionId, prompt, send) {
+      const { sessions } = hostApi;
+      if (!sessions || typeof prompt !== "string" || !prompt.trim() || prompt.length > 8192) return false;
+      const clean = prompt.trim();
+      let sent = false;
+      if (send && typeof sessions.using === "function") {
+        await sessions.using(sessionId, { source: "via-workbench", facets: { conversation: true } }, async ref => {
+          const conv = ref.binding?.ctx?.get?.("conversation");
+          if (typeof conv?.send === "function") {
+            await conv.send(clean);
+            sent = true;
+          } else if (typeof ref.binding?.session?.prompt === "function") {
+            const r = await ref.binding.session.prompt([{ type: "text", text: clean }], "queue");
+            if (r?.ok === false) throw new Error(r.error?.message || "发送消息失败");
+            sent = true;
+          } else if (conv?.input?.requestDraftInitialization) {
+            conv.input.requestDraftInitialization(ref.binding, { prompt: clean, whenDraftExists: "append" });
+          }
+        });
+      } else {
+        const tryDraft = () => {
+          const b = sessions.binding?.(sessionId);
+          return b?.ctx?.get?.("conversation")?.input?.requestDraftInitialization?.(
+            b, { prompt: clean, whenDraftExists: "append" }
+          );
+        };
+        if (tryDraft() !== "applied" && typeof sessions.using === "function") {
+          await sessions.using(sessionId, { source: "via-workbench", connection: false }, async ref => {
+            ref.binding?.ctx?.get?.("conversation")?.input?.requestDraftInitialization?.(
+              ref.binding, { prompt: clean, whenDraftExists: "append" }
+            );
           }).catch(() => {});
         }
       }
+      return sent;
+    }
 
+    async function openTaskChatExternal({ taskId, taskName, cwd, prompt, send }) {
+      const { uiWorkspace, sidebarRight } = hostApi;
+      if (!uiWorkspace?.openSession) {
+        throw new Error("当前 DSH 环境不支持切换任务专属对话");
+      }
+      const sessionId = await ensureTaskSession({ taskId, taskName, cwd });
       remember("hfss-via:view:chat:" + sessionId, "task/" + taskId);
       uiWorkspace.openSession(sessionId);
       const dock = () => {
@@ -85,40 +151,7 @@ window.__ModuleLoader__.load({
         setTimeout(dock, 120);
         setTimeout(dock, 380);
       }
-
-      let sent = false;
-      if (typeof prompt === "string" && prompt.trim() && prompt.length <= 8192) {
-        const clean = prompt.trim();
-        if (send && typeof sessions.using === "function") {
-          await sessions.using(sessionId, { source: "via-workbench", facets: { conversation: true } }, async ref => {
-            const conv = ref.binding?.ctx?.get?.("conversation");
-            if (typeof conv?.send === "function") {
-              await conv.send(clean);
-              sent = true;
-            } else if (typeof ref.binding?.session?.prompt === "function") {
-              const r = await ref.binding.session.prompt([{ type: "text", text: clean }], "queue");
-              if (r?.ok === false) throw new Error(r.error?.message || "发送消息失败");
-              sent = true;
-            } else if (conv?.input?.requestDraftInitialization) {
-              conv.input.requestDraftInitialization(ref.binding, { prompt: clean, whenDraftExists: "append" });
-            }
-          });
-        } else {
-          const tryDraft = () => {
-            const b = sessions.binding?.(sessionId);
-            return b?.ctx?.get?.("conversation")?.input?.requestDraftInitialization?.(
-              b, { prompt: clean, whenDraftExists: "append" }
-            );
-          };
-          if (tryDraft() !== "applied" && typeof sessions.using === "function") {
-            await sessions.using(sessionId, { source: "via-workbench", connection: false }, async ref => {
-              ref.binding?.ctx?.get?.("conversation")?.input?.requestDraftInitialization?.(
-                ref.binding, { prompt: clean, whenDraftExists: "append" }
-              );
-            }).catch(() => {});
-          }
-        }
-      }
+      const sent = await deliverPrompt(sessionId, prompt, send);
       return { ok: true, sessionId, sent };
     }
 
@@ -138,11 +171,36 @@ window.__ModuleLoader__.load({
       color: "inherit", border: "1px solid #81949d52", borderRadius: 7, cursor: "pointer",
       padding: "4px 9px", fontSize: 12, whiteSpace: "nowrap"
     };
+    const activeActionStyle = {
+      ...actionStyle, borderColor: "#087c7288", background: "#087c7216", color: "#087c72"
+    };
     function OpenInChat({ openWorkbench }) {
       return h("button", {
         type: "button", style: actionStyle, title: "在当前对话右侧打开过孔优化工作台",
         "aria-label": "打开过孔优化工作台", onClick: openWorkbench
       }, h(ViaIcon), title);
+    }
+
+    // Embedded native DSH conversation panel hosted in the right pane of the workstation.
+    function FixedChatConversationView(props) {
+      return props.renderSlot("conversation.session", { view: "chat" });
+    }
+    function TaskConversationPanel({
+      sessionId, useSession, useConversation, useSessions, renderFactorySlot, openWorkspace
+    }) {
+      const session = useSession(value => value);
+      const conversation = useConversation(value => value);
+      const active = Boolean(conversation?.activeTargets?.size > 0)
+        || Boolean(session && !session.blank && !session.awaitingFirstTurn)
+        || Boolean(session?.running);
+      const shellPhase = active ? "active" : session?.promptAttempted ? "engaging" : "blank";
+      const summaryBlank = useSessions(state => state?.byId?.[sessionId]?.blank);
+      const settling = shellPhase === "blank" && session?.openState === "loading" && summaryBlank !== true;
+      const hero = shellPhase === "blank" && (session?.openState === "open" || summaryBlank === true);
+      const phase = settling ? "settling" : hero ? "hero" : "active";
+      return renderFactorySlot("conversation.content", {
+        variant: "embedded", phase, hero, onWorkspaceSelected: openWorkspace
+      }, { slots: { views: FixedChatConversationView } });
     }
 
     // Only a display location is restored. The chat key stays in this renderer.
@@ -151,7 +209,7 @@ window.__ModuleLoader__.load({
     function bootStateFor(ref) {
       let state = bootStates.get(ref);
       if (!state) {
-        state = { booted: false, autoRetried: false, timer: null };
+        state = { booted: false, autoRetried: false, timer: null, embedded: null, splitEl: null };
         bootStates.set(ref, state);
       }
       return state;
@@ -166,28 +224,104 @@ window.__ModuleLoader__.load({
       catch { views.set(key, selection); }
     }
 
-    function Workbench({ appendDraft, sessionKey }) {
+    function Workbench({ appendDraft, sessionKey, SessionProvider, renderSlot }) {
       const frame = React.useRef(null);
       const boot = bootStateFor(frame);
       const services = useHostApi();
-      const canTaskChat = Boolean(services.sessions?.create && services.uiWorkspace?.openSession);
+      const isMain = !sessionKey;
+      const canEmbedRight = isMain && Boolean(
+        SessionProvider && renderSlot && services.sessions?.retain && services.sessions?.create
+      );
+      const canTaskChat = canEmbedRight || Boolean(services.sessions?.create && services.uiWorkspace?.openSession);
       const [boundTaskId, setBoundTaskId] = React.useState(null);
+      const [activeTask, setActiveTask] = React.useState(null);
+      const [chatVisible, setChatVisible] = React.useState(true);
+      const [splitPct, setSplitPct] = React.useState(readSplitPct);
+      const [dragging, setDragging] = React.useState(false);
+      const [embedded, setEmbedded] = React.useState(null);
       const [attempt, retry] = React.useReducer(n => n + 1, 0);
       const [status, update] = React.useState(null);
       const [page, showPage] = React.useState(null);
       const [bootFailed, setBootFailed] = React.useState(false);
       const viewKey = "hfss-via:view:" + (sessionKey ? "chat:" + sessionKey : "panel");
+
+      // Entering the dedicated plugin workstation collapses DSH's outer sidebar & rightbar automatically.
+      React.useEffect(() => {
+        if (!isMain || !services.layout) return;
+        try { services.layout.closeRightbar?.(true); } catch { /* ignore */ }
+        try {
+          if (typeof document !== "undefined" && !document.querySelector("[data-sidebar-collapsed]")) {
+            services.layout.toggleSidebar?.();
+          }
+        } catch { /* ignore */ }
+      }, [isMain, services.layout]);
+
+      // Release retained session reference when unmounting.
+      React.useEffect(() => () => {
+        try { boot.embedded?.ref?.release?.(); } catch { /* ignore */ }
+        boot.embedded = null;
+      }, []);
+
+      // Auto-attach the active task's dedicated DSH session to the right pane.
+      async function attachTask(task) {
+        if (!canEmbedRight || !task?.id || !services.sessions?.retain) return null;
+        const current = boot.embedded;
+        if (current && current.taskId === task.id && current.ref) {
+          return current.sessionId;
+        }
+        setEmbedded(prev => ({
+          taskId: task.id, taskName: task.name || "", sessionId: prev?.sessionId || null,
+          ref: prev?.ref || null, loading: true, error: ""
+        }));
+        try {
+          const sessionId = await ensureTaskSession({
+            taskId: task.id, taskName: task.name || "", cwd: task.cwd || ""
+          });
+          if (boot.embedded?.sessionId === sessionId && boot.embedded?.ref) {
+            const next = { taskId: task.id, taskName: task.name || "", sessionId, ref: boot.embedded.ref, loading: false, error: "" };
+            boot.embedded = next;
+            setEmbedded(next);
+            return sessionId;
+          }
+          const nextRef = services.sessions.retain(sessionId, {
+            source: "via-workbench", facets: { conversation: true }
+          });
+          const prevRef = boot.embedded?.ref;
+          const next = { taskId: task.id, taskName: task.name || "", sessionId, ref: nextRef, loading: false, error: "" };
+          boot.embedded = next;
+          setEmbedded(next);
+          if (prevRef && prevRef !== nextRef) {
+            try { prevRef.release(); } catch { /* ignore */ }
+          }
+          return sessionId;
+        } catch (err) {
+          setEmbedded(prev => ({
+            taskId: task.id, taskName: task.name || "", sessionId: prev?.sessionId || null,
+            ref: prev?.ref || null, loading: false, error: err?.message || "无法加载本任务对话"
+          }));
+          return null;
+        }
+      }
+
+      React.useEffect(() => {
+        if (!canEmbedRight || !status?.running || !activeTask?.id) return;
+        attachTask(activeTask);
+      }, [canEmbedRight, status?.running, activeTask?.id]);
+
       function postChatContext(target, bound = boundTaskId) {
         if (!target) return;
+        const effectiveBound = canEmbedRight ? (activeTask?.id || embedded?.taskId || null) : (bound || null);
         try {
           target.postMessage({
             type: "hfss-via-chat-context",
             ready: canTaskChat,
-            inChat: Boolean(sessionKey),
-            boundTaskId: bound || null
+            inChat: Boolean(sessionKey) || (canEmbedRight && chatVisible),
+            embeddedRight: canEmbedRight && chatVisible,
+            boundTaskId: effectiveBound
           }, location.origin);
         } catch { /* ignore disposed iframe */ }
       }
+
       React.useEffect(() => {
         let alive = true;
         if (!sessionKey) { setBoundTaskId(null); return; }
@@ -199,9 +333,11 @@ window.__ModuleLoader__.load({
         }).catch(() => {});
         return () => { alive = false; };
       }, [sessionKey, status?.running]);
+
       React.useEffect(() => {
         postChatContext(frame.current?.contentWindow, boundTaskId);
-      }, [canTaskChat, sessionKey, boundTaskId]);
+      }, [canTaskChat, canEmbedRight, chatVisible, sessionKey, boundTaskId, activeTask?.id, embedded?.taskId]);
+
       function stopBootWatch() {
         if (boot.timer != null && typeof clearTimeout === "function") clearTimeout(boot.timer);
         boot.timer = null;
@@ -252,10 +388,16 @@ window.__ModuleLoader__.load({
             boot.booted = true;
             stopBootWatch();
             setBootFailed(false);
-            const { headline, detail, selection } = event.data;
+            const { headline, detail, selection, task } = event.data;
             if (typeof headline === "string" && typeof detail === "string") {
               remember(viewKey, selection);
               showPage({ viewKey, attempt, headline, detail });
+            }
+            if (task && typeof task.id === "string" && /^[0-9a-f]{14}$/.test(task.id)) {
+              setActiveTask(prev => prev?.id === task.id && prev?.name === task.name && prev?.cwd === task.cwd
+                ? prev : { id: task.id, name: task.name || "", cwd: task.cwd || "" });
+            } else if (selection === "home" || selection?.startsWith("board/")) {
+              setActiveTask(null);
             }
             postChatContext(target, boundTaskId);
             return;
@@ -283,7 +425,16 @@ window.__ModuleLoader__.load({
               target.postMessage({ type: "hfss-via-task-chat-result", requestId, ok: false, error: "当前窗口未在前台" }, location.origin);
               return;
             }
-            openTaskChat({ taskId, taskName, cwd, prompt, send }).then(res => {
+            (async () => {
+              if (canEmbedRight) {
+                setChatVisible(true);
+                const sid = await attachTask({ id: taskId, name: taskName || "", cwd: cwd || "" });
+                if (!sid) throw new Error("无法加载本任务专属对话");
+                const sent = await deliverPrompt(sid, prompt, send);
+                return { ok: true, sessionId: sid, sent };
+              }
+              return openTaskChatExternal({ taskId, taskName, cwd, prompt, send });
+            })().then(res => {
               target.postMessage({ type: "hfss-via-task-chat-result", requestId, ...res }, location.origin);
             }).catch(err => {
               target.postMessage({ type: "hfss-via-task-chat-result", requestId, ok: false, error: err?.message || "无法打开任务对话" }, location.origin);
@@ -306,7 +457,31 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
-      }, [appendDraft, viewKey, attempt, canTaskChat, sessionKey, boundTaskId]);
+      }, [appendDraft, viewKey, attempt, canTaskChat, canEmbedRight, chatVisible, sessionKey, boundTaskId, activeTask, embedded]);
+
+      function startResize(e) {
+        if (!boot.splitEl || e.button !== 0) return;
+        e.preventDefault();
+        const rect = boot.splitEl.getBoundingClientRect();
+        if (!rect.width) return;
+        setDragging(true);
+        const onMove = (ev) => {
+          const pct = Math.max(35, Math.min(78, ((ev.clientX - rect.left) / rect.width) * 100));
+          setSplitPct(pct);
+        };
+        const onUp = (ev) => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          const pct = Math.max(35, Math.min(78, ((ev.clientX - rect.left) / rect.width) * 100));
+          setSplitPct(pct);
+          saveSplitPct(pct);
+          setDragging(false);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      }
 
       function checkBooted() {
         if (boot.booted) return true;
@@ -346,30 +521,123 @@ window.__ModuleLoader__.load({
           h("p", { role: "status" }, status?.error || "正在连接本机工作台…"),
           status?.error && h("button", { type: "button", style: actionStyle, onClick: manualRetry }, "重试"));
       }
-      return h("div", {
-        style: { display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0,
-          height: "100%", width: "100%", flex: 1 }
-      },
-      h("div", {
-        style: { display: "flex", alignItems: "center", gap: 10, fontSize: 12,
-          padding: "6px 12px", borderBottom: "1px solid #81949d44" }
-      },
-      h("span", {
-        title: dag?.detail || "", style: { flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }
-      }, dag?.headline || "本机工作台"),
-      h("button", { type: "button", style: actionStyle, onClick: manualRetry }, "重新连接")),
-      status.hostVersion!==shellVersion&&h("div", {
-        role: "alert", style: { padding: "6px 12px", fontSize: 12, color: "#805200", background: "#fff5dd" }
-      }, "DSH 页面和插件版本不一致，请完全退出 DSH 后重新打开。"),
-      bootFailed&&h("div", {
-        role: "alert", style: { padding: "6px 12px", fontSize: 12, color: "#805200", background: "#fff5dd" }
-      }, "工作台页面脚本未完成加载，请点击右上角「重新连接」或重启 DSH。"),
-      h("iframe", {
-        key: sessionKey, ref: frame, title: "过孔优化工作台", onLoad: onFrameLoad,
+
+      const showRightChat = canEmbedRight && chatVisible;
+      const rightBody = !showRightChat ? null :
+        embedded?.ref
+          ? h("div", {
+              style: { display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0, height: "100%" },
+              "data-via-task-chat": embedded.taskId
+            },
+            h("div", {
+              style: {
+                display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
+                padding: "7px 14px", fontSize: 12, borderBottom: "1px solid #81949d2e",
+                background: "var(--dsh-surface-secondary, #f7fafb)", flexShrink: 0
+              }
+            },
+            h("span", {
+              style: { fontWeight: 600, color: "#087c72", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
+            }, "本任务智能体对话 · " + (embedded.taskName || embedded.taskId)),
+            h("span", { style: { fontSize: 11, color: "#6a7f90", whiteSpace: "nowrap" } }, "已自动绑定 · 免 handoff")),
+            h("div", { style: { display: "flex", flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" } },
+              h(SessionProvider, { key: embedded.sessionId, session: embedded.ref },
+                renderSlot(TASK_CHAT_SLOT, {}))))
+          : h("div", {
+              style: {
+                flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+                padding: 28, textAlign: "center", gap: 10, color: "#5c7082", fontSize: 13, lineHeight: 1.7
+              }
+            },
+            h("strong", { style: { color: "#1b3344", fontSize: 14 } },
+              embedded?.loading ? "正在打开本任务专属对话…" : embedded?.error ? "无法加载对话" : "任务专属智能体对话"),
+            h("p", { style: { margin: 0, maxWidth: 300 } },
+              embedded?.error || (embedded?.loading
+                ? "正在自动绑定当前任务上下文，稍候即可直接对话。"
+                : "在左侧打开或新建任意过孔任务，右侧会自动加载该任务的专属智能体对话，无需手动绑定。")),
+            embedded?.error && activeTask && h("button", {
+              type: "button", style: actionStyle, onClick: () => attachTask(activeTask)
+            }, "重试"));
+
+      const headerItems = [
+        isMain && services.layout?.toggleSidebar && h("button", {
+          type: "button", style: actionStyle, title: "展开或隐藏 DSH 左侧导航",
+          onClick: () => services.layout.toggleSidebar()
+        }, "DSH 导航"),
+        isMain && services.layout?.selectPanel && h("button", {
+          type: "button", style: actionStyle, title: "返回 DSH 主对话页",
+          onClick: () => services.layout.selectPanel(null)
+        }, "返回 DSH"),
+        h("span", {
+          title: dag?.detail || "",
+          style: { flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }
+        }, dag?.headline || "本机工作台"),
+        canEmbedRight && h("button", {
+          type: "button", style: chatVisible ? activeActionStyle : actionStyle,
+          title: chatVisible ? "收起右侧智能体对话" : "展开右侧智能体对话",
+          onClick: () => setChatVisible(v => !v)
+        }, chatVisible ? "收起对话" : "展开对话"),
+        h("button", { type: "button", style: actionStyle, onClick: manualRetry }, "重新连接")
+      ].filter(Boolean);
+
+      const iframeEl = h("iframe", {
+        key: sessionKey || "main", ref: frame, title: "过孔优化工作台", onLoad: onFrameLoad,
         "data-via-selection": recall(viewKey),
         src: api + "/ui/?agent=dsh&shell=" + shellVersion + "&retry=" + attempt + (appendDraft ? "&draft=1" : ""),
-        style: { border: 0, width: "100%", minHeight: 0, flex: 1, background: "#f3f6f8" }
-      }));
+        style: {
+          border: 0, width: "100%", minHeight: 0, flex: 1, background: "#f3f6f8",
+          pointerEvents: dragging ? "none" : "auto"
+        }
+      });
+
+      const bodyEl = !showRightChat ? iframeEl : h("div", {
+        ref: el => { boot.splitEl = el; },
+        style: {
+          display: "flex", flex: 1, minWidth: 0, minHeight: 0, width: "100%", overflow: "hidden"
+        }
+      },
+      h("div", {
+        style: {
+          display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0,
+          flex: `0 0 ${splitPct}%`, width: `${splitPct}%`
+        }
+      }, iframeEl),
+      h("div", {
+        role: "separator", "aria-orientation": "vertical", "aria-label": "调整工作台与对话宽度",
+        onPointerDown: startResize,
+        style: {
+          width: 6, flexShrink: 0, cursor: "col-resize",
+          background: dragging ? "#087c7255" : "transparent",
+          borderLeft: "1px solid #81949d38", borderRight: "1px solid #81949d1e",
+          transition: "background 120ms ease"
+        }
+      }),
+      h("div", {
+        style: {
+          display: "flex", flexDirection: "column", flex: "1 1 0%", minWidth: 320, minHeight: 0,
+          overflow: "hidden", background: "var(--dsh-surface-primary, #fff)"
+        }
+      }, rightBody));
+
+      return h("div", {
+        style: {
+          display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0,
+          height: "100%", width: "100%", flex: 1
+        }
+      },
+      h("div", {
+        style: {
+          display: "flex", alignItems: "center", gap: 8, fontSize: 12,
+          padding: "6px 12px", borderBottom: "1px solid #81949d44", flexShrink: 0
+        }
+      }, ...headerItems),
+      status.hostVersion !== shellVersion && h("div", {
+        role: "alert", style: { padding: "6px 12px", fontSize: 12, color: "#805200", background: "#fff5dd", flexShrink: 0 }
+      }, "DSH 页面和插件版本不一致，请完全退出 DSH 后重新打开。"),
+      bootFailed && h("div", {
+        role: "alert", style: { padding: "6px 12px", fontSize: 12, color: "#805200", background: "#fff5dd", flexShrink: 0 }
+      }, "工作台页面脚本未完成加载，请点击右上角「重新连接」或重启 DSH。"),
+      bodyEl);
     }
 
     function registerChat(ctx) {
@@ -403,10 +671,20 @@ window.__ModuleLoader__.load({
         name: "conversation.session.header.utilities", id, order: 32,
         inject: sessionId => ({ openWorkbench: () => sidebar.openTabIn(sessionId, id) })
       }, OpenInChat));
+      ctx.slots.inject(TASK_CHAT_SLOT, () => ctx.slots.register({
+        name: TASK_CHAT_SLOT
+      }, TaskConversationPanel));
     }
 
     function apply(ctx) {
-      ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: id }, Workbench));
+      const chatInjected = {
+        openWorkspace: (workspaceId, adopt) => hostApi.uiWorkspace?.openWorkspace?.(workspaceId, adopt)
+      };
+      ctx.slots.inject("main", () => ctx.slots.register({
+        name: "main",
+        key: id,
+        children: { [TASK_CHAT_SLOT]: { kind: "single", scope: "session", inject: chatInjected } }
+      }, Workbench));
       ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
         name: "sidebar.panellist", id, order: 34, label: () => title
       }, ViaIcon));
@@ -419,6 +697,14 @@ window.__ModuleLoader__.load({
           if (hostApi.uiWorkspace === w.uiWorkspace) hostApi.uiWorkspace = null;
           notifyHost();
         }, "via-workbench: release uiWorkspace");
+      });
+      ctx.inject(["layout"], l => {
+        hostApi.layout = l.layout;
+        notifyHost();
+        l.effect(() => () => {
+          if (hostApi.layout === l.layout) hostApi.layout = null;
+          notifyHost();
+        }, "via-workbench: release layout");
       });
     }
     return { inject: ["slots"], apply };

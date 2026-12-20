@@ -655,14 +655,15 @@ function stageStatus(){
   if(t.stale && db.dag.current==='config')return '待复核配置';
   return ['第 '+(t.steps.length+1)+' / 7 步','等待审模',c.ready?'待确认':c.preview?'待导入配置':'有待补项','待跑基线','已用 '+t.used+' 轮'][currentNode().phase]
 }
-let dshChat={ready:false,inChat:false,boundTaskId:null},chatReqSeq=0,chatPending=new Map();
+let dshChat={ready:false,inChat:false,embeddedRight:false,boundTaskId:null},chatReqSeq=0,chatPending=new Map();
 function taskChatSection(){
   if(!inDSH||!t||!dshChat.ready)return '';
+  if(dshChat.embeddedRight&&dshChat.boundTaskId===t.id)return '';
   if(dshChat.inChat&&dshChat.boundTaskId===t.id){
     return `<div class="task-chat-strip bound" role="status"><span class="task-chat-dot"></span><strong>已直连本任务专属对话</strong><span>可直接在左侧对话，无需手填任务 ID 或交接令牌。</span></div>`
   }
-  const bindBtn=dshChat.inChat&&!dshChat.boundTaskId?btn('bind-current-chat','绑定当前对话','check'):'';
-  const openLabel=dshChat.inChat?'切换到本任务专属对话':'打开本任务对话';
+  const bindBtn=dshChat.inChat&&!dshChat.embeddedRight&&!dshChat.boundTaskId?btn('bind-current-chat','绑定当前对话','check'):'';
+  const openLabel=dshChat.inChat?'切换到本任务专属对话':'展开本任务对话';
   return `<form class="task-chat-bar" id="task-chat-form" autocomplete="off">
     <input name="prompt" type="text" maxlength="8192" placeholder="直接对本任务智能体说话（自动绑定，无需交接令牌），例如：分析 T08 回损 / 调整 L4 反焊盘…">
     <button type="submit" class="btn primary">直接发送</button>
@@ -755,7 +756,8 @@ function renderFrame(){
   boards.bind();
   if($('#mi-root'))modelInputs.bind();
   if(inDSH)window.parent.postMessage({type:'hfss-via-location',selection,headline:t?.storageError?'项目目录不可用':db.dag?.headline||boards.headline(),
-    detail:t?.storageError||db.dag?.detail||boards.next()},location.origin);
+    detail:t?.storageError||db.dag?.detail||boards.next(),
+    task:t?{id:t.id,name:t.name,cwd:t.directory||t.projectPath||''}:null},location.origin);
   const diag=$('#diagram');
   if(diag){
     const layers=previewLayers();
@@ -1617,8 +1619,8 @@ window.addEventListener?.('pageshow',e=>{if(e.persisted)refreshVisible()});
 if(inDSH)window.addEventListener?.('message',e=>{
   if(e.source!==window.parent||e.origin!==location.origin)return;
   if(e.data?.type==='hfss-via-chat-context'){
-    const next={ready:!!e.data.ready,inChat:!!e.data.inChat,boundTaskId:e.data.boundTaskId||null};
-    const changed=next.ready!==dshChat.ready||next.inChat!==dshChat.inChat||next.boundTaskId!==dshChat.boundTaskId;
+    const next={ready:!!e.data.ready,inChat:!!e.data.inChat,embeddedRight:!!e.data.embeddedRight,boundTaskId:e.data.boundTaskId||null};
+    const changed=next.ready!==dshChat.ready||next.inChat!==dshChat.inChat||next.embeddedRight!==dshChat.embeddedRight||next.boundTaskId!==dshChat.boundTaskId;
     dshChat=next;
     if(changed&&rendered&&!caseDesk.active&&!modal.open&&!hasModelEdits())render();
     return
