@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
     const id = "via-workbench";
     const title = "过孔优化";
     const api = "/api/hfss-via";
-    const shellVersion = "2.1.16";
+    const shellVersion = "2.1.17";
     const TASK_CHAT_SLOT = "via.task.conversation";
     const SPLIT_KEY = "hfss-via:split-pct";
 
@@ -166,13 +166,23 @@ window.__ModuleLoader__.load({
       h("path", { d: "M8 2v4m8 12v4" }));
     }
 
+    const primary = "var(--dsw-alias-label-primary)";
+    const secondary = "var(--dsw-alias-label-secondary)";
+    const border = "1px solid var(--dsw-alias-border-l2)";
+    const accent = "var(--dsw-alias-state-business-primary)";
+    const surface = { background: "var(--dsw-alias-bg-base)", color: primary };
+    const alertStyle = {
+      padding: "6px 12px", fontSize: 12, flexShrink: 0, color: primary,
+      background: "var(--dsw-alias-state-warn-tertiary)",
+      borderLeft: "3px solid var(--dsw-alias-state-warn-primary)"
+    };
     const actionStyle = {
       display: "inline-flex", alignItems: "center", gap: 5, background: "transparent",
-      color: "inherit", border: "1px solid #81949d52", borderRadius: 7, cursor: "pointer",
+      color: primary, border, borderRadius: 7, cursor: "pointer",
       padding: "4px 9px", fontSize: 12, whiteSpace: "nowrap"
     };
     const activeActionStyle = {
-      ...actionStyle, borderColor: "#087c7288", background: "#087c7216", color: "#087c72"
+      ...actionStyle, borderColor: accent, background: `color-mix(in srgb, ${accent} 12%, transparent)`
     };
     function OpenInChat({ openWorkbench }) {
       return h("button", {
@@ -186,7 +196,7 @@ window.__ModuleLoader__.load({
       return props.renderSlot("conversation.session", { view: "chat" });
     }
     function TaskConversationPanel({
-      sessionId, useSession, useConversation, useSessions, renderFactorySlot, openWorkspace
+      sessionId, useSession, useConversation, useSessions, useWorkspaces, renderFactorySlot, openWorkspace
     }) {
       const session = useSession(value => value);
       const conversation = useConversation(value => value);
@@ -196,7 +206,11 @@ window.__ModuleLoader__.load({
       const shellPhase = active ? "active" : session?.promptAttempted ? "engaging" : "blank";
       const summaryBlank = useSessions(state => state?.byId?.[sessionId]?.blank);
       const settling = shellPhase === "blank" && session?.openState === "loading" && summaryBlank !== true;
-      const hero = shellPhase === "blank" && (session?.openState === "open" || summaryBlank === true);
+      // A cwd-only session has no sidebar workspace. The native Hero would
+      // disable input and send the user to a different session on selection.
+      const hasWorkspace = useWorkspaces?.(state =>
+        state.items.some(item => item.sessionIds.includes(sessionId)));
+      const hero = hasWorkspace !== false && shellPhase === "blank" && (session?.openState === "open" || summaryBlank === true);
       const phase = settling ? "settling" : hero ? "hero" : "active";
       return renderFactorySlot("conversation.content", {
         variant: "embedded", phase, hero, onWorkspaceSelected: openWorkspace
@@ -260,57 +274,56 @@ window.__ModuleLoader__.load({
       React.useEffect(() => () => {
         try { boot.embedded?.ref?.release?.(); } catch { /* ignore */ }
         boot.embedded = null;
+        boot.requestedTask = null;
       }, []);
 
       // Auto-attach the active task's dedicated DSH session to the right pane.
       async function attachTask(task) {
         if (!canEmbedRight || !task?.id || !services.sessions?.retain) return null;
+        boot.requestedTask = task.id;
         const current = boot.embedded;
         if (current && current.taskId === task.id && current.ref) {
           return current.sessionId;
         }
-        setEmbedded(prev => ({
-          taskId: task.id, taskName: task.name || "", sessionId: prev?.sessionId || null,
-          ref: prev?.ref || null, loading: true, error: ""
-        }));
+        boot.embedded = null;
+        try { current?.ref?.release?.(); } catch { /* already closed */ }
+        setEmbedded({ taskId: task.id, loading: true });
         try {
           const sessionId = await ensureTaskSession({
             taskId: task.id, taskName: task.name || "", cwd: task.cwd || ""
           });
-          if (boot.embedded?.sessionId === sessionId && boot.embedded?.ref) {
-            const next = { taskId: task.id, taskName: task.name || "", sessionId, ref: boot.embedded.ref, loading: false, error: "" };
-            boot.embedded = next;
-            setEmbedded(next);
-            return sessionId;
-          }
+          if (boot.requestedTask !== task.id) return null;
+          if (boot.embedded?.sessionId === sessionId) return sessionId;
           const nextRef = services.sessions.retain(sessionId, {
             source: "via-workbench", facets: { conversation: true }
           });
-          const prevRef = boot.embedded?.ref;
           const next = { taskId: task.id, taskName: task.name || "", sessionId, ref: nextRef, loading: false, error: "" };
           boot.embedded = next;
           setEmbedded(next);
-          if (prevRef && prevRef !== nextRef) {
-            try { prevRef.release(); } catch { /* ignore */ }
-          }
           return sessionId;
         } catch (err) {
-          setEmbedded(prev => ({
-            taskId: task.id, taskName: task.name || "", sessionId: prev?.sessionId || null,
-            ref: prev?.ref || null, loading: false, error: err?.message || "无法加载本任务对话"
-          }));
+          if (boot.requestedTask === task.id) {
+            setEmbedded({ taskId: task.id, error: err?.message || "无法加载本任务对话" });
+          }
           return null;
         }
       }
 
       React.useEffect(() => {
-        if (!canEmbedRight || !status?.running || !activeTask?.id) return;
+        if (!canEmbedRight || !status?.running) return;
+        if (!activeTask?.id) {
+          boot.requestedTask = null;
+          try { boot.embedded?.ref?.release?.(); } catch { /* already closed */ }
+          boot.embedded = null;
+          setEmbedded(null);
+          return;
+        }
         attachTask(activeTask);
       }, [canEmbedRight, status?.running, activeTask?.id]);
 
       function postChatContext(target, bound = boundTaskId) {
         if (!target) return;
-        const effectiveBound = canEmbedRight ? (activeTask?.id || embedded?.taskId || null) : (bound || null);
+        const effectiveBound = canEmbedRight ? (activeTask?.id || null) : (bound || null);
         try {
           target.postMessage({
             type: "hfss-via-chat-context",
@@ -516,7 +529,7 @@ window.__ModuleLoader__.load({
       // /status describes the shared service. Only this iframe knows its task.
       const dag = page?.viewKey === viewKey && page.attempt === attempt ? page : null;
       if (!status?.running) {
-        return h("div", { style: { padding: 24, lineHeight: 1.7, overflowWrap: "anywhere" } },
+        return h("div", { style: { ...surface, padding: 24, lineHeight: 1.7, overflowWrap: "anywhere" } },
           h("strong", null, title + " · v" + shellVersion),
           h("p", { role: "status" }, status?.error || "正在连接本机工作台…"),
           status?.error && h("button", { type: "button", style: actionStyle, onClick: manualRetry }, "重试"));
@@ -524,7 +537,7 @@ window.__ModuleLoader__.load({
 
       const showRightChat = canEmbedRight && chatVisible;
       const rightBody = !showRightChat ? null :
-        embedded?.ref
+        embedded?.ref && embedded.taskId === activeTask?.id
           ? h("div", {
               style: { display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0, height: "100%" },
               "data-via-task-chat": embedded.taskId
@@ -532,24 +545,24 @@ window.__ModuleLoader__.load({
             h("div", {
               style: {
                 display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
-                padding: "7px 14px", fontSize: 12, borderBottom: "1px solid #81949d2e",
-                background: "var(--dsh-surface-secondary, #f7fafb)", flexShrink: 0
+                padding: "7px 14px", fontSize: 12, borderBottom: border,
+                background: "var(--dsw-alias-bg-layer-1)", flexShrink: 0
               }
             },
             h("span", {
-              style: { fontWeight: 600, color: "#087c72", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
+              style: { fontWeight: 600, color: primary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
             }, "本任务智能体对话 · " + (embedded.taskName || embedded.taskId)),
-            h("span", { style: { fontSize: 11, color: "#6a7f90", whiteSpace: "nowrap" } }, "已自动绑定 · 免 handoff")),
+            h("span", { style: { fontSize: 11, color: secondary, whiteSpace: "nowrap" } }, "已自动绑定 · 免 handoff")),
             h("div", { style: { display: "flex", flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" } },
               h(SessionProvider, { key: embedded.sessionId, session: embedded.ref },
                 renderSlot(TASK_CHAT_SLOT, {}))))
           : h("div", {
               style: {
                 flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
-                padding: 28, textAlign: "center", gap: 10, color: "#5c7082", fontSize: 13, lineHeight: 1.7
+                padding: 28, textAlign: "center", gap: 10, color: secondary, fontSize: 13, lineHeight: 1.7
               }
             },
-            h("strong", { style: { color: "#1b3344", fontSize: 14 } },
+            h("strong", { style: { color: primary, fontSize: 14 } },
               embedded?.loading ? "正在打开本任务专属对话…" : embedded?.error ? "无法加载对话" : "任务专属智能体对话"),
             h("p", { style: { margin: 0, maxWidth: 300 } },
               embedded?.error || (embedded?.loading
@@ -585,7 +598,7 @@ window.__ModuleLoader__.load({
         "data-via-selection": recall(viewKey),
         src: api + "/ui/?agent=dsh&shell=" + shellVersion + "&retry=" + attempt + (appendDraft ? "&draft=1" : ""),
         style: {
-          border: 0, width: "100%", minHeight: 0, flex: 1, background: "#f3f6f8",
+          border: 0, width: "100%", minHeight: 0, flex: 1, background: surface.background,
           pointerEvents: dragging ? "none" : "auto"
         }
       });
@@ -599,7 +612,7 @@ window.__ModuleLoader__.load({
       h("div", {
         style: {
           display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0,
-          flex: `0 0 ${splitPct}%`, width: `${splitPct}%`
+          flex: `0 1 ${splitPct}%`
         }
       }, iframeEl),
       h("div", {
@@ -607,35 +620,35 @@ window.__ModuleLoader__.load({
         onPointerDown: startResize,
         style: {
           width: 6, flexShrink: 0, cursor: "col-resize",
-          background: dragging ? "#087c7255" : "transparent",
-          borderLeft: "1px solid #81949d38", borderRight: "1px solid #81949d1e",
+          background: dragging ? accent : "transparent",
+          borderLeft: border, borderRight: border,
           transition: "background 120ms ease"
         }
       }),
       h("div", {
         style: {
           display: "flex", flexDirection: "column", flex: "1 1 0%", minWidth: 320, minHeight: 0,
-          overflow: "hidden", background: "var(--dsh-surface-primary, #fff)"
+          overflow: "hidden", ...surface
         }
       }, rightBody));
 
       return h("div", {
         style: {
           display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0,
-          height: "100%", width: "100%", flex: 1
+          ...surface, height: "100%", width: "100%", flex: 1
         }
       },
       h("div", {
         style: {
           display: "flex", alignItems: "center", gap: 8, fontSize: 12,
-          padding: "6px 12px", borderBottom: "1px solid #81949d44", flexShrink: 0
+          padding: "6px 12px", borderBottom: border, flexShrink: 0
         }
       }, ...headerItems),
       status.hostVersion !== shellVersion && h("div", {
-        role: "alert", style: { padding: "6px 12px", fontSize: 12, color: "#805200", background: "#fff5dd", flexShrink: 0 }
+        role: "alert", style: alertStyle
       }, "DSH 页面和插件版本不一致，请完全退出 DSH 后重新打开。"),
       bootFailed && h("div", {
-        role: "alert", style: { padding: "6px 12px", fontSize: 12, color: "#805200", background: "#fff5dd", flexShrink: 0 }
+        role: "alert", style: alertStyle
       }, "工作台页面脚本未完成加载，请点击右上角「重新连接」或重启 DSH。"),
       bodyEl);
     }

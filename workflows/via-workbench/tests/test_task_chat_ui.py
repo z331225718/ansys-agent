@@ -119,6 +119,11 @@ setTimeout(async()=>{
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ok", result.stdout)
 
+    def test_dsh_shell_uses_host_theme_without_fixed_colors(self):
+        client = (ROOT / "dsh/client.js").read_text(encoding="utf-8")
+        self.assertNotIn("--dsh-surface-", client)
+        self.assertNotRegex(client, r"#[0-9a-fA-F]{3,8}\b|rgba?\(")
+
     def test_main_workstation_auto_hides_dsh_sidebar_and_embeds_right_chat(self):
         script = r"""
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
@@ -144,7 +149,7 @@ const host={
   document:{visibilityState:'visible',querySelector:()=>null},
   location:{origin},AbortController,setTimeout:()=>{},clearTimeout(){},
   fetch:async(path,opts)=>{
-    if(path.endsWith('/start'))return {ok:true,json:async()=>({running:true,hostVersion:'2.1.16'})};
+    if(path.endsWith('/start'))return {ok:true,json:async()=>({running:true,hostVersion:'older-host'})};
     if(path.includes('/task-session')&&opts?.method==='GET')return {ok:true,json:async()=>({taskId:'f0ecc7d4d3b245',sessionId:null})};
     if(path.includes('/task-session')&&opts?.method==='POST'){savedBind=JSON.parse(opts.body);return {ok:true,json:async()=>({ok:true,...savedBind})}}
     return {ok:true,json:async()=>({running:true})}
@@ -169,6 +174,22 @@ mod.factory(()=>react).apply(ctx);
 assert.ok(mainMeta.children['via.task.conversation']);
 assert.equal(mainMeta.children['via.task.conversation'].scope,'session');
 assert.ok(childComp);
+function blankConversation(items){
+  return childComp({
+    sessionId:'sess-auto-1',
+    useSession:fn=>fn({blank:true,openState:'open'}),
+    useConversation:fn=>fn({}),
+    useSessions:fn=>fn({byId:{}}),
+    useWorkspaces:fn=>fn({items}),
+    renderFactorySlot:(slot,props)=>({slot,...props})
+  });
+}
+const standalone=blankConversation([]);
+assert.equal(standalone.slot,'conversation.content');
+assert.equal(standalone.variant,'embedded');
+assert.equal(standalone.hero,false); // 仅绑定任务目录时，原生 Hero 会禁用输入
+assert.equal(standalone.phase,'active');
+assert.equal(blankConversation([{sessionIds:['sess-auto-1']}]).phase,'hero');
 const SessionProvider=props=>({type:'SessionProvider',props});
 const renderSlot=(name)=>({type:'Slot',name});
 function render(){cursor=0;return mainComp({SessionProvider,renderSlot})}
@@ -189,6 +210,17 @@ setImmediate(async()=>{
   assert.equal(split.children.length,3);
   assert.equal(split.children[0].children[0].type,'iframe');
   assert.equal(split.children[1].props.role,'separator');
+  const pane=split.children[2], placeholder=pane.children[0];
+  assert.equal(pane.props.style.background,'var(--dsw-alias-bg-base)');
+  assert.equal(pane.props.style.color,'var(--dsw-alias-label-primary)');
+  assert.equal(placeholder.props.style.color,'var(--dsw-alias-label-secondary)');
+  assert.equal(placeholder.children[0].props.style.color,pane.props.style.color);
+  assert.equal(split.children[1].props.style.borderLeft,'1px solid var(--dsw-alias-border-l2)');
+  const alert=tree.children.find(c=>c?.props?.role==='alert');
+  assert.equal(alert.props.style.background,'var(--dsw-alias-state-warn-tertiary)');
+  assert.equal(alert.props.style.color,pane.props.style.color);
+  assert.equal(tree.children[0].children.find(c=>c.children[0]==='收起对话').props.style.borderColor,
+    'var(--dsw-alias-state-business-primary)');
   // 模拟左侧打开任务 f0ecc7d4d3b245 -> 自动创建并绑定专属会话
   listener({source:frame.current.contentWindow,origin,data:{
     type:'hfss-via-location',selection:'task/f0ecc7d4d3b245',headline:'逐轮优化',detail:'',
@@ -202,7 +234,30 @@ setImmediate(async()=>{
   assert.equal(retainedId,'sess-auto-1');
   const tree2=render();
   const rightPane=tree2.children.at(-1).children[2];
+  const strip=rightPane.children[0].children[0];
+  assert.equal(strip.props.style.background,'var(--dsw-alias-bg-layer-1)');
+  assert.equal(strip.children[0].props.style.color,pane.props.style.color);
+  assert.equal(strip.children[1].props.style.color,placeholder.props.style.color);
   assert.equal(rightPane.children[0].props['data-via-task-chat'],'f0ecc7d4d3b245');
+  // 返回首页时释放旧会话；未完成的切换不能把旧任务重新挂载到右栏。
+  let finish;
+  sessions.create=()=>new Promise(resolve=>{finish=resolve});
+  function navigate(task){
+    listener({source:frame.current.contentWindow,origin,data:{
+      type:'hfss-via-location',selection:task?'task/'+task.id:'home',task,headline:'',detail:''
+    }});
+    first=true;render();first=false;
+  }
+  navigate({id:'bbb111bbb111bb',name:'B'});
+  await new Promise(setImmediate);
+  assert.equal(render().children.at(-1).children[2].children[0].children[0].children[0],
+    '正在打开本任务专属对话…');
+  navigate(null);
+  finish('late-session');
+  await new Promise(setImmediate);
+  assert.equal(retainedId,'sess-auto-1');
+  assert.equal(render().children.at(-1).children[2].children[0].children[0].children[0],
+    '任务专属智能体对话');
   console.log('ok');
 });
 """
