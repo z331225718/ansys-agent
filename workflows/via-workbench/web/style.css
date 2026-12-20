@@ -258,6 +258,12 @@ header .btn[data-action=cases-toggle]+.btn:hover{color:#04685f;border-color:#8dc
 .case-empty{text-align:center;padding:44px 14px;border-top:1px solid var(--line)}
 .case-foot{padding:12px 2px;font-size:12px}
 #case-prompt,#handoff{line-height:1.7;background:#f8fafb}
+.task-chat-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 16px;padding:10px 12px;background:#fff;border:1px solid #cce3dd;border-radius:11px;box-shadow:0 2px 6px #087c7212}
+.task-chat-bar input{flex:1 1 260px;min-width:0;padding:8px 11px;border:1px solid #cfdbe3;border-radius:7px;font:inherit;font-size:13px;background:#f8fbfb}
+.task-chat-bar input:focus{outline:2px solid #087c7244;border-color:#087c72;background:#fff}
+.task-chat-strip{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 14px;padding:9px 14px;border-radius:10px;background:#eef9f6;border:1px solid #bee4da;font-size:13px;color:#14564e}
+.task-chat-dot{width:8px;height:8px;border-radius:50%;background:#087c72;flex-shrink:0}
+.task-chat-strip span:last-child{color:#3c6966}
 @media(max-width:960px){
  header .local{display:none}
  .case-filters button{padding-left:10px}

@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {setTimeout as sleep} from "node:timers/promises";
-import {handler, registerTools, service} from "./index.js";
+import {handler, registerTaskPrompt, registerTools, service, taskSessionStore} from "./index.js";
 
 async function fixture(t, copies=1) {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -887,4 +887,92 @@ test("loopback panel filters routes and embeds only same-origin UI", async t => 
   });
   assert.equal(forwarded.status,200);
   assert.equal(JSON.parse(forwarded.body).dag.currentStep,"model.cut");
+});
+
+test("任务专属会话持久绑定：免 handoff 自动读写本任务并注入系统上下文，重启后保留", async t => {
+  const local = await fixture(t);
+  await local.start();
+  const dataDir = await mkdtemp(join(tmpdir(), "via-sessions-"));
+  t.after(() => rm(dataDir, {recursive: true, force: true, maxRetries: 4}));
+
+  const store1 = taskSessionStore(dataDir);
+  const create = (revision, refdes, name) => panel(local, "home", {
+    action: "new", ...t.project, revision, name, interface: "连接器", refdes, p: "P_" + refdes, n: "N_" + refdes
+  });
+  const a = await create(0, "J1", "MEZZ_L9");
+  const b = await create(a.revision, "J2", "MEZZ_L7");
+
+  // 通过 HTTP 接口绑定任务 A 到专属会话 sess-a
+  const handle = handler(local, store1);
+  async function apiCall(path, method = "GET", headers = {}, body = null) {
+    const raw = body ? Buffer.from(JSON.stringify(body)) : null;
+    const req = {
+      method, url: "/api/hfss-via" + path,
+      socket: {remoteAddress: "127.0.0.1"},
+      headers: {host: "127.0.0.1:7890", ...headers},
+      async *[Symbol.asyncIterator]() { if (raw) yield raw; }
+    };
+    const res = {
+      headers: {},
+      writeHead(status, h) { this.status = status; this.headers = h || {}; },
+      end(chunk = "") { this.body = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk); }
+    };
+    await handle(req, res);
+    return {status: res.status, body: JSON.parse(res.body.toString())};
+  }
+  const postHeaders = {"x-via-workbench": "1", "content-type": "application/json"};
+  assert.equal((await apiCall("/task-session", "POST", {}, {taskId: a.task.id, sessionId: "sess-a"})).status, 403);
+  const bound = await apiCall("/task-session", "POST", postHeaders, {
+    taskId: a.task.id, sessionId: "sess-a", title: "MEZZ_L9"
+  });
+  assert.equal(bound.status, 200);
+  assert.equal(bound.body.sessionId, "sess-a");
+  assert.equal((await apiCall("/task-session?taskId=" + a.task.id)).body.sessionId, "sess-a");
+  assert.equal((await apiCall("/task-session?sessionId=sess-a")).body.taskId, a.task.id);
+
+  // 模拟 DSH 重启，从磁盘重新加载持久化映射
+  const store2 = taskSessionStore(dataDir);
+  assert.equal(store2.getBySession("sess-a"), a.task.id);
+
+  // 验证系统提示词上下文仅对已绑定会话注入
+  let registeredCtx = null;
+  registerTaskPrompt({
+    systemPrompt: {context(cfg) { registeredCtx = cfg; return () => {}; }},
+    effect(fn) { fn(); }
+  }, store2);
+  assert.ok(registeredCtx);
+  assert.match(registeredCtx.text({session: {id: "sess-a"}}), new RegExp(a.task.id));
+  assert.match(registeredCtx.text({session: {id: "sess-a"}}), /MEZZ_L9/);
+  assert.equal(registeredCtx.text({session: {id: "other-sess"}}), "");
+
+  // 验证已绑定会话免 handoff 直接读取和写入任务 A（即使当前工作台在任务 B 上）
+  const registry = new Map();
+  registerTools({tools: {register(tool) { registry.set(tool.name, tool); }}}, local, store2);
+  const execA = {agent: {id: "sess-a", session: {id: "sess-a", header: {origin: "user"}}}};
+  const call = async (exec, tool, args = {}) => JSON.parse(await registry.get("via_workbench_" + tool).execute(args, exec));
+
+  const s1 = await call(execA, "status", {});
+  assert.equal(s1.id, a.task.id);
+  assert.equal(s1.revisionScope, "task");
+  assert.equal(s1.readOnly, undefined);
+
+  // 即使显式传入本案 id，仍保持本案可写作用域
+  const s1ById = await call(execA, "status", {id: a.task.id});
+  assert.equal(s1ById.id, a.task.id);
+  assert.equal(s1ById.readOnly, undefined);
+
+  const afterNote = await call(execA, "update", {
+    event: JSON.stringify({id: a.task.id, revision: s1ById.revision, action: "note", detail: "专属会话直写"})
+  });
+  assert.equal(afterNote.id, a.task.id);
+  assert.equal(afterNote.revision, s1ById.revision + 1);
+
+  // 查询另一个任务 B 仍严格只读，不会越权串写
+  const sB = await call(execA, "status", {id: b.task.id});
+  assert.equal(sB.id, b.task.id);
+  assert.equal(sB.readOnly, true);
+  await assert.rejects(
+    call(execA, "update", {event: JSON.stringify({id: b.task.id, revision: sB.revision, action: "note", detail: "越权"})}),
+    /只可查看/
+  );
 });

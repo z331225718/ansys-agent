@@ -37,7 +37,7 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     dsh/install.py dsh/test_install.py dsh/test_host.mjs
     tests/test_boards.py tests/test_project_paths.py tests/test_board_jobs.py tests/test_board_native.py tests/test_radius_limit.py
     tests/test_handoff.py tests/test_scoring.py tests/test_server.py tests/test_workflow.py tests/test_configs.py tests/test_dag.py
-    tests/test_geometry_ui.py""".split()
+    tests/test_geometry_ui.py tests/test_task_chat_ui.py""".split()
 SKILLS = {
     "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
         references/源板与裁剪.md references/建模接口.md references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
@@ -47,6 +47,8 @@ SKILLS = {
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**2.1.15 · 任务内直连智能体对话（免绑定）**　任务页顶部新增快捷对话栏与「打开本任务对话」按钮，自动为每个任务创建/复用专属 DSH 会话并左右分屏停靠本任务；会话与任务持久绑定、自动注入上下文，不再需要每次复制 `handoff` 令牌。升级请更新桌面插件并重启 DSH，保留原记录目录。
 
 **2.1.14 · 实际工程自动提取反焊盘预览与全阶段展示**　非示例任务会自动从工程配套 `.aedb` 只读临时副本提取各层反焊盘几何并落盘缓存；任务页在审模、配置、基线、逐轮优化与归档全阶段显示「反焊盘预览」，并自动为已完成的旧轮次补齐逐层尺寸图与最佳组报告。升级请更新桌面插件并重启 DSH，保留原记录目录。
 

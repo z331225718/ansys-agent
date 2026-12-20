@@ -626,6 +626,7 @@ function frame(){
     <div class="row title"><div><h1>${['初始模型建立','工程师审模','优化配置预检','第 0 轮基线','逐轮优化','交付归档'][current]}</h1>
     ${t.signed?tag(t.signed+' 已签收 · '+verification(),'green'):''}${tag(stageStatus(),t.mode==='active'?'':'amber')}</div>
     <div class="actions">${canBack()?btn('back','上一步','arrow'):''}${current===5?'':t.mode!=='active'?btn('resume','恢复工作','play','primary'):btn('pause','暂停','pause')+btn('manual','接手','user')}${btn('handoff','交给 '+agentName,'list','compactHandoff')}${btn('menu','更多','more')}</div></div>
+    ${taskChatSection()}
     ${window.viaDag(db.dag,esc,icon,!t.boardId||t.steps.length>0)}
     ${versionSummary()}
     ${t.mode!=='active'&&current!==5&&!localInterruption()?`<div class="banner">${esc(stageStatus())}，恢复前只读。工作台不控制外部求解器。</div>`:''}
@@ -653,6 +654,46 @@ function stageStatus(){
   if(t.submission)return t.trial.length===4?'待判定':'已提交';
   if(t.stale && db.dag.current==='config')return '待复核配置';
   return ['第 '+(t.steps.length+1)+' / 7 步','等待审模',c.ready?'待确认':c.preview?'待导入配置':'有待补项','待跑基线','已用 '+t.used+' 轮'][currentNode().phase]
+}
+let dshChat={ready:false,inChat:false,boundTaskId:null},chatReqSeq=0,chatPending=new Map();
+function taskChatSection(){
+  if(!inDSH||!t||!dshChat.ready)return '';
+  if(dshChat.inChat&&dshChat.boundTaskId===t.id){
+    return `<div class="task-chat-strip bound" role="status"><span class="task-chat-dot"></span><strong>已直连本任务专属对话</strong><span>可直接在左侧对话，无需手填任务 ID 或交接令牌。</span></div>`
+  }
+  const bindBtn=dshChat.inChat&&!dshChat.boundTaskId?btn('bind-current-chat','绑定当前对话','check'):'';
+  const openLabel=dshChat.inChat?'切换到本任务专属对话':'打开本任务对话';
+  return `<form class="task-chat-bar" id="task-chat-form" autocomplete="off">
+    <input name="prompt" type="text" maxlength="8192" placeholder="直接对本任务智能体说话（自动绑定，无需交接令牌），例如：分析 T08 回损 / 调整 L4 反焊盘…">
+    <button type="submit" class="btn primary">直接发送</button>
+    ${btn('open-task-chat',openLabel,'edit')}
+    ${bindBtn}
+  </form>`
+}
+function sendToTaskChat({prompt='',send=false}={}){
+  if(!inDSH||!t||!dshChat.ready)return notify('当前环境不支持直连任务对话。');
+  const requestId='tc-'+(++chatReqSeq);
+  return new Promise(resolve=>{
+    chatPending.set(requestId,resolve);
+    window.parent.postMessage({
+      type:'hfss-via-task-chat',requestId,taskId:t.id,taskName:t.name,
+      cwd:t.directory||t.projectPath||'',prompt,send
+    },location.origin);
+  });
+}
+function bindCurrentChat(){
+  if(!inDSH||!t||!dshChat.inChat)return;
+  const requestId='tc-'+(++chatReqSeq);
+  return new Promise(resolve=>{
+    chatPending.set(requestId,resolve);
+    window.parent.postMessage({
+      type:'hfss-via-bind-session',requestId,taskId:t.id,taskName:t.name
+    },location.origin);
+  });
+}
+function cleanBoundPrompt(prompt){
+  return String(prompt||'').replace(/先调用 via_workbench_status\(\{"handoff":"[^"]*"\}\)，后续只用 via_workbench_status\(\{\}\) 复查原任务/g,
+    '本对话已自动绑定该任务，直接调用 via_workbench_status({}) 读取并复查本任务');
 }
 function render(){
   try{renderFrame();rendered=true;return true}
@@ -724,6 +765,20 @@ function renderFrame(){
       window.renderViaGeometryStatus?.(diag,db.antipadPreview,()=>pollAntipad(true));
       if(['pending','loading'].includes(db.antipadPreview.state))pollAntipad(false);
     }
+  }
+  const chatForm=$('#task-chat-form');
+  if(chatForm){
+    chatForm.onsubmit=async e=>{
+      e.preventDefault();
+      const input=chatForm.elements.namedItem('prompt');
+      const text=(input?.value||'').trim();
+      if(!text)return sendToTaskChat({send:false});
+      const submitBtn=chatForm.querySelector('[type=submit]');
+      if(submitBtn)submitBtn.disabled=true;
+      const res=await sendToTaskChat({prompt:text,send:true});
+      if(submitBtn)submitBtn.disabled=false;
+      if(res?.ok&&input)input.value='';
+    };
   }
   if($('#tasks'))$('#tasks').onchange=e=>{
     if(hasModelEdits()){e.target.value=t.id;return notify('请先保存本项或放弃修改，再切换任务。')}
@@ -1075,12 +1130,14 @@ function box(title,content,submit='',action=''){
   if(!modal.open)modal.showModal();
 }
 function handoffBox(title,prompt,summary,target=agentName){
+  const direct=inDSH&&dshChat.ready&&!!t&&prompt.length<=8192;
   const append=canDraft&&prompt.length<=8192;
-  const hint=append?'将指令追加到当前对话草稿，保留已有文字。请勿重复追加。':
+  const hint=direct?'点击「直接发给本任务对话」会自动打开本任务专属对话并发送，无需复制或手动绑定。':
+    append?'将指令追加到当前对话草稿，保留已有文字。请勿重复追加。':
     (canDraft?'指令较长，请完整复制到 ':'复制指令到 ')+target+' 对话。';
-  box(title,`${summary}<p>${hint}工作台不会自动发送。</p>
+  box(title,`${summary}<p>${hint}${direct?'':'工作台不会自动发送。'}</p>
     <textarea id="handoff" data-target="${target}" aria-label="交接指令" readonly rows="6">${esc(prompt)}</textarea>
-    <div class="actions">${append?btn('draft','追加到草稿','edit','primary'):''}${btn('copy','复制给 '+target,'list',append?'':'primary')}</div>`)
+    <div class="actions">${direct?btn('send-task-chat','直接发给本任务对话','play','primary'):''}${append?btn('draft','追加到草稿','edit',direct?'':'primary'):''}${btn('copy','复制给 '+target,'list',direct||append?'':'primary')}</div>`)
 }
 const field=(label,key,placeholder='',required=true,type='text',value='',attrs='')=>`<label>${esc(label)}<input type="${type}" ${type==='number'?'step="any"':''} name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required?'required':''} ${attrs}></label>`;
 const area=(label,key='detail',required=true)=>`<label>${esc(label)}<textarea name="${key}" rows="3" ${required?'required':''}></textarea></label>`;
@@ -1230,6 +1287,23 @@ function click(op,button){
   if(op.startsWith('cases-'))return caseDesk.click(op.slice(6),button);
   if(op.startsWith('opt-'))return optimizationDesk.click(op.slice(4));
   // The case desk is also available on the project home page without a selected task.
+  if(op==='open-task-chat'){
+    if(button)button.disabled=true;
+    return sendToTaskChat({send:false}).finally(()=>{if(button)button.disabled=false});
+  }
+  if(op==='bind-current-chat'){
+    if(button)button.disabled=true;
+    return bindCurrentChat().finally(()=>{if(button)button.disabled=false});
+  }
+  if(op==='send-task-chat'){
+    const field=$('#handoff');
+    if(!field||button?.disabled||field.value.length>8192)return;
+    if(button)button.disabled=true;
+    const text=cleanBoundPrompt(field.value);
+    return sendToTaskChat({prompt:text,send:true}).then(res=>{
+      if(res?.ok&&modal.open)modal.close();
+    }).finally(()=>{if(button)button.disabled=false});
+  }
   if(op==='draft'&&canDraft){
     const field=$('#handoff');
     if(!field||button?.disabled||field.value.length>8192)return;
@@ -1540,10 +1614,30 @@ function refreshVisible(){
 }
 document.addEventListener('visibilitychange',refreshVisible);
 window.addEventListener?.('pageshow',e=>{if(e.persisted)refreshVisible()});
-if(canDraft)window.addEventListener('message',e=>{
-  if(e.source!==window.parent||e.origin!==location.origin||e.data?.type!=='hfss-via-draft-result'||!modal.open||!$('#handoff'))return;
-  if(e.data.ok)modal.close();
-  notify(e.data.ok?'已追加到当前草稿，请核对后发送。':'当前对话不支持追加，请复制指令。');
+if(inDSH)window.addEventListener?.('message',e=>{
+  if(e.source!==window.parent||e.origin!==location.origin)return;
+  if(e.data?.type==='hfss-via-chat-context'){
+    const next={ready:!!e.data.ready,inChat:!!e.data.inChat,boundTaskId:e.data.boundTaskId||null};
+    const changed=next.ready!==dshChat.ready||next.inChat!==dshChat.inChat||next.boundTaskId!==dshChat.boundTaskId;
+    dshChat=next;
+    if(changed&&rendered&&!caseDesk.active&&!modal.open&&!hasModelEdits())render();
+    return
+  }
+  if(e.data?.type==='hfss-via-task-chat-result'){
+    const cb=e.data.requestId&&chatPending.get(e.data.requestId);
+    if(cb){chatPending.delete(e.data.requestId);cb(e.data)}
+    if(e.data.ok){
+      notify(e.data.bound?'已将当前对话绑定到本任务，后续直接对话即可。':
+        e.data.sent?'已发送到本任务专属对话。':'已打开本任务专属对话。');
+    }else if(e.data.error){
+      notify(e.data.error);
+    }
+    return
+  }
+  if(canDraft&&e.data?.type==='hfss-via-draft-result'&&modal.open&&$('#handoff')){
+    if(e.data.ok)modal.close();
+    notify(e.data.ok?'已追加到当前草稿，请核对后发送。':'当前对话不支持追加，请复制指令。');
+  }
 });
 window.__viaBooted=true;
 inspectBuild();

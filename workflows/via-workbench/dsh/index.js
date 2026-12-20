@@ -1,7 +1,7 @@
 // DSH host. Only the installation manifest selects Python, the project and data directory.
 import {createHash, createHmac, randomBytes, randomUUID, timingSafeEqual} from "node:crypto";
 import {spawn} from "node:child_process";
-import {readFileSync} from "node:fs";
+import {mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync} from "node:fs";
 import {request} from "node:http";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
@@ -244,7 +244,102 @@ function verifyHandoff(local,token){
   throw new Error("任务交接已失效，请从原任务重新生成草稿，勿重复派发");
 }
 
-export function handler(local) {
+// Persistent 1:1 mapping between workbench tasks and dedicated DSH sessions.
+const TASK_ID_RE = /^[0-9a-f]{14}$/;
+const SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function taskSessionStore(dataDir) {
+  const file = dataDir ? join(dataDir, "task-sessions.json") : null;
+  const bindings = new Map();
+  let state = {version: 1, byTask: {}, bySession: {}};
+
+  function load() {
+    if (!file) return;
+    try {
+      const raw = JSON.parse(readFileSync(file, "utf8"));
+      if (raw && typeof raw === "object" && raw.byTask && typeof raw.byTask === "object") {
+        const byTask = {}, bySession = {};
+        for (const [tid, row] of Object.entries(raw.byTask)) {
+          const sid = row?.sessionId;
+          if (!TASK_ID_RE.test(tid) || typeof sid !== "string" || !SESSION_ID_RE.test(sid)) continue;
+          byTask[tid] = {
+            sessionId: sid,
+            title: typeof row.title === "string" ? row.title.slice(0, 200) : "",
+            updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : "",
+          };
+          bySession[sid] = tid;
+        }
+        state = {version: 1, byTask, bySession};
+      }
+    } catch { /* First run or missing file: start empty. */ }
+  }
+
+  function save() {
+    if (!file) return;
+    mkdirSync(dataDir, {recursive: true});
+    const tmp = file + "." + randomBytes(6).toString("hex") + ".tmp";
+    writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
+    try { renameSync(tmp, file); }
+    catch (err) {
+      try { unlinkSync(tmp); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  load();
+
+  return {
+    getByTask(taskId) {
+      if (typeof taskId !== "string" || !TASK_ID_RE.test(taskId)) return null;
+      return state.byTask[taskId] || null;
+    },
+    getBySession(sessionId) {
+      if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return null;
+      return state.bySession[sessionId] || null;
+    },
+    bindingForSession(sessionId) {
+      const taskId = this.getBySession(sessionId);
+      if (!taskId) return undefined;
+      let cached = bindings.get(sessionId);
+      if (!cached || cached.id !== taskId) {
+        cached = Object.freeze({id: taskId, persistent: true});
+        bindings.set(sessionId, cached);
+      }
+      return cached;
+    },
+    bind(taskId, sessionId, title = "") {
+      if (typeof taskId !== "string" || !TASK_ID_RE.test(taskId)) throw new Error("请提供有效的任务 ID");
+      if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) throw new Error("请提供有效的 DSH 会话 ID");
+      const prevForTask = state.byTask[taskId]?.sessionId;
+      if (prevForTask && prevForTask !== sessionId) {
+        delete state.bySession[prevForTask];
+        bindings.delete(prevForTask);
+      }
+      const prevForSession = state.bySession[sessionId];
+      if (prevForSession && prevForSession !== taskId) {
+        delete state.byTask[prevForSession];
+      }
+      const cleanTitle = typeof title === "string" ? title.trim().slice(0, 200) : "";
+      state.byTask[taskId] = {sessionId, title: cleanTitle, updatedAt: new Date().toISOString()};
+      state.bySession[sessionId] = taskId;
+      bindings.set(sessionId, Object.freeze({id: taskId, persistent: true}));
+      save();
+      return {taskId, ...state.byTask[taskId]};
+    },
+    unbindTask(taskId) {
+      if (typeof taskId !== "string" || !TASK_ID_RE.test(taskId)) return false;
+      const prev = state.byTask[taskId];
+      if (!prev) return false;
+      delete state.byTask[taskId];
+      delete state.bySession[prev.sessionId];
+      bindings.delete(prev.sessionId);
+      save();
+      return true;
+    },
+  };
+}
+
+export function handler(local, sessionStore) {
   return async (req,res)=>{
     try {
       const host = req.headers.host || "";
@@ -255,7 +350,8 @@ export function handler(local) {
         || (origin && origin!=="http://"+host && origin!=="https://"+host)
         || req.headers["sec-fetch-site"]==="cross-site")
         return reply(res,403,{error:"只允许本机 DSH 同源访问"});
-      const path=(req.url||"").split("?")[0];
+      const urlObj = new URL(req.url || "/", "http://127.0.0.1");
+      const path = urlObj.pathname;
       const post=req.method==="POST";
       if (path===API+"/status" && req.method==="GET") {
         return reply(res,200,{running:local.running,hostVersion});
@@ -263,6 +359,51 @@ export function handler(local) {
       if (path===API+"/start" && post && req.headers["x-via-workbench"]==="1") {
         await local.start();
         return reply(res,200,{running:true,hostVersion});
+      }
+      if (path===API+"/task-session") {
+        if (!sessionStore) return reply(res,200,{taskId:null,sessionId:null,available:false});
+        if (req.method==="GET") {
+          const tid = urlObj.searchParams.get("taskId");
+          const sid = urlObj.searchParams.get("sessionId");
+          if (tid) {
+            const row = sessionStore.getByTask(tid);
+            return reply(res,200,{taskId:tid,sessionId:row?.sessionId||null,title:row?.title||""});
+          }
+          if (sid) {
+            const boundId = sessionStore.getBySession(sid);
+            const row = boundId ? sessionStore.getByTask(boundId) : null;
+            return reply(res,200,{taskId:boundId||null,sessionId:sid,title:row?.title||""});
+          }
+          return reply(res,400,{error:"请指定 taskId 或 sessionId"});
+        }
+        if (req.headers["x-via-workbench"]!=="1")
+          return reply(res,403,{error:"请从本机过孔工作台操作任务会话绑定"});
+        if (req.method==="DELETE") {
+          const tid = urlObj.searchParams.get("taskId");
+          sessionStore.unbindTask(tid);
+          return reply(res,200,{ok:true});
+        }
+        if (post) {
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"]||""))
+            return reply(res,403,{error:"请使用 JSON 请求"});
+          const chunks=[];
+          let size=0;
+          for await (const part of req) {
+            size+=part.length;
+            if(size>16384)return reply(res,413,{error:"请求过大"});
+            chunks.push(part);
+          }
+          let body;
+          try { body=JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+          catch { return reply(res,400,{error:"请提供有效的 JSON"}); }
+          try {
+            const bound = sessionStore.bind(body?.taskId, body?.sessionId, body?.title);
+            return reply(res,200,{ok:true,...bound});
+          } catch (err) {
+            return reply(res,400,{error:err.message});
+          }
+        }
+        return reply(res,405,{error:"不支持的请求方法"});
       }
       const sub=path.startsWith(API+"/ui/")?path.slice((API+"/ui").length):"";
       let data;
@@ -322,7 +463,7 @@ function isRootSession(agent) {
   return !!agent?.id && !!header && agent.session.id===agent.id && !header.parentSession && header.origin!=="subagent";
 }
 
-export function registerTools(ctx,local) {
+export function registerTools(ctx,local,sessionStore) {
   const operations = new Map();
   const isWorker = registerTeam(ctx, post, async (name,args,exec) =>
     JSON.parse(await operations.get("via_workbench_"+name)(args,exec)));
@@ -337,7 +478,11 @@ export function registerTools(ctx,local) {
   const seen = new WeakMap();
   // DSH can reconstruct the agent object in the same conversation.
   const handoffs = new Map();
-  const boundTask=agent=>isRootSession(agent)?handoffs.get(agent.id):undefined;
+  const boundTask=agent=>{
+    if(!isRootSession(agent))return undefined;
+    if(handoffs.has(agent.id))return handoffs.get(agent.id);
+    return sessionStore?.bindingForSession(agent.id);
+  };
   const claims = new WeakMap(), scoped = new WeakSet(), changing = new WeakSet();
   const building = new Set();
   const caseId = {type:"string",pattern:"^[0-9a-f]{14}$"};
@@ -495,7 +640,9 @@ export function registerTools(ctx,local) {
         handoffs.set(exec.agent.id,null);
         binding=verifyHandoff(local,handoff);
       }
-      const state=await read(exec.agent,id,exec.signal,binding);
+      // 已与任务持久绑定的专属会话即使传入本案 id，仍按本案可写作用域读取。
+      const effectiveId=(id!==undefined&&binding?.persistent&&id===binding.id&&!scoped.has(exec.agent))?undefined:id;
+      const state=await read(exec.agent,effectiveId,exec.signal,binding);
       if(exec.agent&&seen.get(exec.agent)!==pending)throw new Error("会话读取范围已更新，请重新核对任务");
       if(handoff!==undefined){
         if(state.owner||state.revision!==binding.revision)
@@ -991,12 +1138,36 @@ function registerOptimization(ctx,post,{active,reserved,services,check,launch}) 
   });
 }
 
+export function registerTaskPrompt(ctx, sessionStore) {
+  if (!sessionStore || typeof ctx.systemPrompt?.context !== "function") return;
+  ctx.effect(() => ctx.systemPrompt.context({
+    name: "via-workbench:task-binding",
+    order: 250,
+    interpolate: false,
+    required: true,
+    text(assembleCtx) {
+      const sid = assembleCtx?.session?.id;
+      const tid = sid ? sessionStore.getBySession(sid) : null;
+      if (!tid) return "";
+      const meta = sessionStore.getByTask(tid);
+      const label = meta?.title ? `「${meta.title}」` : "";
+      return [
+        `当前对话已与本机过孔优化任务${label}（taskId: ${tid}）自动绑定。`,
+        "无需 handoff 令牌或重新绑定，直接调用 via_workbench_status({}) 即可查看该任务的最新模型、叠层、配置、轮次与作业状态，并直接协助工程师操作本任务。",
+        "禁止修改或切换到其他任务；建模阶段请遵循 hfss-via-opt-initial-modeling，配置与优化阶段请遵循 hfss-via-optimization。",
+      ].join("");
+    },
+  }), "via-workbench: task-session system context");
+}
+
 export function apply(ctx) {
   const spec=JSON.parse(readFileSync(new URL("./service.json",import.meta.url),"utf8"));
   const local=service(spec);
+  const sessionStore=taskSessionStore(spec.dataDir);
   ctx.effect(()=>()=>local.close(),"via-workbench: close owned service");
   ctx.inject(["webServer"],w=>{
-    w.effect(()=>w.webServer.register({kind:"prefix",path:API,handler:handler(local)}),"via-workbench: local panel");
+    w.effect(()=>w.webServer.register({kind:"prefix",path:API,handler:handler(local,sessionStore)}),"via-workbench: local panel");
   });
-  ctx.inject(["tools"],t=>{registerTools(t,local)});
+  ctx.inject(["tools"],t=>{registerTools(t,local,sessionStore)});
+  ctx.inject(["systemPrompt"],sp=>{registerTaskPrompt(sp,sessionStore)});
 }
