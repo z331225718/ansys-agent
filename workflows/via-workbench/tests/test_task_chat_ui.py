@@ -18,7 +18,7 @@ const listeners={};
 function element(selector){
   if(selector==='#case-center'&&!element('#root').innerHTML.includes('id="case-center"'))return null;
   if(selector==='#diagram'&&!element('#root').innerHTML.includes('id="diagram"'))return null;
-  if(selector==='#task-chat-form'&&!element('#root').innerHTML.includes('id="task-chat-form"'))return null;
+  if(selector==='#task-chat-form'&&!element('#task-chat-slot').innerHTML.includes('id="task-chat-form"'))return null;
   if(!elements.has(selector))elements.set(selector,{
     value:'',innerHTML:'',dataset:{},classList:{toggle(){},add(){},remove(){}},
     showModal(){this.open=true},close(){this.open=false},
@@ -64,8 +64,19 @@ const context={
     return {ok:true,json:async()=>state};
   }
 };
+let dark=true,themeChanged;
+context.window.parent.document={body:{hasAttribute:key=>key==='data-ds-dark-theme'&&dark}};
+context.document.documentElement={dataset:{}};
+context.MutationObserver=class{
+  constructor(fn){themeChanged=fn}
+  observe(target,options){assert.equal(target,context.window.parent.document.body)}
+  disconnect(){}
+};
 vm.runInNewContext(fs.readFileSync('web/report.js','utf8')+'\n'+fs.readFileSync('web/app.js','utf8'),context);
 setTimeout(async()=>{
+  assert.equal(context.document.documentElement.dataset.theme,'dark');
+  dark=false;themeChanged();
+  assert.equal(context.document.documentElement.dataset.theme,'light');
   // 1. 启动后向宿主同步位置并携带当前任务元数据（供右侧嵌入式对话自动绑定）
   const loc=posted.find(p=>p.msg.type==='hfss-via-location');
   assert.ok(loc);
@@ -75,8 +86,9 @@ setTimeout(async()=>{
   for(const fn of listeners.message){
     fn({source:context.window.parent,origin:'http://127.0.0.1',data:{type:'hfss-via-chat-context',ready:true,inChat:false,embeddedRight:false,boundTaskId:null}});
   }
-  assert.match(element('#root').innerHTML,/id="task-chat-form"/);
-  assert.match(element('#root').innerHTML,/展开本任务对话/);
+  const chat=element('#task-chat-slot');
+  assert.match(chat.innerHTML,/id="task-chat-form"/);
+  assert.match(chat.innerHTML,/展开本任务对话/);
   // 3. 在快捷输入框直接发送
   element('input:prompt').value='帮我分析 T08 为什么这里回损偏高';
   const sendPromise=element('#task-chat-form').onsubmit({preventDefault(){}});
@@ -90,6 +102,24 @@ setTimeout(async()=>{
   }
   await sendPromise;
   assert.equal(element('input:prompt').value,'');
+  assert.equal(context.window.__viaHasEdits(),false);
+  // 只确认打开对话时保留原文。收到回执时不能清空新输入的下一条。
+  const input=element('input:prompt');
+  const complete=sent=>{
+    const {requestId}=posted.at(-1).msg;
+    for(const fn of listeners.message){
+      fn({source:context.window.parent,origin:context.location.origin,data:{type:'hfss-via-task-chat-result',requestId,ok:true,sent,requestedSend:true}});
+    }
+  };
+  input.value='尚未确认';input.oninput();
+  const pending=element('#task-chat-form').onsubmit({preventDefault(){}});
+  complete(false);await pending;
+  assert.equal(input.value,'尚未确认');
+  assert.equal(context.window.__viaHasEdits(),true);
+  const second=element('#task-chat-form').onsubmit({preventDefault(){}});
+  input.value='下一条';input.oninput();
+  complete(true);await second;
+  assert.equal(input.value,'下一条');
   // 4. 交接弹窗提供「直接发给本任务对话」且自动剥离 handoff 样板
   context.click('handoff');
   assert.match(element('#modal').innerHTML,/直接发给本任务对话/);
@@ -104,13 +134,26 @@ setTimeout(async()=>{
   for(const fn of listeners.message){
     fn({source:context.window.parent,origin:'http://127.0.0.1',data:{type:'hfss-via-chat-context',ready:true,inChat:true,embeddedRight:false,boundTaskId:'f0ecc7d4d3b245'}});
   }
-  assert.match(element('#root').innerHTML,/已直连本任务专属对话/);
-  assert.doesNotMatch(element('#root').innerHTML,/id="task-chat-form"/);
+  assert.match(chat.innerHTML,/已直连本任务专属对话/);
+  assert.doesNotMatch(chat.innerHTML,/id="task-chat-form"/);
   // 6. 切入主工作站右栏嵌入式原生对话：隐藏冗余小输入框和提示条，释放左侧空间
   for(const fn of listeners.message){
     fn({source:context.window.parent,origin:'http://127.0.0.1',data:{type:'hfss-via-chat-context',ready:true,inChat:true,embeddedRight:true,boundTaskId:'f0ecc7d4d3b245'}});
   }
-  assert.doesNotMatch(element('#root').innerHTML,/id="task-chat-form"|已直连本任务专属对话/);
+  assert.doesNotMatch(chat.innerHTML,/id="task-chat-form"|已直连本任务专属对话/);
+  // 开合对话只更新消息栏，不重建任务区，未保存的参数和打开的弹窗不受影响。
+  element('#root').innerHTML='editor';
+  element('#mi-fields').dataset.dirty='1';
+  element('#modal').open=true;
+  for(const fn of listeners.message){
+    fn({source:context.window.parent,origin:context.location.origin,data:{type:'hfss-via-chat-context',ready:true,inChat:false,embeddedRight:false}});
+  }
+  assert.equal(element('#root').innerHTML,'editor');
+  assert.equal(input.value,'下一条');
+  vm.runInNewContext("t={id:'bbb111bbb111bb'}; updateTaskChat()",context);
+  assert.equal(input.value,'');
+  vm.runInNewContext('t=db.task; updateTaskChat()',context);
+  assert.equal(input.value,'下一条');
   console.log('ok');
 },60);
 """
@@ -124,11 +167,42 @@ setTimeout(async()=>{
         self.assertNotIn("--dsh-surface-", client)
         self.assertNotRegex(client, r"#[0-9a-fA-F]{3,8}\b|rgba?\(")
 
+    def test_flow_preference_keeps_guidance_visible_without_task_storage(self):
+        script = r"""
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const prefs=new Map();
+function load(){
+  let toggle;
+  const context={
+    window:{sessionStorage:{getItem:k=>prefs.get(k),setItem:(k,v)=>prefs.set(k,v)}},
+    document:{addEventListener:(name,fn)=>{if(name==='toggle')toggle=fn}}
+  };
+  vm.runInNewContext(fs.readFileSync('web/dag.js','utf8'),context);
+  return {
+    fold:()=>toggle({target:{id:'task-flow',open:false,isConnected:true}}),
+    render:()=>context.window.viaDag({
+      current:'model',status:'ready',headline:'初始建模',detail:'确认裁剪范围',currentStep:'model.cut',
+      nodes:[{id:'model',label:'初始建模',state:'current',steps:[]}],edges:[]
+    },v=>v,()=>'')
+  }
+}
+const flow=load();
+assert.match(flow.render(),/<details id="task-flow" open>/);
+flow.fold();
+const after=load().render();
+assert.doesNotMatch(after,/<details[^>]+open/);
+assert.match(after,/<\/details>[^]*确认裁剪范围/);
+assert.deepEqual([...prefs.values()],['1']);
+"""
+        result = subprocess.run(["node", "-"], cwd=ROOT, input=script,
+                                encoding="utf-8", capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_main_workstation_auto_hides_dsh_sidebar_and_embeds_right_chat(self):
         script = r"""
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const origin='https://dsh.local',frame={current:{contentWindow:{postMessage(){}}}};
-let mod,mainComp,childComp,mainMeta,listener,cursor,values=[],first=true;
+let mod,mainComp,childComp,mainMeta,listener,cursor,values=[],first=true,resize,health,offline=false;
 const react={
   createElement:(type,props,...children)=>({type,props,children}),
   useRef:()=>frame,useReducer:()=>[0,()=>{}],
@@ -147,9 +221,15 @@ const layout={toggleSidebar(){toggled++},closeRightbar(){closedRight++},selectPa
 const host={
   window:{__ModuleLoader__:{load:m=>{mod=m}},addEventListener:(n,fn)=>{if(n==='message')listener=fn},removeEventListener(){}},
   document:{visibilityState:'visible',querySelector:()=>null},
-  location:{origin},AbortController,setTimeout:()=>{},clearTimeout(){},
+  location:{origin},AbortController,setTimeout:(fn,ms)=>{if(ms===8000)health=fn},clearTimeout(){},
+  ResizeObserver:class{
+    constructor(fn){resize=width=>fn([{contentRect:{width}}])}
+    observe(){}
+    disconnect(){}
+  },
   fetch:async(path,opts)=>{
     if(path.endsWith('/start'))return {ok:true,json:async()=>({running:true,hostVersion:'older-host'})};
+    if(path.endsWith('/status')&&offline)throw Error('disconnected');
     if(path.includes('/task-session')&&opts?.method==='GET')return {ok:true,json:async()=>({taskId:'f0ecc7d4d3b245',sessionId:null})};
     if(path.includes('/task-session')&&opts?.method==='POST'){savedBind=JSON.parse(opts.body);return {ok:true,json:async()=>({ok:true,...savedBind})}}
     return {ok:true,json:async()=>({running:true})}
@@ -200,27 +280,23 @@ setImmediate(async()=>{
   assert.equal(closedRight,1);
   await new Promise(setImmediate);
   const tree=render();
-  // 顶栏包含 DSH 导航 / 返回 DSH / 收起对话
+  // 首页保留导航，任务对话不占空间。
   const headerTexts=tree.children[0].children.map(c=>c?.children?.[0]).filter(Boolean);
   assert.ok(headerTexts.includes('DSH 导航'));
   assert.ok(headerTexts.includes('返回 DSH'));
-  assert.ok(headerTexts.includes('收起对话'));
-  // 主体为左右双栏：左工作台 iframe + 中分隔条 + 右对话面板
+  assert.ok(!headerTexts.includes('收起对话'));
   const split=tree.children.at(-1);
   assert.equal(split.children.length,3);
   assert.equal(split.children[0].children[0].type,'iframe');
-  assert.equal(split.children[1].props.role,'separator');
-  const pane=split.children[2], placeholder=pane.children[0];
+  assert.ok(!split.children[1]);
+  const pane=split.children[2];
+  assert.equal(pane.props.style.display,'none');
   assert.equal(pane.props.style.background,'var(--dsw-alias-bg-base)');
   assert.equal(pane.props.style.color,'var(--dsw-alias-label-primary)');
-  assert.equal(placeholder.props.style.color,'var(--dsw-alias-label-secondary)');
-  assert.equal(placeholder.children[0].props.style.color,pane.props.style.color);
-  assert.equal(split.children[1].props.style.borderLeft,'1px solid var(--dsw-alias-border-l2)');
+  split.props.ref({});
   const alert=tree.children.find(c=>c?.props?.role==='alert');
   assert.equal(alert.props.style.background,'var(--dsw-alias-state-warn-tertiary)');
   assert.equal(alert.props.style.color,pane.props.style.color);
-  assert.equal(tree.children[0].children.find(c=>c.children[0]==='收起对话').props.style.borderColor,
-    'var(--dsw-alias-state-business-primary)');
   // 模拟左侧打开任务 f0ecc7d4d3b245 -> 自动创建并绑定专属会话
   listener({source:frame.current.contentWindow,origin,data:{
     type:'hfss-via-location',selection:'task/f0ecc7d4d3b245',headline:'逐轮优化',detail:'',
@@ -233,12 +309,58 @@ setImmediate(async()=>{
   assert.equal(savedBind.sessionId,'sess-auto-1');
   assert.equal(retainedId,'sess-auto-1');
   const tree2=render();
+  const headerButton=(node,label)=>node.children[0].children.find(c=>c.children[0]===label);
+  assert.equal(headerButton(tree2,'收起对话').props.style.borderColor,'var(--dsw-alias-state-business-primary)');
+  const divider=()=>render().children.at(-1).children[1].props;
+  assert.equal(divider().role,'separator');
+  assert.equal(divider().tabIndex,0);
+  assert.equal(divider().style.borderLeft,'1px solid var(--dsw-alias-border-l2)');
+  const press=key=>divider().onKeyDown({key,preventDefault(){}});
+  assert.equal(divider()['aria-valuenow'],60);
+  press('ArrowRight');assert.equal(divider()['aria-valuenow'],65);
+  press('Home');assert.equal(divider()['aria-valuenow'],35);
+  press('End');assert.equal(divider()['aria-valuenow'],78);
+  press('Enter');assert.equal(divider()['aria-valuenow'],60);
+  headerButton(tree2,'收起对话').props.onClick();
+  const hidden=render(),collapsed=hidden.children.at(-1);
+  assert.equal(collapsed.children[0].children[0].type,'iframe');
+  assert.equal(collapsed.children[0].children[0].props.src,split.children[0].children[0].props.src);
+  assert.equal(collapsed.children[2].props.style.display,'none');
+  assert.equal(collapsed.children[2].children[0].props['data-via-task-chat'],'f0ecc7d4d3b245');
+  headerButton(hidden,'展开对话').props.onClick();
+  assert.equal(createdCount,1);
   const rightPane=tree2.children.at(-1).children[2];
   const strip=rightPane.children[0].children[0];
   assert.equal(strip.props.style.background,'var(--dsw-alias-bg-layer-1)');
   assert.equal(strip.children[0].props.style.color,pane.props.style.color);
-  assert.equal(strip.children[1].props.style.color,placeholder.props.style.color);
+  assert.equal(strip.children[1].props.style.color,'var(--dsw-alias-label-secondary)');
   assert.equal(rightPane.children[0].props['data-via-task-chat'],'f0ecc7d4d3b245');
+  // 窄窗单栏切换不重建任务页，放宽后恢复用户之前设定的比例。
+  resize(1600);press('ArrowRight');
+  resize(800);
+  assert.equal(divider()['aria-valuenow'],57);
+  resize(640);
+  const compact=render();
+  assert.ok(!compact.children.at(-1).children[1]);
+  headerButton(compact,'查看对话').props.onClick();
+  const onlyChat=render();
+  assert.equal(onlyChat.children.at(-1).children[0].props.style.display,'none');
+  assert.equal(onlyChat.children.at(-1).children[2].props.style.display,'flex');
+  headerButton(onlyChat,'返回任务').props.onClick();
+  assert.equal(render().children.at(-1).children[0].props.style.display,'flex');
+  resize(1600);assert.equal(divider()['aria-valuenow'],65);
+  // 短暂失联后只重试健康检查，保留原 iframe 和会话。
+  offline=true;await health();
+  const interrupted=render();
+  assert.ok(interrupted.children.find(c=>c?.props?.role==='status'));
+  assert.equal(interrupted.children.at(-1).children[0].children[0].props.src,split.children[0].children[0].props.src);
+  offline=false;await health();
+  assert.ok(!render().children.find(c=>c?.props?.role==='status'));
+  assert.equal(createdCount,1);
+  listener({source:frame.current.contentWindow,origin,data:{
+    type:'hfss-via-location',desk:true,selection:'task/f0ecc7d4d3b245',headline:'任务总控',detail:''
+  }});
+  assert.equal(render().children.at(-1).children[2].props.style.display,'none');
   // 返回首页时释放旧会话；未完成的切换不能把旧任务重新挂载到右栏。
   let finish;
   sessions.create=()=>new Promise(resolve=>{finish=resolve});
@@ -250,14 +372,15 @@ setImmediate(async()=>{
   }
   navigate({id:'bbb111bbb111bb',name:'B'});
   await new Promise(setImmediate);
-  assert.equal(render().children.at(-1).children[2].children[0].children[0].children[0],
-    '正在打开本任务专属对话…');
+  const placeholder=render().children.at(-1).children[2].children[0];
+  assert.equal(placeholder.children[0].children[0],'正在打开本任务专属对话…');
+  assert.equal(placeholder.props.style.color,'var(--dsw-alias-label-secondary)');
+  assert.equal(placeholder.children[0].props.style.color,pane.props.style.color);
   navigate(null);
   finish('late-session');
   await new Promise(setImmediate);
   assert.equal(retainedId,'sess-auto-1');
-  assert.equal(render().children.at(-1).children[2].children[0].children[0].children[0],
-    '任务专属智能体对话');
+  assert.equal(render().children.at(-1).children[2].children[0],null);
   console.log('ok');
 });
 """

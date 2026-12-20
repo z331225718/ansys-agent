@@ -1,6 +1,6 @@
 .vg-panel {
   container-type: inline-size;
-  color: #1b3344;
+  color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
 .vg-header {
@@ -22,13 +22,13 @@
   flex-wrap: wrap;
   padding: 3px;
   border-radius: 8px;
-  background: #eff3f5;
+  background: var(--badge);
   gap: 2px;
 }
 .vg-options .vg-button {
   border: 0;
   background: transparent;
-  color: #546579;
+  color: var(--text);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -39,11 +39,11 @@
   cursor: pointer;
   box-shadow: none;
 }
-.vg-options .vg-button:hover { background: #dfe9ed; }
+.vg-options .vg-button:hover { background: var(--pale); }
 .vg-options .vg-button:focus-visible { outline: 2px solid #21b5a4; outline-offset: 2px; }
 .vg-options .vg-button[aria-pressed="true"] {
-  color: #087c72;
-  background: white;
+  color: var(--accent);
+  background: var(--surface);
   box-shadow: 0 1px 3px #23364924;
 }
 .vg-canvas {
@@ -88,7 +88,7 @@
   padding: 15px 20px;
   row-gap: 8px;
 }
-.vg-label { font-size: 12px; color: #637486; }
+.vg-label { font-size: 12px; color: var(--muted); }
 .vg-label:nth-child(4)::before {
   content: "";
   display: inline-block;
@@ -99,7 +99,7 @@
   background: #ef754f;
 }
 .vg-limit, .vg-value { font-weight: 600; }
-.vg-limit { color: #087c72; }
+.vg-limit { color: var(--accent); }
 .vg-status {
   padding: 16px 20px 20px;
   display: flex;
@@ -107,18 +107,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px 14px;
-  border-top: 1px solid #edf1f3;
+  border-top: 1px solid var(--line);
 }
 .vg-status-text {
   margin: 0;
   font-size: 13px;
   line-height: 1.6;
-  color: #536779;
+  color: var(--text);
 }
 .vg-retry {
-  border: 1px solid #cfdbe3;
-  background: #fff;
-  color: #1b3344;
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  color: var(--ink);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -126,7 +126,7 @@
   border-radius: 6px;
   cursor: pointer;
 }
-.vg-retry:hover { border-color: #087c72; color: #087c72; }
+.vg-retry:hover { border-color: #087c72; color: var(--accent); }
 @container (max-width: 450px) {
   .vg-header, .vg-readout { padding-inline: 12px; }
   .vg-options .vg-button { padding-inline: 9px; }

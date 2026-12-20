@@ -1,6 +1,6 @@
 /* Initial modeling editor. Layout is based on its host pane, including DSH. */
 #mi-root{container-type:inline-size;overflow-wrap:anywhere}
-.mi-library{--mi-bg:#f5f9fa}
+.mi-library{--mi-bg:var(--subtle)}
 .mi-bar,.mi-execution{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;padding:15px 20px}
 .mi-library .actions{flex-wrap:wrap;gap:6px}
 .mi-bar{border-bottom:1px solid var(--line)}
@@ -10,11 +10,11 @@
 .mi-work{display:grid;grid-template-columns:246px minmax(0,1fr)}
 .mi-nav{background:var(--mi-bg);border-right:1px solid var(--line);padding:12px}
 .mi-nav button{display:flex;align-items:center;width:100%;gap:8px;text-align:left;padding:12px 9px;border-radius:7px;font-size:13px}
-.mi-nav button:hover{background:#e9f3f3}
-.mi-nav [aria-current]{background:var(--pale);font-weight:600;color:#006b60}
-.mi-nav i{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;font:12px Consolas,monospace;background:#e3ebef;color:#52677d}
-.mi-nav i.mi-done,.mi-nav [aria-current] i{background:var(--accent);color:white}
-.mi-nav small{margin-left:auto;color:#597081;font-weight:400}
+.mi-nav button:hover{background:var(--pale)}
+.mi-nav [aria-current]{background:var(--pale);font-weight:600;color:var(--accent)}
+.mi-nav i{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;font:12px Consolas,monospace;background:var(--badge);color:var(--text)}
+.mi-nav i.mi-done,.mi-nav [aria-current] i{background:var(--accent-fill);color:white}
+.mi-nav small{margin-left:auto;color:var(--text);font-weight:400}
 .mi-nav select{display:none}
 .mi-editor{min-width:0}
 .mi-editor .head{min-height:48px;height:auto;padding-block:10px}
@@ -26,10 +26,10 @@
 .mi-control input:disabled,.mi-control select:disabled{background:var(--mi-bg);cursor:default}
 .mi-preset,#mi-fields:has(.mi-preset) .mi-control:first-child{grid-column:1/-1}
 .mi-preset{padding:12px 14px 4px;border-radius:8px;background:var(--mi-bg)}
-.mi-preset p{color:#355261;font-size:13px}
-.mi-issues{font-size:12px;background:#fffbf2;color:#845604;border-left:3px solid #d69b2e;padding:8px 12px;line-height:1.7}
+.mi-preset p{color:var(--text);font-size:13px}
+.mi-issues{font-size:12px;background:var(--warn-bg);color:var(--warn);border-left:3px solid #d69b2e;padding:8px 12px;line-height:1.7}
 .mi-issues ul{margin:2px 0 0;padding-left:18px}
-.mi-upload{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:12px;background:var(--mi-bg);border:1px dashed #afc7ca;border-radius:8px}
+.mi-upload{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:12px;background:var(--mi-bg);border:1px dashed var(--edge);border-radius:8px}
 .mi-upload details{flex-basis:100%;min-width:0}
 .mi-library summary,.mi-records summary,.mi-preview summary{cursor:pointer;color:var(--accent);font-size:13px;font-weight:600}
 .mi-actions{border-top:1px solid var(--line);padding-top:12px}
@@ -38,24 +38,24 @@
 .mi-actions span{flex-basis:100%;line-height:1.5}
 #mi-fields:not([data-dirty])~.mi-actions [data-action="mi-discard"]{display:none}
 #mi-fields:not([data-dirty]):has(.mi-preset:not([hidden]))~.mi-actions [data-action="mi-save"]{display:none}
-#mi-fields[data-dirty]~.mi-actions span{color:#845604}
+#mi-fields[data-dirty]~.mi-actions span{color:var(--warn)}
 .mi-reopen,#mi-switch{background:var(--mi-bg);border-radius:9px;padding:12px}
 .mi-reopen{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .mi-reopen p{flex:1 1 220px}
-#mi-switch p{color:#355261;margin-bottom:8px}
-.mi-execution{background:#f2f9f7;border-top:1px solid #d3e9e3}
+#mi-switch p{color:var(--text);margin-bottom:8px}
+.mi-execution{background:var(--tint);border-top:1px solid var(--tint-line)}
 .mi-execution>div:first-child{flex:1 1 300px}
-.mi-execution p{margin-top:3px;color:#42655f}
+.mi-execution p{margin-top:3px;color:var(--accent)}
 .mi-records{margin-top:14px}
 .mi-records summary{padding:14px 20px}
 .mi-records summary span{margin-left:8px;color:var(--muted);font-weight:400}
 .mi-records[open] summary{border-bottom:1px solid var(--line)}
 .mi-preview summary{padding-block:5px}
-@container (max-width:740px){
+@container (max-width:800px){
   .mi-work{grid-template-columns:minmax(0,1fr)}
   .mi-nav{border-right:0;padding:10px 14px}
   .mi-nav>div{display:none}
-  .mi-nav select{display:block;width:100%;border:1px solid #cfdbe3;border-radius:6px;padding:8px;background:white;font-size:13px;font-weight:600}
+  .mi-nav select{display:block;width:100%;border:1px solid var(--edge);border-radius:6px;padding:8px;background:var(--surface);font-size:13px;font-weight:600}
   .mi-bar,.mi-execution,.mi-editor .inner,.mi-records summary{padding:13px 14px}
   .mi-editor .head{padding-inline:14px}
   .mi-library .btn{padding-inline:8px;font-size:12px}

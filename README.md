@@ -1,5 +1,11 @@
 # HFSS 3D Layout 过孔优化工作台
 
+**2.1.18 · 切换对话时保留编辑内容**　[下载 2.1.18 离线包](downloads/HFSS-Via-Workbench-2.1.18.zip?raw=true) · [工作台操作说明](workflows/via-workbench/README.md#工作台布局与草稿) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+- 项目首页、源板页和任务总控使用整个面板。打开任务后自动分栏，窗口较窄时可在任务和对话之间切换。工作台与对话同步跟随 DSH 深浅主题。
+- 收起对话、调整宽度或短暂断线时，保留当前表单及弹窗。快捷输入的草稿按任务分别保留在当前页面内，关闭或重新加载页面会清除草稿。
+- 任务页直接显示器件、出线层与 P/N 网络。点击「收起流程」可腾出空间继续编辑，当前步骤和操作提示仍然可见。
+
 **2.1.17 · 双栏工作站深浅主题适配**　[下载 2.1.17 离线包](downloads/HFSS-Via-Workbench-2.1.17.zip?raw=true) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
 
 - 右侧原生对话、任务绑定条和操作按钮随 DSH 主题切换，修复深色模式下的白底浅字。

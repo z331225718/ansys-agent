@@ -1,4 +1,13 @@
 "use strict";
+// Store only the disclosure preference. The current step and guidance stay visible.
+const dagPreference='hfss-via:fold-flow';
+let foldedFlow=false;
+try{foldedFlow=window.sessionStorage.getItem(dagPreference)==='1'}catch{}
+document.addEventListener('toggle',event=>{
+  if(event.target.id!=='task-flow'||!event.target.isConnected)return;
+  foldedFlow=!event.target.open;
+  try{window.sessionStorage.setItem(dagPreference,foldedFlow?'1':'0')}catch{}
+},true);
 // Render the same DAG consumed by the agent. Only a click can open evidence.
 window.viaDag=function(dag,esc,icon,editableModel=false){
   if(!dag)return '';
@@ -30,9 +39,13 @@ window.viaDag=function(dag,esc,icon,editableModel=false){
       `<button type="button" data-action="mi-show" data-key="${esc(key)}">${inner}</button>`:inner}</li>`
   }).join('');
   return `<section class="dag panel ${dag.status}" aria-label="任务 DAG">
-    <div class="dag-title" role="status"><strong>DAG</strong><b>${esc(dag.headline)}</b><span>${labels[dag.status]}</span>
-    <code>${esc(dag.currentStep)}</code></div>
-    <nav class="graph ${branch?'branch':''}" aria-label="查看流程节点">${route}${graph}</nav>
-    <div class="dag-info">${current.steps.length>1?`<ol>${steps}</ol>`:''}<p>${esc(dag.detail)}</p></div>
+    <details id="task-flow" ${foldedFlow?'':'open'}>
+      <summary class="dag-title"><strong>DAG</strong><b>${esc(dag.headline)}</b><span>${labels[dag.status]}</span>
+        <code>${esc(dag.currentStep)}</code><small><span class="fold-label">收起流程</span><span class="unfold-label">展开流程</span>${icon('down')}</small>
+      </summary>
+      <nav class="graph ${branch?'branch':''}" aria-label="查看流程节点">${route}${graph}</nav>
+      ${current.steps.length>1?`<div class="dag-info"><ol>${steps}</ol></div>`:''}
+    </details>
+    <p class="dag-guidance" role="status">${esc(dag.detail)}</p>
   </section>`;
 };

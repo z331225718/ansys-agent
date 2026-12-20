@@ -7,9 +7,12 @@ window.__ModuleLoader__.load({
     const id = "via-workbench";
     const title = "过孔优化";
     const api = "/api/hfss-via";
-    const shellVersion = "2.1.17";
+    const shellVersion = "2.1.18";
     const TASK_CHAT_SLOT = "via.task.conversation";
     const SPLIT_KEY = "hfss-via:split-pct";
+    const DEFAULT_SPLIT = 60;
+    const MIN_SPLIT = 35, MAX_SPLIT = 78;
+    const MIN_WORK = 390, MIN_CHAT = 340, DIVIDER = 10;
 
     const hostApi = { sidebarRight: null, sessions: null, uiWorkspace: null, layout: null };
     const hostListeners = new Set();
@@ -27,9 +30,9 @@ window.__ModuleLoader__.load({
     function readSplitPct() {
       try {
         const v = Number(window.localStorage.getItem(SPLIT_KEY));
-        if (Number.isFinite(v) && v >= 35 && v <= 78) return v;
+        if (Number.isFinite(v) && v >= MIN_SPLIT && v <= MAX_SPLIT) return v;
       } catch { /* ignore */ }
-      return 60;
+      return DEFAULT_SPLIT;
     }
     function saveSplitPct(v) {
       try { window.localStorage.setItem(SPLIT_KEY, String(Math.round(v))); } catch { /* ignore */ }
@@ -107,7 +110,8 @@ window.__ModuleLoader__.load({
         await sessions.using(sessionId, { source: "via-workbench", facets: { conversation: true } }, async ref => {
           const conv = ref.binding?.ctx?.get?.("conversation");
           if (typeof conv?.send === "function") {
-            await conv.send(clean);
+            const result = await conv.send(clean);
+            if (result === false || result?.ok === false) throw new Error(result?.error?.message || "发送消息失败");
             sent = true;
           } else if (typeof ref.binding?.session?.prompt === "function") {
             const r = await ref.binding.session.prompt([{ type: "text", text: clean }], "queue");
@@ -152,7 +156,7 @@ window.__ModuleLoader__.load({
         setTimeout(dock, 380);
       }
       const sent = await deliverPrompt(sessionId, prompt, send);
-      return { ok: true, sessionId, sent };
+      return { ok: true, sessionId, sent, requestedSend: Boolean(send) };
     }
 
     function ViaIcon() {
@@ -250,6 +254,8 @@ window.__ModuleLoader__.load({
       const [boundTaskId, setBoundTaskId] = React.useState(null);
       const [activeTask, setActiveTask] = React.useState(null);
       const [chatVisible, setChatVisible] = React.useState(true);
+      const [compactChat, setCompactChat] = React.useState(false);
+      const [width, setWidth] = React.useState(0);
       const [splitPct, setSplitPct] = React.useState(readSplitPct);
       const [dragging, setDragging] = React.useState(false);
       const [embedded, setEmbedded] = React.useState(null);
@@ -258,6 +264,27 @@ window.__ModuleLoader__.load({
       const [page, showPage] = React.useState(null);
       const [bootFailed, setBootFailed] = React.useState(false);
       const viewKey = "hfss-via:view:" + (sessionKey ? "chat:" + sessionKey : "panel");
+      const dag = page?.viewKey === viewKey && page.attempt === attempt ? page : null;
+      const taskView = canEmbedRight && !!activeTask && !dag?.desk;
+      const available = width - DIVIDER;
+      const compact = width > 0 && available < MIN_WORK + MIN_CHAT;
+      const showRightChat = Boolean(taskView && (compact ? compactChat : chatVisible));
+      const split = showRightChat && !compact;
+      const minPct = split && width ? Math.max(MIN_SPLIT, MIN_WORK * 100 / available) : MIN_SPLIT;
+      const maxPct = split && width ? Math.min(MAX_SPLIT, 100 - MIN_CHAT * 100 / available) : MAX_SPLIT;
+      const clamp = v => Math.max(minPct, Math.min(maxPct, v));
+      const share = clamp(splitPct);
+
+      // DSH's own sidebars can resize the panel without a window resize.
+      React.useEffect(() => {
+        if (!isMain || !status?.running || !boot.splitEl || typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+        observer.observe(boot.splitEl);
+        return () => observer.disconnect();
+      }, [isMain, status?.running]);
+      React.useEffect(() => {
+        if (!compact || !taskView) setCompactChat(false);
+      }, [compact, taskView]);
 
       // Entering the dedicated plugin workstation collapses DSH's outer sidebar & rightbar automatically.
       React.useEffect(() => {
@@ -328,8 +355,8 @@ window.__ModuleLoader__.load({
           target.postMessage({
             type: "hfss-via-chat-context",
             ready: canTaskChat,
-            inChat: Boolean(sessionKey) || (canEmbedRight && chatVisible),
-            embeddedRight: canEmbedRight && chatVisible,
+            inChat: Boolean(sessionKey) || showRightChat,
+            embeddedRight: showRightChat,
             boundTaskId: effectiveBound
           }, location.origin);
         } catch { /* ignore disposed iframe */ }
@@ -349,13 +376,17 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         postChatContext(frame.current?.contentWindow, boundTaskId);
-      }, [canTaskChat, canEmbedRight, chatVisible, sessionKey, boundTaskId, activeTask?.id, embedded?.taskId]);
+      }, [canTaskChat, canEmbedRight, showRightChat, sessionKey, boundTaskId, activeTask?.id, embedded?.taskId]);
 
       function stopBootWatch() {
         if (boot.timer != null && typeof clearTimeout === "function") clearTimeout(boot.timer);
         boot.timer = null;
       }
       function manualRetry() {
+        let edited = false;
+        try { edited = frame.current?.contentWindow?.__viaHasEdits?.(); }
+        catch { /* The old page may be unavailable after a failed load. */ }
+        if (edited && !window.confirm("重新连接会清除未保存的表单和快捷消息草稿。仍要重新连接吗？")) return;
         boot.autoRetried = false;
         setBootFailed(false);
         retry();
@@ -386,7 +417,11 @@ window.__ModuleLoader__.load({
             update(body);
             next = setTimeout(() => check(false), 8000);
           } catch (error) {
-            if (!signal.aborted) update({ error: error.message || "无法连接工作台" });
+            if (signal.aborted) return;
+            const errorText = error.message || "无法连接工作台";
+            // A failed health check must not unmount an editor with unsaved fields.
+            update(prev => !start && prev?.running ? { ...prev, error: errorText } : { error: errorText });
+            if (!start) next = setTimeout(() => check(false), 8000);
           }
         }
         check(true);
@@ -404,7 +439,7 @@ window.__ModuleLoader__.load({
             const { headline, detail, selection, task } = event.data;
             if (typeof headline === "string" && typeof detail === "string") {
               remember(viewKey, selection);
-              showPage({ viewKey, attempt, headline, detail });
+              showPage({ viewKey, attempt, headline, detail, desk: event.data.desk === true });
             }
             if (task && typeof task.id === "string" && /^[0-9a-f]{14}$/.test(task.id)) {
               setActiveTask(prev => prev?.id === task.id && prev?.name === task.name && prev?.cwd === task.cwd
@@ -440,11 +475,12 @@ window.__ModuleLoader__.load({
             }
             (async () => {
               if (canEmbedRight) {
-                setChatVisible(true);
+                if (compact) setCompactChat(true);
+                else setChatVisible(true);
                 const sid = await attachTask({ id: taskId, name: taskName || "", cwd: cwd || "" });
                 if (!sid) throw new Error("无法加载本任务专属对话");
                 const sent = await deliverPrompt(sid, prompt, send);
-                return { ok: true, sessionId: sid, sent };
+                return { ok: true, sessionId: sid, sent, requestedSend: Boolean(send) };
               }
               return openTaskChatExternal({ taskId, taskName, cwd, prompt, send });
             })().then(res => {
@@ -470,31 +506,46 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
-      }, [appendDraft, viewKey, attempt, canTaskChat, canEmbedRight, chatVisible, sessionKey, boundTaskId, activeTask, embedded]);
+      }, [appendDraft, viewKey, attempt, canTaskChat, canEmbedRight, compact, showRightChat, sessionKey, boundTaskId, activeTask, embedded]);
 
-      function startResize(e) {
-        if (!boot.splitEl || e.button !== 0) return;
-        e.preventDefault();
-        const rect = boot.splitEl.getBoundingClientRect();
-        if (!rect.width) return;
-        setDragging(true);
-        const onMove = (ev) => {
-          const pct = Math.max(35, Math.min(78, ((ev.clientX - rect.left) / rect.width) * 100));
-          setSplitPct(pct);
-        };
-        const onUp = (ev) => {
-          window.removeEventListener("pointermove", onMove);
-          window.removeEventListener("pointerup", onUp);
-          window.removeEventListener("pointercancel", onUp);
-          const pct = Math.max(35, Math.min(78, ((ev.clientX - rect.left) / rect.width) * 100));
-          setSplitPct(pct);
-          saveSplitPct(pct);
-          setDragging(false);
-        };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
+      function commitSplit(pct) {
+        setSplitPct(pct);
+        saveSplitPct(pct);
       }
+      function resizeByKey(e) {
+        const step = e.shiftKey ? 1 : 5;
+        const positions = {
+          ArrowLeft: clamp(share - step), ArrowRight: clamp(share + step),
+          Home: minPct, End: maxPct, Enter: DEFAULT_SPLIT
+        };
+        if (!Object.hasOwn(positions, e.key)) return;
+        e.preventDefault();
+        commitSplit(positions[e.key]);
+      }
+      function startResize(e) {
+        if (e.button !== 0 || !e.isPrimary || available <= 0 || !split) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        boot.drag = { id: e.pointerId, x: e.clientX, initial: splitPct, share };
+        setDragging(true);
+      }
+      function moveResize(e, commit = false) {
+        const drag = boot.drag;
+        if (!drag || drag.id !== e.pointerId) return;
+        const delta = e.clientX - drag.x;
+        const pct = delta ? clamp(drag.share + delta * 100 / available) : drag.initial;
+        if (commit) {
+          boot.drag = null;
+          setDragging(false);
+          commitSplit(pct);
+        } else setSplitPct(pct);
+      }
+      function cancelResize() {
+        if (!boot.drag) return;
+        setSplitPct(boot.drag.initial);
+        setDragging(false);
+        boot.drag = null;
+      }
+      React.useEffect(() => { if (!split) cancelResize(); }, [split]);
 
       function checkBooted() {
         if (boot.booted) return true;
@@ -526,8 +577,6 @@ window.__ModuleLoader__.load({
         }, 1500);
       }
 
-      // /status describes the shared service. Only this iframe knows its task.
-      const dag = page?.viewKey === viewKey && page.attempt === attempt ? page : null;
       if (!status?.running) {
         return h("div", { style: { ...surface, padding: 24, lineHeight: 1.7, overflowWrap: "anywhere" } },
           h("strong", null, title + " · v" + shellVersion),
@@ -535,8 +584,7 @@ window.__ModuleLoader__.load({
           status?.error && h("button", { type: "button", style: actionStyle, onClick: manualRetry }, "重试"));
       }
 
-      const showRightChat = canEmbedRight && chatVisible;
-      const rightBody = !showRightChat ? null :
+      const rightBody = !canEmbedRight || !activeTask ? null :
         embedded?.ref && embedded.taskId === activeTask?.id
           ? h("div", {
               style: { display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0, height: "100%" },
@@ -550,9 +598,10 @@ window.__ModuleLoader__.load({
               }
             },
             h("span", {
-              style: { fontWeight: 600, color: primary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
-            }, "本任务智能体对话 · " + (embedded.taskName || embedded.taskId)),
-            h("span", { style: { fontSize: 11, color: secondary, whiteSpace: "nowrap" } }, "已自动绑定 · 免 handoff")),
+              style: { fontWeight: 600, color: primary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+              title: activeTask.name || embedded.taskId
+            }, activeTask.name || embedded.taskId),
+            h("span", { style: { fontSize: 12, color: secondary, whiteSpace: "nowrap" } }, "已绑定本任务")),
             h("div", { style: { display: "flex", flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" } },
               h(SessionProvider, { key: embedded.sessionId, session: embedded.ref },
                 renderSlot(TASK_CHAT_SLOT, {}))))
@@ -563,11 +612,9 @@ window.__ModuleLoader__.load({
               }
             },
             h("strong", { style: { color: primary, fontSize: 14 } },
-              embedded?.loading ? "正在打开本任务专属对话…" : embedded?.error ? "无法加载对话" : "任务专属智能体对话"),
+              embedded?.error ? "无法加载对话" : "正在打开本任务专属对话…"),
             h("p", { style: { margin: 0, maxWidth: 300 } },
-              embedded?.error || (embedded?.loading
-                ? "正在自动绑定当前任务上下文，稍候即可直接对话。"
-                : "在左侧打开或新建任意过孔任务，右侧会自动加载该任务的专属智能体对话，无需手动绑定。")),
+              embedded?.error || "正在绑定当前任务，稍候即可直接对话。"),
             embedded?.error && activeTask && h("button", {
               type: "button", style: actionStyle, onClick: () => attachTask(activeTask)
             }, "重试"));
@@ -585,11 +632,11 @@ window.__ModuleLoader__.load({
           title: dag?.detail || "",
           style: { flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }
         }, dag?.headline || "本机工作台"),
-        canEmbedRight && h("button", {
-          type: "button", style: chatVisible ? activeActionStyle : actionStyle,
-          title: chatVisible ? "收起右侧智能体对话" : "展开右侧智能体对话",
-          onClick: () => setChatVisible(v => !v)
-        }, chatVisible ? "收起对话" : "展开对话"),
+        taskView && h("button", {
+          type: "button", style: showRightChat ? activeActionStyle : actionStyle,
+          "aria-expanded": showRightChat,
+          onClick: () => compact ? setCompactChat(v => !v) : setChatVisible(v => !v)
+        }, compact ? (compactChat ? "返回任务" : "查看对话") : (chatVisible ? "收起对话" : "展开对话")),
         h("button", { type: "button", style: actionStyle, onClick: manualRetry }, "重新连接")
       ].filter(Boolean);
 
@@ -603,7 +650,8 @@ window.__ModuleLoader__.load({
         }
       });
 
-      const bodyEl = !showRightChat ? iframeEl : h("div", {
+      // Keep both panes mounted. Reparenting an iframe reloads it, losing edits and dialogs.
+      const bodyEl = !isMain ? iframeEl : h("div", {
         ref: el => { boot.splitEl = el; },
         style: {
           display: "flex", flex: 1, minWidth: 0, minHeight: 0, width: "100%", overflow: "hidden"
@@ -611,23 +659,30 @@ window.__ModuleLoader__.load({
       },
       h("div", {
         style: {
-          display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0,
-          flex: `0 1 ${splitPct}%`
+          display: compact && showRightChat ? "none" : "flex", flexDirection: "column",
+          minWidth: 0, minHeight: 0, flex: split ? `0 0 calc((100% - ${DIVIDER}px) * ${share / 100})` : 1
         }
       }, iframeEl),
-      h("div", {
-        role: "separator", "aria-orientation": "vertical", "aria-label": "调整工作台与对话宽度",
-        onPointerDown: startResize,
+      split && h("div", {
+        role: "separator", tabIndex: 0, "aria-orientation": "vertical", "aria-label": "调整工作台与对话宽度",
+        "aria-valuemin": Math.round(minPct), "aria-valuemax": Math.round(maxPct),
+        "aria-valuenow": Math.round(share), "aria-valuetext": `工作台占 ${Math.round(share)}%`,
+        title: "拖动或按左右方向键调整宽度，双击或按 Enter 恢复默认比例",
+        onKeyDown: resizeByKey, onDoubleClick: () => commitSplit(DEFAULT_SPLIT),
+        onPointerDown: startResize, onPointerMove: e => moveResize(e), onPointerUp: e => moveResize(e, true),
+        onPointerCancel: cancelResize, onLostPointerCapture: cancelResize,
         style: {
-          width: 6, flexShrink: 0, cursor: "col-resize",
-          background: dragging ? accent : "transparent",
-          borderLeft: border, borderRight: border,
-          transition: "background 120ms ease"
+          display: "grid", placeItems: "center", width: DIVIDER, boxSizing: "border-box",
+          flexShrink: 0, cursor: "col-resize", touchAction: "none", userSelect: "none",
+          background: dragging ? accent : "var(--dsw-alias-bg-layer-1)",
+          borderLeft: border, borderRight: border, outlineOffset: -2, outlineColor: accent
         }
-      }),
+      }, h("span", { "aria-hidden": true, style: {
+        width: 3, height: 36, borderRadius: 3, background: dragging ? surface.background : secondary
+      } })),
       h("div", {
         style: {
-          display: "flex", flexDirection: "column", flex: "1 1 0%", minWidth: 320, minHeight: 0,
+          display: showRightChat ? "flex" : "none", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0,
           overflow: "hidden", ...surface
         }
       }, rightBody));
@@ -640,13 +695,16 @@ window.__ModuleLoader__.load({
       },
       h("div", {
         style: {
-          display: "flex", alignItems: "center", gap: 8, fontSize: 12,
+          display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, fontSize: 12,
           padding: "6px 12px", borderBottom: border, flexShrink: 0
         }
       }, ...headerItems),
       status.hostVersion !== shellVersion && h("div", {
         role: "alert", style: alertStyle
       }, "DSH 页面和插件版本不一致，请完全退出 DSH 后重新打开。"),
+      status.error && h("div", {
+        role: "status", style: alertStyle
+      }, "暂时无法连接工作台，已保留当前页面。正在重试… ", status.error),
       bootFailed && h("div", {
         role: "alert", style: alertStyle
       }, "工作台页面脚本未完成加载，请点击右上角「重新连接」或重启 DSH。"),
