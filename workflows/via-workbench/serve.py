@@ -210,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
             and (not origins or origins == ["http://" + hosts[0]])
         )
 
-    def _send(self, status: int, data: bytes, mime: str, *, download: bool = False):
+    def _send(self, status: int, data: bytes, mime: str, *, download: str = ""):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
@@ -223,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
             "object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
         )
         if download:
-            self.send_header("Content-Disposition", 'attachment; filename="config.example.xml"')
+            self.send_header("Content-Disposition", f'attachment; filename="{download}"')
         try:
             self.end_headers()
             self.wfile.write(data)
@@ -272,6 +272,38 @@ class Handler(BaseHTTPRequestHandler):
             # Capture mutable state before allowing another request to modify it.
             data = json.dumps(state, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self._send(status, data, JSON)
+
+    def _final_report(self):
+        import antipad_extract
+        import round_plots
+        from final_report import render_final_report_html
+
+        selections = self.headers.get_all("X-Via-Selection", [])
+        if len(selections) != 1 or not re.fullmatch(r"task/[A-Za-z0-9_-]{1,80}", selections[0]):
+            return self._error(400, "请先选择要导出的归档任务")
+        ident = selections[0].split("/")[1]
+        wb = self.server.workbench
+        try:
+            # Read a snapshot without state() refreshing unrelated board jobs.
+            with self.server.lock, record_lock(wb.root):
+                db = wb.read()
+            task = db["tasks"].get(ident)
+            if not task or task.get("id") != ident:
+                return self._error(404, "找不到这个任务，请刷新后重新选择")
+            if task.get("phase") != 5:
+                return self._error(400, "任务尚未归档，无法导出 Final 报告")
+            folder, _ = wb.locations(task)
+            plans = db.get("optimizations", {})
+            state = dict(task=task, optimizations=plans, plotSources=round_plots.sources(db, task),
+                         antipadLayers=task.get("layers") or antipad_extract.cached_layers(wb.root, task),
+                         roundPlots=round_plots.view(wb.root, task, plans.get(ident)))
+            report = render_final_report_html(state, task_dir=folder, queue_root=wb.root)
+        except ValueError as exc:
+            return self._error(400, str(exc) or "归档数据不可用")
+        except (OSError, RuntimeError):
+            return self._error(500, "无法读取归档，请检查项目目录和文件权限")
+        self._send(200, report["html"].encode("utf-8"), "text/html; charset=utf-8",
+                   download=report["filename"])
 
     def _from_panel(self):
         host = self.server
@@ -387,8 +419,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._state()
         elif path == "/api/summary":
             return self._state(compact=True)
+        elif path == "/api/final-report":
+            return self._final_report()
         elif path == "/api/template":
-            return self._send(200, configs.template_path().read_bytes(), XML, download=True)
+            return self._send(200, configs.template_path().read_bytes(), XML, download="config.example.xml")
         elif path in ASSETS:
             filename, mime = ASSETS[path]
             data = (WEB / filename).read_bytes()

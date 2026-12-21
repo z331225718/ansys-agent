@@ -845,6 +845,9 @@ test("loopback panel filters routes and embeds only same-origin UI", async t => 
   assert.equal(ui.status,200);
   assert.match(ui.headers["Content-Security-Policy"],/frame-ancestors 'self'/);
   assert.match(ui.body.toString(),/dag.js/);
+  const missing = await send("/ui/api/final-report","GET",{"x-via-selection":"task/deleted"});
+  assert.equal(missing.status,404);
+  assert.match(JSON.parse(missing.body).error,/找不到这个任务/);
   const diagnostic = await send("/ui/api/version");
   assert.equal(diagnostic.status,200);
   assert.equal(diagnostic.headers["Cache-Control"],"no-store");

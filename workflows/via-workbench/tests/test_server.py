@@ -50,6 +50,38 @@ class ServerTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_final_report_requires_explicit_archived_task_and_valid_best(self):
+        task = dict(id="case-B", name="所选任务", phase=4, rounds=[], layers=[{}])
+        db = dict(current="case-A", tasks={"case-B": task, "case-A": dict(name="其他任务")})
+        self.workbench.read.return_value = db
+        self.workbench.locations.return_value = (self.workbench.root / "tasks" / "case-B", None)
+
+        def download(selection):
+            return self.request("/api/final-report", **{"X-Via-Selection": selection})
+
+        self.assertEqual(self.request("/api/final-report")[0], 400)
+        self.assertEqual(download("task/../case-B")[0], 400)
+        self.assertEqual(download("task/deleted")[0], 404)
+        self.assertIn("尚未归档", json.loads(download("task/case-B")[2])["error"])
+        task["phase"] = 5
+        status, headers, raw = download("task/case-B")
+        self.assertEqual(status, 400)
+        self.assertNotIn("Content-Disposition", headers)
+        self.assertIn("最佳轮", json.loads(raw)["error"])
+        task.update(rounds=[dict(number=0, version="R0")], best=dict(version="R0"))
+        status, headers, raw = download("task/case-B")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(headers["Content-Disposition"], 'attachment; filename="via-final-case-B.html"')
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        html = raw.decode()
+        self.assertIn("所选任务 · case-B", html)
+        self.assertIn("最佳方案即 T0", html)
+        self.assertNotRegex(html, r"其他任务|<script|(?:src|href)=")
+        self.assertEqual(db["current"], "case-A")
+        self.workbench.write.assert_not_called()
+        self.workbench.state.assert_not_called()
+
     def test_version_and_cache_keys_are_independent_of_task_records(self):
         status, headers, raw = self.request("/api/version")
         self.assertEqual(status, 200)

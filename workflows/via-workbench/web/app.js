@@ -1177,7 +1177,10 @@ function progressHandoff(){
   return handoffBox('交给 '+agentName,prompt,tag('仅查看进度'))
 }
 function nextAction(managed){
-  if(t.mode!=='active'||db.dag.current==='archive')return reportButton('primary')+btn('export','导出记录','save');
+  if(t.mode!=='active'||db.dag.current==='archive'){
+    const final=db.dag.current==='archive'?btn('final-report','导出 Final 报告（HTML）','file'):'';
+    return reportButton('primary')+final+btn('export','导出记录','save')
+  }
   if(managed&&!managed.canRecord)return '';
   if(t.intent)return btn('submit','登记已提交','plus','primary');
   if(db.dag.current==='baseline'){
@@ -1331,6 +1334,19 @@ function saveFile(blob,name){
   a.href=url;a.download=name;a.click();
   setTimeout(()=>URL.revokeObjectURL(url),5000)
 }
+async function exportFinalReport(){
+  const id=t?.id;
+  if(!id||t.phase!==5)return notify('请先选择要导出的归档任务。');
+  busy=true;
+  try{
+    const response=await fetch('api/final-report',{cache:'no-store',headers:{'X-Via-Selection':'task/'+id}});
+    if(!response.ok)throw Error((await response.json()).error||'归档数据不可用');
+    const name=response.headers.get('Content-Disposition')?.match(/filename="(via-final-[A-Za-z0-9_-]+[.]html)"/)?.[1];
+    if(!name)throw Error('未收到报告文件，请检查工作台版本。');
+    saveFile(await response.blob(),name)
+  }catch(err){notify('无法导出 Final 报告。'+err.message)}
+  finally{busy=false}
+}
 function reportButton(cls=''){
   return t.phase>=3||t.rounds?.length||t.attempts?.length||db.optimizations?.some(x=>x.id===t.id)
     ?btn('report','导出优化报告','file',cls):''
@@ -1393,6 +1409,7 @@ function click(op,button){
   if(op.startsWith('mi-'))return modelInputs.click(op,button);
   if(hasModelEdits()&&!['close','history','details','menu','export','report','plots','open-task-chat'].includes(op)&&!op.startsWith('stage'))
     return notify('请先保存本项或放弃修改，再继续操作。');
+  if(op==='final-report')return exportFinalReport();
   if(op==='report')return exportReport(button);
   if(op==='plots')return openPlots(button);
   if(op==='close')return modal.close();

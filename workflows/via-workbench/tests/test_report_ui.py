@@ -369,6 +369,28 @@ setImmediate(async()=>{
     assert.match(await file.text(),wave==='tdr'?/Diff1 TDR/:/SDD11/);
   }
   assert.equal(vm.runInNewContext('t.id',context),'case-A');
+  element('#modal').open=false;
+  const count=downloads.length;
+  await context.click('final-report');
+  assert.match(element('#toast').textContent,/归档任务/);
+  vm.runInNewContext('t={...saved,phase:5}',context);
+  assert.match(vm.runInNewContext("db.dag={current:'archive'}; nextAction()",context),/导出 Final 报告（HTML）/);
+  let available=false;
+  context.fetch=async(path,opts)=>{
+    assert.equal(path,'api/final-report');
+    assert.equal(opts.headers['X-Via-Selection'],'task/case-A');
+    if(!available)return {ok:false,json:async()=>({error:'找不到这个任务'})};
+    return {ok:true,headers:{get:()=>'attachment; filename="via-final-case-A.html"'},
+      blob:async()=>new Blob(['Final R5'])}
+  };
+  await context.click('final-report');
+  assert.match(element('#toast').textContent,/找不到这个任务/);
+  assert.equal(downloads.length,count);
+  available=true;
+  await context.click('final-report');
+  assert.equal(downloads.at(-1)[0],'via-final-case-A.html');
+  assert.equal(await downloads.at(-1)[1].text(),'Final R5');
+  assert.equal(vm.runInNewContext('busy',context),false);
   console.log('ok')
 });
 """
