@@ -234,8 +234,11 @@ class FastModelTests(unittest.TestCase):
                 fast.run(*self.args, claim_key="a"*64, case_revision=case_rev)
             with self.assertRaisesRegex(ValueError, "版本已改变"):
                 fast.run(self.args[0], self.args[1], self.args[2] + 1, self.args[3], case_revision=case_rev)
-            self.act("note", detail="同一任务已变更，输入摘要不变")
-            with self.assertRaisesRegex(ValueError, "版本已改变"):
+            # 同值保存会重写 XML 并追加历史，输入摘要不变也必须拒绝旧草稿。
+            saved = self.act("modelInputs", key="drill", values=self.task["modelInputs"]["drill"])
+            self.assertEqual(saved["task"]["modelInputsSha256"], self.task["modelInputsSha256"])
+            self.assertEqual(saved["task"]["modelInputHash"], self.args[3])
+            with self.assertRaisesRegex(ValueError, f"版本已改变.*caseRevision={case_rev + 1}.*modelInputHash={self.args[3]}"):
                 fast.run(*self.args, case_revision=case_rev)
             admitted.assert_not_called()
 

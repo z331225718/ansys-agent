@@ -338,6 +338,9 @@ def run(port, ident, revision, input_hash, *, claim_key=None, case_revision=None
         if claim_key is None:
             require(not state.get("owner"), "该任务已由其他会话认领")
         task = state.get("task") or {}
+        if state.get("caseId") == ident and state["revision"] != expected:
+            raise ValueError(f"任务版本已改变，请重新读取状态。当前 caseRevision={state['revision']}，"
+                             f"modelInputHash={task.get('modelInputHash') or '未设置'}")
         require((task.get("id"), state["revision"], task.get("modelInputHash")) == (ident, expected, input_hash),
                 "任务、配置或工作台版本已改变，本次不登记，请重新读取状态")
         eligibility = plan(task, state.get("modelPlan"))

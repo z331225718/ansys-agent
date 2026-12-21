@@ -19,7 +19,7 @@ description: 在 HFSS 3D Layout 中为高速差分过孔优化建立初始模型
 
 ## 2.1.7 · 单案建模与任务版本
 
-收到单案「交给 DSH」指令时，普通根会话按草稿原样传 `handoff` 调用 `via_workbench_status`，后续用 `via_workbench_status({})` 复查原任务。每次确认 `revisionScope=task` 和原任务编号。建模前核对顶层 `id`、`revision`、`modelInputHash` 和草稿。用户可以随时切页或新建任务。禁止切换到其他任务登记、改用 `workspaceRevision` 或自行认领。建模结束只回读原任务的审模状态和证据。交接失效、只读、暂停、原任务版本或归属不符时，停止写入并说明原因，禁止重派。
+工作台点击“交接”已绑定的会话直接调用 `via_workbench_status({})`，省略 `handoff`，严禁传 `"{}"` 或空串。仅未绑定且草稿含令牌时，首次按草稿原样传 `handoff`，后续用 `via_workbench_status({})` 复查原任务。单案 `revisionScope=task` 时顶层 `revision` 是任务级 `caseRevision`，不可替换为工作区级 `workspaceRevision`。每次确认 `revisionScope=task` 和原任务编号。建模前核对顶层 `id`、`revision`、`modelInputHash` 和草稿。用户可以随时切页或新建任务。禁止切换到其他任务登记、改用 `workspaceRevision` 或自行认领。建模结束只回读原任务的审模状态和证据。交接失效、只读、暂停、原任务版本或归属不符时，停止写入并说明原因，禁止重派。
 
 ## 1.6.0 · 审模后交接
 

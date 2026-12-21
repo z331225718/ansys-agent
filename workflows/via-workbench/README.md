@@ -348,7 +348,7 @@ python -B -X utf8 workflows/via-workbench/build_diagnostics.py --id 0123456789ab
 
 旧板次没有项目目录或本机磁盘离线时，也可以在首页删除记录。若有导入、裁剪、建模、任务认领、优化计划、未收尾作业或资源占用，先核对并收尾。只要有一项受阻，整批记录都会保留。已结算的队列回执和优化证据仍用于防止重复登记。
 
-若「交给 DSH」提示交接失效，先核对原任务是否有在途作业。单案从原任务生成新草稿，按其中的 `handoff` 读取。分派任务认领后才用 `via_workbench_status({id})`。请勿替换版本数字重试。详见[使用说明](dsh/README.md#确认进度与交接)。
+若「交给 DSH」提示交接失效，先核对原任务是否有在途作业。工作台点击“交接”已绑定的会话直接调用 `via_workbench_status({})`，省略 `handoff`，严禁传 `"{}"` 或空串。仅未绑定且草稿含令牌时，首次按草稿原样传 `handoff`，后续用 `via_workbench_status({})` 复查原任务。单案 `revisionScope=task` 时顶层 `revision` 是任务级 `caseRevision`，不可替换为工作区级 `workspaceRevision`。分派任务认领后才用 `via_workbench_status({id})`。请勿替换版本数字重试。详见[使用说明](dsh/README.md#确认进度与交接)。
 
 ## 返回上一步或删除任务
 

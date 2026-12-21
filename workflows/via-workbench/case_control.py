@@ -17,6 +17,11 @@ def version(db, ident):
     return db.get("caseVersions", {}).get(ident, 0)
 
 
+def revision_hint(db, ident):
+    digest = db["tasks"][ident].get("modelInputHash") or "未设置"
+    return f"。当前 caseRevision={version(db, ident)}，modelInputHash={digest}"
+
+
 def reconcile(db, previous):
     """仅对内容或归属发生变化的任务加一，不计页面选择和进度轮询。"""
     tasks = db["tasks"]
@@ -72,7 +77,7 @@ def authorize(db, body):
     ident, op = task["id"], body["action"]
     require(ident == body.get("caseId"), "任务编号与认领目标不一致")
     require(type(body.get("revision")) is int and body["revision"] == version(db, ident),
-            "该任务版本已变化，请重新读取目标")
+            "该任务版本已变化，请重新读取目标" + revision_hint(db, ident))
     if op in CONTROL:
         require("claimKey" not in body, "请从工作台人工操作暂停、接手或恢复")
     elif op == "caseClaim":

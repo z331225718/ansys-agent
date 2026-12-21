@@ -127,7 +127,8 @@ setTimeout(async()=>{
   context.click('send-task-chat');
   const direct=posted.filter(p=>p.msg.type==='hfss-via-task-chat').at(-1);
   assert.equal(direct.msg.send,true);
-  assert.doesNotMatch(direct.msg.prompt,/handoff/);
+  assert.doesNotMatch(direct.msg.prompt,/"handoff":/);
+  assert.match(direct.msg.prompt,/省略 handoff.*caseRevision.*workspaceRevision/);
   assert.match(direct.msg.prompt,/本对话已自动绑定该任务/);
   // 5. 切入已直连专属对话的侧边栏模式：显示绿色直连状态条
   element('#modal').open=false;

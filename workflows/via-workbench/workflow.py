@@ -1158,7 +1158,7 @@ class Workbench:
         require(body["action"] == "builtModel" and "caseId" not in body and "claimKey" not in body
                 and type(body.get("revision")) is int and 0 <= body["revision"] <= db["revision"]
                 and type(body["buildCaseRevision"]) is int and body["buildCaseRevision"] == cases.version(db, ident),
-                "原任务版本已改变，请核对建模记录")
+                "原任务版本已改变，请核对建模记录" + cases.revision_hint(db, ident))
         require(not cases.holder(db, ident) and task["mode"] == "active" and task["phase"] == 0,
                 "任务归属或阶段已变化，不能登记本批次")
         optimizer.guard(db, ident, "builtModel")
@@ -1227,7 +1227,8 @@ class Workbench:
         if op in ("boardChunk", "boardOffset", "boardFinish"):
             require(0 <= body["revision"] <= db["revision"], "上传修订号无效")
         elif self.target:
-            require(cases.version(db, self.target) == body["revision"], "该任务版本已变化，请重新读取原任务")
+            require(cases.version(db, self.target) == body["revision"],
+                    "该任务版本已变化，请重新读取原任务" + cases.revision_hint(db, self.target))
         elif self.selection and op in ("select", "boardHome", "boardOpen", "new", "boardTarget"):
             # 导航和新增基于最新列表，仍要检查板次归属、引脚和项目路径。
             require(0 <= body["revision"] <= db["revision"], "记录已更新，请刷新后重试")

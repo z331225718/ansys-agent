@@ -285,22 +285,30 @@ context.window.parent={postMessage(){}};
 context.window.addEventListener=()=>{};
 context.boards.handoff=()=>'';
 vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
-setImmediate(()=>{
+setImmediate(async()=>{
+  context.render=()=>true;
   vm.runInNewContext(`
     t={id:'aabbccddee1122',phase:0,mode:'active',modelInputHash:'hash'};
     db={revision:42,cases:[{id:t.id,revision:1}],dag:{current:'model',currentStep:'model.stackup'},
         nativePlan:{available:true}};
-    click('handoff');
+    db.task=t;
   `,context);
+  const latest=vm.runInNewContext('db',context);
+  context.fetch=async()=>({ok:true,json:async()=>latest});
+  await context.click('handoff');
   const draft=element('#modal').innerHTML.replaceAll('&quot;','"');
   assert.match(draft,/via_workbench_status\(\{\}\)/);
   assert.doesNotMatch(draft,/via_workbench_status\(\{id|via_workbench_cases/);
   assert.match(draft,/via_workbench_build.*"id":"aabbccddee1122","revision":42,"modelInputHash":"hash"/);
-  vm.runInNewContext("db.handoff='draft-token';click('handoff')",context);
+  latest.cases[0].revision=5;
+  latest.handoff='old-token';
+  const fresh={...latest,revision:43,cases:[{id:latest.task.id,revision:6}],handoff:'draft-token'};
+  context.fetch=async()=>({ok:true,json:async()=>fresh});
+  await context.click('handoff');
   const bound=element('#modal').innerHTML.replaceAll('&quot;','"');
   assert.match(bound,/via_workbench_status\(\{"handoff":"draft-token"\}\)/);
   assert.match(bound,/revisionScope=task/);
-  assert.match(bound,/via_workbench_build.*"id":"aabbccddee1122","revision":1,"modelInputHash":"hash"/);
+  assert.match(bound,/via_workbench_build.*"id":"aabbccddee1122","revision":6,"modelInputHash":"hash"/);
   console.log('ok')
 });
 """)
@@ -313,7 +321,7 @@ context.window.addEventListener=()=>{};
 context.boards.handoff=()=>'J13 · 连接器';
 for(const file of ['web/model-inputs.js','web/app.js'])
   vm.runInNewContext(fs.readFileSync(file,'utf8'),context);
-setImmediate(()=>{
+setImmediate(async()=>{
   const form=element('#mi-fields'),kind={value:'bga'};
   element('#mi-root [data-action="mi-next"]').setAttribute=()=>{};
   const inputs={kind,reference:{value:'GND'},d1Um:{value:'410'},dmaxUm:{value:'450'},heightUm:{value:'360'}};
@@ -332,7 +340,10 @@ setImmediate(()=>{
   assert.match(html,/目标器件[^]*J13 · 连接器/);
   assert.match(html,/端口形式[^]*value="bga" selected>BGA 焊球[^]*value="bump" .*?>Bump 凸点/);
   assert.doesNotMatch(html,/value="connector"|name="model"/);
-  context.click('handoff');
+  context.render=()=>true;
+  const latest=vm.runInNewContext('db.task=t;db',context);
+  context.fetch=async()=>({ok:true,json:async()=>latest});
+  await context.click('handoff');
   assert.match(element('#modal').innerHTML,/第 5 步按已选的 BGA 焊球建模，保留器件原类型/);
   element('#modal').close();
   const switchTo=value=>{kind.value=value;kind.oninput();form.oninput()};

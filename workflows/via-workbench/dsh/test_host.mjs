@@ -133,6 +133,12 @@ test("单案交接按任务登记，切页、新建、同名任务和两路并�
   await assert.rejects(note(left,stale,"旧写入"),/变化|暂停/);
   assert.equal((await status(left)).mode,"paused");
   assert.equal((await local.summary()).id,c.task.id);
+  await assert.rejects(status(left,"bad-token"),/失效/);
+  assert.equal((await status(left)).id,a.task.id);
+  assert.equal((await status(right)).id,b.task.id);
+  await assert.rejects(status(right,a.handoff),new RegExp("变化.*caseRevision="+(stale.revision+1)+".*modelInputHash="));
+  assert.equal((await status(right)).id,b.task.id);
+  assert.equal((await status(root("legacy"),"{}")).id,c.task.id);
   await assert.rejects(status(root("other"),a.handoff),/变化/);
   await assert.rejects(status(root("other")),/交接未确认/);
   await assert.rejects(status(root("other"),b.handoff.replace(b.task.id,c.task.id)),/失效/);
@@ -892,6 +898,21 @@ test("loopback panel filters routes and embeds only same-origin UI", async t => 
   assert.equal(JSON.parse(forwarded.body).dag.currentStep,"model.cut");
 });
 
+test("未绑定会话交接失败后禁止误读页面，随后建立的持久绑定立即生效",async()=>{
+  const id="abcdef12345678",exec={agent:{id:"late",session:{id:"late",header:{origin:"user"}}}};
+  let binding,status;
+  registerTools({tools:{register(tool){if(tool.name==="via_workbench_status")status=tool.execute}}},{
+    async summary(_,target){
+      assert.equal(target,id);
+      return {id,revision:6,caseRevision:6,workspaceRevision:9};
+    }
+  },{bindingForSession:()=>binding});
+  await assert.rejects(status({handoff:"invalid"},exec),/失效/);
+  await assert.rejects(status({},exec),/交接未确认/);
+  binding={id,persistent:true};
+  assert.equal(JSON.parse(await status({},exec)).id,id);
+});
+
 test("任务专属会话持久绑定：免 handoff 自动读写本任务并注入系统上下文，重启后保留", async t => {
   const local = await fixture(t);
   await local.start();
@@ -954,10 +975,20 @@ test("任务专属会话持久绑定：免 handoff 自动读写本任务并注�
   const execA = {agent: {id: "sess-a", session: {id: "sess-a", header: {origin: "user"}}}};
   const call = async (exec, tool, args = {}) => JSON.parse(await registry.get("via_workbench_" + tool).execute(args, exec));
 
+  for(const handoff of ["{}", "", "null", "  ", " { \n } ", null, undefined, " none ", {}, " NULL "]){
+    const state=await call(execA,"status",{handoff});
+    assert.equal(state.id,a.task.id);
+    assert.equal(state.revisionScope,"task");
+  }
+  await assert.rejects(call(execA,"status",{handoff:"bad-token"}),/失效/);
+  assert.equal((await call({agent:{...execA.agent}},"status")).id,a.task.id);
   const s1 = await call(execA, "status", {});
   assert.equal(s1.id, a.task.id);
   assert.equal(s1.revisionScope, "task");
   assert.equal(s1.readOnly, undefined);
+  await assert.rejects(call(execA,"update",{event:JSON.stringify({
+    id:s1.id,revision:s1.workspaceRevision,action:"note",detail:"工作区版本不可替代任务版本"
+  })}),new RegExp("caseRevision="+s1.revision+".*modelInputHash="));
 
   // 即使显式传入本案 id，仍保持本案可写作用域
   const s1ById = await call(execA, "status", {id: a.task.id});

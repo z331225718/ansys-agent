@@ -752,7 +752,7 @@ function bindCurrentChat(){
 }
 function cleanBoundPrompt(prompt){
   return String(prompt||'').replace(/先调用 via_workbench_status\(\{"handoff":"[^"]*"\}\)，后续只用 via_workbench_status\(\{\}\) 复查原任务/g,
-    '本对话已自动绑定该任务，直接调用 via_workbench_status({}) 读取并复查本任务');
+    '本对话已自动绑定该任务，直接调用 via_workbench_status({}) 读取并复查本任务。省略 handoff，严禁传 "{}" 或空串。任务级 caseRevision 与工作区级 workspaceRevision 不可混用');
 }
 function render(){
   try{renderFrame();rendered=true;return true}
@@ -1156,7 +1156,7 @@ function autoPanel(){
 function taskRead(){
   const start=db.handoff?JSON.stringify({handoff:db.handoff}):'{}';
   return `先调用 via_workbench_status(${start})，后续只用 via_workbench_status({}) 复查原任务，不带 id，不认领任务。`+
-    (db.handoff?'每次确认 revisionScope=task 和原任务编号。切页或新建不影响本案。交接失效时停止，禁止改用当前页面或重复派发。':'')
+    (db.handoff?'每次确认 revisionScope=task 和原任务编号。顶层 revision 是任务级 caseRevision，不可用工作区级 workspaceRevision 替代。切页或新建不影响本案。交接失效时停止，禁止改用当前页面或重复派发。':'')
 }
 function autoHandoff(queue){
   if(busy||disconnected||!autoReady(queue))return notify('当前无法自动优化，请刷新并核对任务状态。');
@@ -1493,6 +1493,16 @@ function click(op,button){
     return request('approve',{id:t.id,version:t.version,model:t.model,cycleId:t.cycleId??1},'审模通过，请核对优化配置')
   }
   if(op==='handoff'){
+    if(!inDSH||t.phase!==0)return openHandoff();
+    // 轮询间隔内可能已保存参数。令牌、任务版本和摘要必须来自同一份最新状态。
+    const id=t.id;
+    return request().then(state=>{
+      if(!state)return;
+      if(state!==db||t?.id!==id||t.phase!==0)return notify('任务或阶段已变化，请核对后重新交接。');
+      return openHandoff()
+    })
+  }
+  function openHandoff(){
     if(t.phase===3||t.phase===4)return progressHandoff();
     if(db.owner)return notify('当前任务已由 '+db.owner+' 认领。请先核对进度，避免重复分派。');
     const skill=t.phase<2?'hfss-via-opt-initial-modeling':'hfss-via-optimization';

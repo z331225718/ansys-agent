@@ -235,6 +235,15 @@ function handoffFor(local,id,revision){
   const ref=id+"."+revision;
   return ref+"."+createHmac("sha256",handoffKeys.get(local)).update(ref).digest("hex").slice(0,32);
 }
+function emptyHandoff(value){
+  if(value==null)return true;
+  if(typeof value==="string")return /^(?:null|none|\{\s*\})?$/i.test(value.trim());
+  return typeof value==="object"&&Object.getPrototypeOf(value)===Object.prototype&&!Object.keys(value).length;
+}
+function versionHint(state){
+  const revision=state.caseId?state.revision:state.caseRevision;
+  return Number.isSafeInteger(revision)?'。当前 caseRevision='+revision+'，modelInputHash='+(state.modelInputHash||"未设置"):"";
+}
 function verifyHandoff(local,token){
   if(typeof token==="string"&&/^[0-9a-f]{14}\.\d{1,16}\.[0-9a-f]{32}$/.test(token)){
     const [id,version]=token.split(".");
@@ -478,10 +487,11 @@ export function registerTools(ctx,local,sessionStore) {
   const seen = new WeakMap();
   // DSH can reconstruct the agent object in the same conversation.
   const handoffs = new Map();
+  // 未绑定会话交接失败后仍禁止误读当前页面。已有或后来建立的绑定始终优先。
+  const unconfirmed=new Set();
   const boundTask=agent=>{
     if(!isRootSession(agent))return undefined;
-    if(handoffs.has(agent.id))return handoffs.get(agent.id);
-    return sessionStore?.bindingForSession(agent.id);
+    return handoffs.get(agent.id)??sessionStore?.bindingForSession(agent.id);
   };
   const claims = new WeakMap(), scoped = new WeakSet(), changing = new WeakSet();
   const building = new Set();
@@ -499,7 +509,7 @@ export function registerTools(ctx,local,sessionStore) {
   }
   async function read(agent,id,signal,binding=boundTask(agent)) {
     if(id===undefined){
-      if(binding===null)throw new Error("原交接未确认，请重新核对原任务草稿，勿使用页面上的其他任务");
+      if(!binding&&isRootSession(agent)&&unconfirmed.has(agent.id))throw new Error("原交接未确认，请重新核对原任务草稿，勿使用页面上的其他任务");
       const state=await local.summary(signal,binding?.id);
       if(binding&&(state.id!==binding.id||state.revision!==state.caseRevision||
           !Number.isSafeInteger(state.revision)||!Number.isSafeInteger(state.workspaceRevision)))
@@ -517,6 +527,11 @@ export function registerTools(ctx,local,sessionStore) {
       if(seen.get(agent)?.claim===claim)seen.delete(agent);
     }
     return s;
+  }
+  async function mismatchHint(exec,prior){
+    if(!prior?.binding&&!prior?.caseId)return "";
+    const latest=await read(exec.agent,prior.caseId,exec.signal,prior.binding);
+    return versionHint(latest);
   }
   function readOnlyReason(agent,prior) {
     if(prior.owner&&!prior.claim)return "此任务已被认领，请由负责人按 ID 核对，勿重复分派。";
@@ -619,8 +634,8 @@ export function registerTools(ctx,local,sessionStore) {
     }
   });
   register({
-    name:"via_workbench_status",description:"单案按工程师草稿首次传 handoff，之后用空对象持续读取原任务，不跟随页面。未交接的旧版空对象读取当前工作台。始终用顶层 id、revision，不换用 workspaceRevision。按 id 查询未认领任务只读。分派任务须同一 Agent 认领后按 id 重读，readOnly 为真时禁止写入。读取源板、裁剪、DAG、轮次、派发和配置。建模看 modelInputs、stackupFile、modelPlan 和 nativePlan。已提交轮次按 frozenValues 收尾。不运行 AEDT。",
-    parameters:{type:"object",properties:{id:caseId,handoff:{type:"string",description:"仅逐字使用工程师单案草稿中的交接标识，不与 id 混用"}},additionalProperties:false},output,
+    name:"via_workbench_status",description:"工作台交接已绑定时直接调用 via_workbench_status({})。仅未绑定且有令牌时首次按草稿传 handoff，之后用空对象持续读取原任务，不跟随页面。未交接的旧版空对象读取当前工作台。始终用顶层 id、revision，不换用 workspaceRevision。按 id 查询未认领任务只读。分派任务须同一 Agent 认领后按 id 重读，readOnly 为真时禁止写入。读取源板、裁剪、DAG、轮次、派发和配置。建模看 modelInputs、stackupFile、modelPlan 和 nativePlan。已提交轮次按 frozenValues 收尾。不运行 AEDT。",
+    parameters:{type:"object",properties:{id:caseId,handoff:{type:["string","null"],description:'工作台点击“交接”已绑定时省略 handoff，严禁传 "{}" 或空串。仅未绑定时逐字使用单案草稿令牌，不与 id 混用。任务级 caseRevision 不同于工作区级 workspaceRevision。'}},additionalProperties:false},output,
     isConcurrencySafe:()=>true,
     async execute({id,handoff}={},exec){
       if(changing.has(exec.agent))throw new Error("正在更改任务归属，请稍后重新读取");
@@ -634,20 +649,22 @@ export function registerTools(ctx,local,sessionStore) {
       if(exec.agent && (header?.parentSession || header?.origin==="subagent" ||
          (id!==undefined&&!isRootSession(exec.agent))))scoped.add(exec.agent);
       let binding=boundTask(exec.agent);
-      if(handoff!==undefined){
+      const supplied=!emptyHandoff(handoff);
+      if(supplied){
         if(id!==undefined||!isRootSession(exec.agent)||scoped.has(exec.agent))
           throw new Error("单案交接仅限未参与认领的根会话，不能与分派任务混用");
-        handoffs.set(exec.agent.id,null);
+        if(!binding)unconfirmed.add(exec.agent.id);
         binding=verifyHandoff(local,handoff);
       }
       // 已与任务持久绑定的专属会话即使传入本案 id，仍按本案可写作用域读取。
       const effectiveId=(id!==undefined&&binding?.persistent&&id===binding.id&&!scoped.has(exec.agent))?undefined:id;
       const state=await read(exec.agent,effectiveId,exec.signal,binding);
       if(exec.agent&&seen.get(exec.agent)!==pending)throw new Error("会话读取范围已更新，请重新核对任务");
-      if(handoff!==undefined){
+      if(supplied){
         if(state.owner||state.revision!==binding.revision)
-          throw new Error("交接任务已变化或被认领，请从原任务核对新版本，禁止重复派发");
+          throw new Error("交接任务已变化或被认领，请从原任务核对新版本，禁止重复派发"+versionHint(state));
         handoffs.set(exec.agent.id,binding);
+        unconfirmed.delete(exec.agent.id);
       }
       return acknowledge(exec,state,true);
     }
@@ -668,7 +685,7 @@ export function registerTools(ctx,local,sessionStore) {
       if(prior.revision!==args.revision||
         prior.buildHash!==args.modelInputHash||!Number.isSafeInteger(args.revision)||args.revision<0||
         !/^[0-9a-f]{14}$/.test(args.id)||!/^[0-9a-f]{64}$/.test(args.modelInputHash))
-        throw new Error("请先在同一会话重新核对 via_workbench_status 返回的顶层 revision 和 modelInputHash，勿替换为 workspaceRevision");
+        throw new Error("请先在同一会话重新核对 via_workbench_status 返回的顶层 revision 和 modelInputHash，勿替换为 workspaceRevision"+await mismatchHint(exec,prior));
       building.add(prior.id);
       try{
         const pinned=!prior.caseId&&Number.isSafeInteger(prior.caseRevision);
@@ -679,7 +696,7 @@ export function registerTools(ctx,local,sessionStore) {
         if(current.id!==prior.id||current.revision!==(pinned?prior.caseRevision:prior.revision)||
           (pinned&&!(current.workspaceRevision>=workspaceRevision))||current.modelInputHash!==prior.buildHash||
           (!prior.caseId&&current.owner)||current.mode!=="active"||current.dag?.current!=="model"||current.nativePlan?.available!==true)
-          throw new Error("目标、版本、建模参数或就绪状态已变化，请重新读取 via_workbench_status");
+          throw new Error("目标、版本、建模参数或就绪状态已变化，请重新读取 via_workbench_status"+versionHint(current));
         exec.signal?.throwIfAborted();
         // A cancelled chat must not interrupt native file writes after launch.
         const result=await local.build({id:prior.id,revision:workspaceRevision,modelInputHash:prior.buildHash,...auth,
@@ -710,9 +727,11 @@ export function registerTools(ctx,local,sessionStore) {
     async execute(args,exec) {
       const event=JSON.parse(args.event);
       const prior=seen.get(exec.agent);
-      if (!prior?.id || !actions.has(event?.action) || event.id!==prior.id || event.revision!==prior.revision ||
+      if (!prior?.id || !actions.has(event?.action) || event.id!==prior.id ||
           "caseId" in event || "claimKey" in event)
         throw new Error("请先在同一会话读取当前任务，仅可登记工作记录或已授权的单案自动优化事件");
+      if(event.revision!==prior.revision)
+        throw new Error("请先在同一会话重新读取任务版本"+await mismatchHint(exec,prior));
       if(autoActions.has(event.action)&&prior.caseId)throw new Error("自动优化只支持未认领的单案会话");
       const auth=authorization(exec.agent,prior);
       const s=await read(exec.agent,prior.caseId,exec.signal);
@@ -722,7 +741,7 @@ export function registerTools(ctx,local,sessionStore) {
       if(seen.get(exec.agent)!==prior)throw new Error("会话记录已更新，请重新核对");
       seen.delete(exec.agent);
       if(s.id!==prior.id || s.revision!==prior.revision || (!prior.caseId&&s.owner) || s.mode!=="active" || s.dag?.status==="archived")
-        throw new Error("任务已变化、暂停、接手或归档，请重新核对");
+        throw new Error("任务已变化、暂停、接手或归档，请重新核对"+versionHint(s));
       await post({...event,...auth},exec.signal,prior.binding?.id);
       // The global selection can change between the POST and this GET.
       let after;
@@ -1153,7 +1172,7 @@ export function registerTaskPrompt(ctx, sessionStore) {
       const label = meta?.title ? `「${meta.title}」` : "";
       return [
         `当前对话已与本机过孔优化任务${label}（taskId: ${tid}）自动绑定。`,
-        "无需 handoff 令牌或重新绑定，直接调用 via_workbench_status({}) 即可查看该任务的最新模型、叠层、配置、轮次与作业状态，并直接协助工程师操作本任务。",
+        "已通过工作台交接绑定，省略 handoff，严禁传 \"{}\" 或空串。任务级 caseRevision 与工作区级 workspaceRevision 不可混用。直接调用 via_workbench_status({}) 即可查看该任务的最新模型、叠层、配置、轮次与作业状态，并直接协助工程师操作本任务。",
         "禁止修改或切换到其他任务；建模阶段请遵循 hfss-via-opt-initial-modeling，配置与优化阶段请遵循 hfss-via-optimization。",
       ].join("");
     },

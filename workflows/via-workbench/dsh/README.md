@@ -162,7 +162,7 @@ python -X utf8 workflows/via-workbench/dsh/install.py install --profile desktop 
 
 ## 确认进度与交接
 
-单案点「交给 DSH」后，根会话按草稿中的 `handoff` 调用 `via_workbench_status`，后续用 `via_workbench_status({})` 复查原任务。每次核对 `revisionScope=task`、任务编号和顶层 `revision`。建模还要核对 `modelInputHash`。工作区版本 `workspaceRevision` 会随其他任务推进，不用于单案写入。
+工作台点击“交接”已绑定的会话直接调用 `via_workbench_status({})`，省略 `handoff`，严禁传 `"{}"` 或空串。仅未绑定且草稿含令牌时，首次按草稿原样传 `handoff`，后续用 `via_workbench_status({})` 复查原任务。单案 `revisionScope=task` 时顶层 `revision` 是任务级 `caseRevision`，不可替换为工作区级 `workspaceRevision`。每次核对 `revisionScope=task`、任务编号和顶层 `revision`。建模还要核对 `modelInputHash`。工作区版本 `workspaceRevision` 会随其他任务推进，不用于单案写入。
 
 单独按 ID 查询返回 `revisionScope=case`，未认领时只读。团队分派仍走认领流程。没有交接的旧会话用空对象读到的 `revisionScope=workspace` 只代表工作区默认位置。插件重启或交接失效后先检查原任务进度和已有回执，需要续办时从原任务生成新草稿，避免重复启动。
 
