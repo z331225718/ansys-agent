@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import final_report
 import optimizer
 import round_plots
 import xml.etree.ElementTree as ET
@@ -106,7 +107,7 @@ class FinalReportTests(unittest.TestCase):
                 data = render(state)["data"]
                 for kind, count in (("rl_il", 401), ("tdr", 281)):
                     self.assertEqual(len(data[kind]["Final"]["points"]), 0 if blocked else count)
-                    self.assertEqual(len(data[kind]["T0"]["points"]), count)
+                    self.assertNotIn("T0", data[kind])
                 self.assertEqual("串轮冲突" in " ".join(data["notes"]), blocked)
                 self.assertEqual([c["layer"] for c in data["changes"]], ["L4"] if blocked else ["L2", "L4"])
 
@@ -172,10 +173,10 @@ class FinalReportTests(unittest.TestCase):
                         path.unlink(missing_ok=True)
 
     def test_view_competing_archives(self):
-        for index, label, other in ((0, "T0", "Final"), (5, "Final", "T0")):
+        for index in (0, 5):
             for source in ("later", "earlier", "real", "mock"):
                 for binding in ("missing", "matching", "wrong"):
-                    with self.subTest(label=label, source=source, binding=binding):
+                    with self.subTest(index=index, source=source, binding=binding):
                         state = sample()
                         task = state["task"]
                         rows = task["rounds"]
@@ -197,12 +198,14 @@ class FinalReportTests(unittest.TestCase):
                         show = binding == "matching" and source != "earlier"
                         data = render(state)["data"]
                         for kind, count in (("rl_il", 401), ("tdr", 281)):
-                            self.assertEqual(len(data[kind][label]["points"]), count if show else 0)
-                            self.assertEqual(len(data[kind][other]["points"]), count)
-                        if show:
-                            self.assertEqual(data["rl_il"][label]["points"][0][1], first)
+                            self.assertEqual(list(data[kind]), ["Final"])
+                            self.assertEqual(len(data[kind]["Final"]["points"]), count if not index or show else 0)
+                        if index and show:
+                            self.assertEqual(data["rl_il"]["Final"]["points"][0][1], first)
+                        elif index:
+                            self.assertIn("Final ", " ".join(data["notes"]))
                         else:
-                            self.assertIn(label + " ", " ".join(data["notes"]))
+                            self.assertNotIn("T0 ", " ".join(data["notes"]))
 
     def test_fallback_ownership(self):
         for i in (1, 5):
@@ -232,7 +235,7 @@ class FinalReportTests(unittest.TestCase):
             state["optimizations"] = [dict(id=ident, mode=mode, rounds=[dict(version=version, plotKey="p5")])]
             data = render(state)["data"]
             self.assertEqual(bool(data["tdr"]["Final"]["points"]), not blocked)
-            self.assertTrue(data["tdr"]["T0"]["points"])
+            self.assertNotIn("T0", data["tdr"])
 
     def test_nonnegative_geometry(self):
         for idx, field in ((0, "drillR"), (2, "drillR"), (1, "r"), (3, "r"),
@@ -293,7 +296,7 @@ class FinalReportTests(unittest.TestCase):
                     data = render(state)["data"]
                     blocked = binding in ("missing", "wrong")
                     for kind, count in (("rl_il", 401), ("tdr", 281)):
-                        self.assertEqual(len(data[kind]["T0"]["points"]), count)
+                        self.assertNotIn("T0", data[kind])
                         self.assertEqual(len(data[kind]["Final"]["points"]), 0 if blocked else count)
                     self.assertEqual("冲突" in " ".join(data["notes"]), blocked)
 
@@ -306,9 +309,9 @@ class FinalReportTests(unittest.TestCase):
                 task["roundStart"] = 1
                 state["roundPlots"][key] = state["roundPlots"]["p0"]
                 data = render(state)["data"]
-                self.assertIn("T0 曲线键", " ".join(data["notes"]))
+                self.assertNotIn("T0 曲线键", " ".join(data["notes"]))
                 for kind in ("rl_il", "tdr"):
-                    self.assertFalse(data[kind]["T0"]["points"])
+                    self.assertNotIn("T0", data[kind])
                     self.assertTrue(data[kind]["Final"]["points"])
 
     def test_submission_ownership_per_step(self):
@@ -325,7 +328,7 @@ class FinalReportTests(unittest.TestCase):
                     data = render(state)["data"]
                     self.assertEqual([c["layer"] for c in data["changes"]], ["L4"])
                     self.assertRegex(" ".join(data["notes"]), f"待核.*R{index}.*{field}")
-                    self.assertTrue(data["tdr"]["T0"]["points"])
+                    self.assertNotIn("T0", data["tdr"])
                     self.assertEqual(bool(data["tdr"]["Final"]["points"]), index != 5)
 
     def test_submission_legacy_and_matched(self):
@@ -364,8 +367,8 @@ class FinalReportTests(unittest.TestCase):
                 self.assertEqual(len(data["changes"]), 2)
                 self.assertIn("版本", " ".join(data["notes"]))
                 for kind in ("rl_il", "tdr"):
-                    for label in ("T0", "Final"):
-                        self.assertTrue(data[kind][label]["points"])
+                    self.assertEqual(list(data[kind]), ["Final"])
+                    self.assertTrue(data[kind]["Final"]["points"])
 
     def _two_steps(self, first, last):
         rows = self.task["rounds"]
@@ -447,7 +450,7 @@ class FinalReportTests(unittest.TestCase):
                     data = render(state)["data"]
                     for kind in ("rl_il", "tdr"):
                         self.assertFalse(len(data[kind]["Final"]["points"]))
-                        self.assertTrue(data[kind]["T0"]["points"])
+                        self.assertNotIn("T0", data[kind])
                     self.assertTrue(data["notes"])
 
     def test_nested_source_ownership(self):
@@ -463,14 +466,14 @@ class FinalReportTests(unittest.TestCase):
                     data = build(state)
                     for field, kind in (("curveHash", "rl_il"), ("tdrHash", "tdr")):
                         self.assertEqual(len(data[kind]["Final"]["points"]) > 0, field not in fields)
-                        self.assertTrue(data[kind]["T0"]["points"])
+                        self.assertNotIn("T0", data[kind])
                     entry["plots"] = self.cache
                     leaf["plotHash"] = sha256(json.dumps(entry, separators=(",", ":")).encode()).hexdigest()
                     self.assertFalse(build(state)["notes"])
                     for conflict in (dict(version="R3"), dict(version="R0"), dict(intentId="p3"), dict(key=[])):
                         source.update(conflict)
                         data = build(state)
-                        self.assertTrue(all(not data[k]["Final"]["points"] and data[k]["T0"]["points"]
+                        self.assertTrue(all(not data[k]["Final"]["points"] and "T0" not in data[k]
                                             for k in ("rl_il", "tdr")))
                         for k in conflict:
                             del source[k]
@@ -483,14 +486,14 @@ class FinalReportTests(unittest.TestCase):
                 data = build(self.state)
                 for k in ("rl_il", "tdr"):
                     self.assertFalse(len(data[k]["Final"]["points"]))
-                    self.assertTrue(data[k]["T0"]["points"])
+                    self.assertNotIn("T0", data[k])
                 self.assertIn("plotSources", " ".join(data["notes"]))
         self.state["plotSources"] = dict(s4p=False, tdr=True, p3=dict(submission=[]))
         self.assertFalse(build(self.state)["notes"])
         self.state["plotSources"] = dict(alias=dict(submission=dict(version="R0", plots=dict(tdrHash="a"*64))))
         data = build(self.state)
-        self.assertFalse(data["tdr"]["T0"]["points"])
-        self.assertTrue(data["rl_il"]["T0"]["points"])
+        self.assertNotIn("T0", data["tdr"])
+        self.assertNotIn("T0", data["rl_il"])
         self.assertTrue(data["tdr"]["Final"]["points"])
 
     def test_unit_inheritance_and_defaults(self):
@@ -548,7 +551,7 @@ class FinalReportTests(unittest.TestCase):
                         data = build(state)
                         for field, kind in (("curveHash", "rl_il"), ("tdrHash", "tdr")):
                             self.assertEqual(bool(data[kind]["Final"]["points"]), field not in fields)
-                            self.assertTrue(data[kind]["T0"]["points"])
+                            self.assertNotIn("T0", data[kind])
                     entry["plots"] = self.cache
                     leaf["plotHash"] = sha256(json.dumps(entry, separators=(",", ":")).encode()).hexdigest()
                     data = build(state)
@@ -617,7 +620,7 @@ class FinalReportTests(unittest.TestCase):
                 data = build(state)
                 for field, kind in (("curveHash", "rl_il"), ("tdrHash", "tdr")):
                     self.assertEqual(bool(data[kind]["Final"]["points"]), field not in fields)
-                    self.assertTrue(data[kind]["T0"]["points"])
+                    self.assertNotIn("T0", data[kind])
                     if field in fields:
                         self.assertIn(field + " 缺原始文件", " ".join(data["notes"]))
                     elif mixed:
@@ -670,7 +673,7 @@ class FinalReportTests(unittest.TestCase):
                 data = build(state)
                 for kind in ("rl_il", "tdr"):
                     self.assertFalse(data[kind]["Final"]["points"])
-                    self.assertTrue(data[kind]["T0"]["points"])
+                    self.assertNotIn("T0", data[kind])
                 self.assertIn(field, " ".join(data["notes"]))
                 self.assertIn("冲突", " ".join(data["notes"]))
         for field, kind, other in (("curveHash", "rl_il", "tdr"), ("tdrHash", "tdr", "rl_il")):
@@ -743,9 +746,9 @@ class FinalReportTests(unittest.TestCase):
                         plots[key] = replacement
                     bad = build(json.loads(json.dumps(state)))
                     for kind in ("rl_il", "tdr"):
-                        self.assertTrue(good[kind][label]["points"])
-                        self.assertFalse(bad[kind][label]["points"])
-                    self.assertRegex(" ".join(bad["notes"]), "plotHash.*冲突")
+                        self.assertTrue(good[kind]["Final"]["points"])
+                        self.assertEqual(bool(bad[kind]["Final"]["points"]), idx == 0)
+                    self.assertEqual("plotHash" in " ".join(bad["notes"]), idx == 5)
 
     def test_other_plot_source_claim(self):
         for outer, field, version in (("p3", "intentId", "R5"), ("R3", "intentId", "R3"), ("R3", "key", "R5"),
@@ -755,7 +758,7 @@ class FinalReportTests(unittest.TestCase):
                 data = build(self.state)
                 for kind in ("rl_il", "tdr"):
                     self.assertFalse(data[kind]["Final"]["points"])
-                    self.assertTrue(data[kind]["T0"]["points"])
+                    self.assertNotIn("T0", data[kind])
                 self.assertRegex(" ".join(data["notes"]), "plotSources.*串轮冲突")
 
     def test_unbound_file_hashes(self):
@@ -769,7 +772,7 @@ class FinalReportTests(unittest.TestCase):
                     row[key] = ("1" if key == "curveHash" else "2") * 64
                 data = build(state)
                 for kind, key in (("rl_il", "curveHash"), ("tdr", "tdrHash")):
-                    self.assertTrue(data[kind]["T0"]["points"])
+                    self.assertNotIn("T0", data[kind])
                     self.assertEqual(bool(data[kind]["Final"]["points"]), key not in keys)
                     if key in keys:
                         self.assertRegex(" ".join(data["notes"]), key + ".*缺原始文件")
@@ -977,7 +980,7 @@ class FinalReportTests(unittest.TestCase):
         r = render(self.state)
         self.assertIn("最佳方案即 T0，无净改动（0 处层改动）", r["html"])
         self.assertIn("归档记录版本 R5", r["html"])
-        self.assertEqual(list(r["data"]["rl_il"]), ["T0"])
+        self.assertEqual(list(r["data"]["rl_il"]), ["Final"])
         self.assertEqual(r["summary"]["changeCount"], 0)
 
     def test_invalid_best(self):
@@ -1050,6 +1053,48 @@ class FinalReportTests(unittest.TestCase):
             self.assertIn("摘要冲突", rejected["source"])
             self.assertIn("缓存", rejected["source"])
 
+    def test_final_only(self):
+        original = render(self.state)
+        for baseline in (None, {"frequency": "broken", "tdr": []}):
+            if baseline is None:
+                self.state["roundPlots"].pop("p0")
+            else:
+                self.state["roundPlots"]["p0"] = baseline
+            with patch("final_report._read", wraps=final_report._read) as read:
+                report = render(self.state)
+            self.assertEqual([(c.args[2]["version"], c.args[4]) for c in read.call_args_list],
+                             [("R5", "frequency"), ("R5", "tdr")])
+            self.assertEqual(original["summary"], report["summary"])
+            self.assertEqual(original["html"].split("<h2>", 1)[1], report["html"].split("<h2>", 1)[1])
+        results = report["html"].split("<h2>仿真结果（Final）</h2>")[1]
+        self.assertNotIn("T0", results)
+        self.assertEqual(results.count("R5（最佳版）"), 2)
+        self.assertIn("T0 虚线", report["html"])
+        self.assertIn("26.56</text>", results)
+        self.assertIn("IL @ 26.56 GHz =", results)
+        for svg, count in zip(re.findall("<svg.*?</svg>", results, re.S), (3, 2), strict=True):
+            root = ET.fromstring(svg)
+            curves = root.findall("./g/path")
+            self.assertEqual(len(curves), count-1)
+            self.assertFalse(any("stroke-dasharray" in c.attrib for c in curves))
+            groups = root.findall('./g[@class="callout"]')
+            self.assertEqual(len(groups), count)
+            boxes = []
+            for group in groups:
+                rect = group.find("rect")
+                x, y, w, h = (float(rect.get(k)) for k in ("x", "y", "width", "height"))
+                self.assertTrue(80 < x < x+w < 880 and 44 < y < y+h < 414)
+                self.assertTrue(all(x+w < a or a+c < x or y+h < b or b+d < y for a, b, c, d in boxes))
+                boxes.append((x, y, w, h))
+                line = group.find("polyline")
+                tip = line.get("marker-end")[5:-1]
+                self.assertIsNotNone(group.find(f'./defs/marker[@id="{tip}"]'))
+                tx, ty = map(float, line.get("points").split()[-1].split(","))
+                point = group.find("circle")
+                self.assertAlmostEqual(math.hypot(tx-float(point.get("cx")), ty-float(point.get("cy"))),
+                                       5, places=2)
+        self.assertTrue(set(map(str, range(80, 101, 2))) <= {t.text for t in root.findall("text")})
+
     def test_frequency(self):
         self.cache["frequency"] = [[0, -50, -1], [26, -22, -2], [27, -17, -3], [35, .2, -4]]
         r = render(self.state)
@@ -1057,7 +1102,7 @@ class FinalReportTests(unittest.TestCase):
         self.assertAlmostEqual(stats["il"], -2.56)
         self.assertEqual(stats["peaks"], [[26, -22], [35, .2]])
         for term in ('data-min="-50" data-max="0" data-right-min="-4" data-right-max="0"',
-                     "RL Mask -15 dB (0–26.56 GHz)", "26.56–35G（数据未达40G）", "异常正 dB", "基于绘图采样缓存"):
+                     "RL mask -15 dB (0–26.56 GHz)", "26.56–35G（数据未达40G）", "异常正 dB", "基于绘图采样缓存"):
             self.assertIn(term, r["html"])
 
     def test_il_and_gaps(self):

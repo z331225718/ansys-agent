@@ -817,23 +817,25 @@ def build_final_report_data(case_state: dict, *, storage_root=None, task_dir=Non
     layers = case_state.get("antipadLayers") or task.get("layers") or []
     owners = _owners(case_state)
     changes = _changes(rows, final, layers, notes, owners, case_state)
-    rl_il, tdr = {}, {}
     same = final is rows[0]
-    for label, row in ([("T0", final)] if same else [("Final", final), ("T0", rows[0])]):
-        ownership = _ownership(case_state, owners, row, final)
-        reused = ownership[2] is not None
-        folders, cache, records, conflict = _sources(
-            case_state, ownership, row, final, storage_root, task_dir, queue_root)
-        if conflict:
-            notes.append(f"{label} {conflict}，已禁用频域与 TDR 曲线")
-        best = task["best"] if row is final else None
-        points, source = _read(folders, cache, row, records, "frequency", label, notes, conflict, best, reused)
-        rl_il[label] = dict(points=points, source=source, **_frequency_stats(points, label, notes))
-        points, source = _read(folders, cache, row, records, "tdr", label, notes, conflict, best, reused)
-        valid = [p for p in points if _num(p[1])]
-        tdr[label] = dict(points=points, source=source,
+    ownership = _ownership(case_state, owners, final, final)
+    folders, cache, records, conflict = _sources(
+        case_state, ownership, final, final, storage_root, task_dir, queue_root)
+    if conflict:
+        notes.append(f"Final {conflict}，已禁用频域与 TDR 曲线")
+
+    def read(kind):
+        return _read(folders, cache, final, records, kind, "Final", notes, conflict,
+                     task["best"], ownership[2] is not None)
+
+    points, source = read("frequency")
+    rl_il = dict(Final=dict(points=points, source=source, **_frequency_stats(points, "Final", notes)))
+    points, source = read("tdr")
+    valid = [p for p in points if _num(p[1])]
+    tdr = dict(Final=dict(points=points, source=source,
                           low=min(valid, key=lambda p: p[1], default=None),
-                          high=max(valid, key=lambda p: p[1], default=None))
+                          high=max(valid, key=lambda p: p[1], default=None)))
+
     def meta(row):
         return dict(version=row["version"], number=row["number"], cycleId=row.get("cycleId", 1))
     return dict(ok=True, status="ok", error="", id=task.get("id", ""), name=task.get("name", ""),
@@ -972,23 +974,67 @@ def _path(points, index, X, Y):
     return "".join(commands)
 
 
-def _mark(x, y, color, label, arrow=""):
-    if arrow:
-        dy = 10 if arrow == "▲" else -10
-        return f'<path d="M{x},{y}l-6,{dy}h12Z" fill="{color}"/>'
-    if label == "T0":
-        return _circle((x, y), 5, "none", f'stroke="{color}" stroke-width="2"')
-    return _circle((x, y), 3.7, color)
+def _callouts(marks, occupied, clip):
+    """在绘图区内优先选取不遮挡曲线、标记和已有标签的近邻位置。"""
+    boxes = []
+    out = []
+    for i, (x, y, color, lines, arrow) in enumerate(marks):
+        width, height = 244, 52 if len(lines) > 1 else 36
+
+        def score(cx, cy):
+            hits = sum((u, v) in occupied for u in range((cx-130)//10, (cx+130)//10+1)
+                       for v in range((cy-height//2-6)//10, (cy+height//2+6)//10+1))
+            overlap = any(abs(cx-a) < 256 and abs(cy-b) < 62 for a, b in boxes)
+            covers = any(abs(cx-a) < 138 and abs(cy-b) < 43 for a, b, *_ in marks)
+            # 两段 RL 峰值可能紧邻分界线，从左右分别引出，IL 从上方引出。
+            dx, dy = ((-190, 0), (190, 0), (0, -135))[i] if clip == "frequency" else (155, -50 if not i else 50)
+            return overlap, covers, hits, math.hypot(cx-x-dx, cy-y-dy)
+
+        cx, cy = min(((a, b) for a in range(215, 746, 25) for b in range(80, 381, 20)),
+                     key=lambda pos: score(*pos))
+        boxes.append((cx, cy))
+        left, top = cx-width//2, cy-height//2
+        # 从标签靠近目标的一侧折向数据点，箭头尖端停在标记边缘。
+        ax = max(left+12, min(cx+width//2-12, x))
+        ay = cy + math.copysign(height//2, y-cy)
+        if abs(y-cy) < height//2+16:
+            ax, ay = cx + math.copysign(width//2, x-cx), cy
+        bx, by = (ax+x)/2, ay
+        if abs(ax-x) < 16:
+            ax = cx-35 if x >= cx else cx+35
+            bx, by = x, ay + math.copysign(18, y-ay)
+        length = math.hypot(x-bx, y-by) or 1
+        tx, ty = x-5*(x-bx)/length, y-5*(y-by)/length
+        out += [f'<g class="callout" font-weight="bold"><defs><marker id="tip-{clip}-{i}" '
+                'markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">'
+                f'<path d="M0,0L6,3L0,6Z" fill="{color}"/></marker></defs>',
+                f'<polyline points="{ax},{ay} {bx},{by} {tx},{ty}" stroke="{color}" '
+                f'fill="none" stroke-width="1.6" marker-end="url(#tip-{clip}-{i})"/>',
+                f'<rect x="{left}" y="{top}" width="{width}" height="{height}" rx="8" '
+                f'fill="white" stroke="{color}"/>']
+        for j, line in enumerate(lines):
+            out.append(_text(cx, cy+5+20*j-10*(len(lines)-1), line, color))
+        if arrow:
+            out.append(_text(x, y+5, arrow, color))
+        else:
+            out.append(_circle((x, y), 5, color, 'stroke="white" stroke-width="1.5"'))
+        out.append("</g>")
+    return out
 
 
-def _chart(series, freq):
-    title = "01　RL / IL · 线性频率" if freq else "02　TDR · 差分阻抗"
-    sources = "　".join(f'{k} · {v["source"]}' for k, v in series.items())
-    head = f'<section><h3>{title}</h3><small>{_esc(sources)}</small>'
-    points = [p for v in series.values() for p in v["points"]]
+def _chart(row, freq, version):
+    name = "RL / IL" if freq else "TDR"
+    title = "回波损耗与插入损耗" if freq else "差分阻抗时域响应"
+    subtitle = ("线性频率 · 左轴 RL = max(SDD11, SDD22) · 右轴 IL = SDD21" if freq
+                else "时间 (ps) · 差分阻抗 (Ω) · 参考阻抗 90 Ω")
+    head = (f'<section><h3><b>结果 {1 if freq else 2}</b> {name} · {_esc(version)}（最佳版）</h3>'
+            f'<h4>{title}</h4><small>{subtitle}　|　来源 · {_esc(row["source"])}</small>')
+    points = row["points"]
     if not points or not any(_num(y) for _, *ys in points for y in ys):
         return head + _placeholder("缺 RL / IL 数据" if freq else "缺 TDR 数据") + "</section>"
     clip = "frequency" if freq else "tdr"
+    ink = TEAL if freq else "#144b80"
+    red = "#b02744"
     if freq:
         xmin = 0
         xmax = max(EDGE, math.ceil(max(p[0] for p in points)/5)*5)
@@ -1007,65 +1053,89 @@ def _chart(series, freq):
         return 80+800*(x-xmin)/(xmax-xmin)
 
     def Y(y, floor=low):
-        return 44+250*(high-y)/(high-floor)
+        return 44+370*(high-y)/(high-floor)
 
-    out = [head, f'<svg viewBox="0 0 960 350" data-min="{low}" data-max="{high}" data-right-min="{right}" '
+    out = [head, f'<svg viewBox="0 0 960 514" data-min="{low}" data-max="{high}" data-right-min="{right}" '
            f'data-right-max="{high}"><defs><clipPath id="{clip}"><rect x="80" y="44" width="800" '
-           'height="250"/></clipPath></defs>', _text(80, 23, "RL (dB)" if freq else "TDR (Ω)", RL)]
-    if freq:
-        out += [_text(880, 23, "IL (dB)", IL), _text(480, 23, "RL Mask -15 dB (0–26.56 GHz)", "#b02744")]
-    for i in range(6):
-        y = 44+50*i
-        out += [_line((80, y), (880, y), "#d4dee8"), _text(70, y+4, _fmt(high+(low-high)*i/5), RL, "end")]
+           'height="370"/></clipPath></defs>', _text(80, 23, "RL (dB)" if freq else "TDR (Ω)", ink)]
+    ticks = 5 if freq else 10
+    for i in range(ticks+1):
+        y = 44+370*i/ticks
+        if freq or i != 5:
+            out.append(_line((80, y), (880, y), "#d4dee8"))
+        out.append(_text(70, y+4, _fmt(high+(low-high)*i/ticks), ink, "end"))
         if freq:
-            out.append(_text(890, y+4, _fmt(right*i/5), IL, "start"))
+            out.append(_text(890, y+4, _fmt(right*i/ticks), IL, "start"))
     for i in range(9):
         x = 80+100*i
-        out += [_line((x, 44), (x, 294), "#e1e8ee"), _text(x, 315, f"{xmin+(xmax-xmin)*i/8:.5g}")]
-    out.append(_text(480, 340, "Frequency (GHz)" if freq else "Time (ps)"))
-    out.append(f'<g clip-path="url(#{clip})">')
+        if freq and abs(x-X(EDGE)) < 43:
+            continue
+        out += [_line((x, 44), (x, 414), "#e1e8ee"), _text(x, 437, f"{xmin+(xmax-xmin)*i/8:.5g}")]
+    out.append(_text(480, 462, "Frequency (GHz, 线性轴)" if freq else "Time (ps)"))
+    occupied = set()
     if freq:
-        out.append(_line((80, Y(-15)), (X(EDGE), Y(-15)), "#b02744", 'stroke-width="2" stroke-dasharray="8 3 2 3"'))
-    markers, lines = [], []
-    for label, row in series.items():
-        dash = 'stroke-dasharray="6 5"' if label == "T0" else ""
-        color = RL if freq or label == "Final" else IL
-        for index, ink, floor in ([(1, RL, low), (2, IL, right)] if freq else [(1, color, low)]):
-            d = _path(row["points"], index, X, lambda y: Y(y, floor))
-            out.append(f'<path d="{d}" fill="none" stroke="{ink}" stroke-width="2" {dash}/>')
-        values = []
-        if freq:
-            for i, peak in enumerate(row["peaks"]):
-                start, stop = [(0, EDGE), (EDGE, 40)][i]
-                end = min(stop, row["end"])
-                band = f"{start}–{_fmt(end)}G" if end >= start else f"≥{start}G 未覆盖"
-                if end < stop:
-                    band += f"（数据未达{stop}G）"
-                value = "缺失"
-                if peak:
-                    x, y = peak
-                    value = f"{_fmt(y)} dB @ {_fmt(x)} GHz"
-                    markers.append(_mark(X(x), Y(min(0, y)), RL, label))
-                values.append(f"RL {band} max　{value}")
-            y = row["il"]
-            if y is not None:
-                markers.append(_mark(X(EDGE), Y(min(0, y), right), IL, label))
-            values.append("IL 26.56 GHz　" + ("缺失" if y is None else f"{_fmt(y)} dB")
-                          + ("（线性插值）" if row["interpolated"] else ""))
-        elif row["high"]:
-            extrema = [("max", row["high"]), ("min", row["low"])]
+        out += [_text(880, 23, "IL (dB)", IL), _text(X(EDGE), 437, "26.56", red),
+                _line((X(EDGE), 44), (X(EDGE), 414), "#879aaa", 'stroke-dasharray="5 4"'),
+                _line((80, Y(-15)), (X(EDGE), Y(-15)), red, 'stroke-width="2" stroke-dasharray="8 4"'),
+                _text(90, Y(-15)-8, "RL mask -15 dB (0–26.56 GHz)", red, "start")]
+        occupied.update((u, v) for u in range(8, 32) for v in range(int(Y(-15)//10)-3, int(Y(-15)//10)+1))
+    else:
+        out.append(_line((80, Y(90)), (880, Y(90)), "#9aabb8", 'stroke-dasharray="6 4"'))
+    out.append(f'<g clip-path="url(#{clip})">')
+    for index, color, floor in ([(1, ink, low), (2, IL, right)] if freq else [(1, ink, low)]):
+        d = _path(points, index, X, lambda y: Y(y, floor))
+        out.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="2.5"/>')
+        # 将稀疏采样之间的线段也计入避让范围，缺失值处断开。
+        previous = None
+        for point in points:
+            if not _num(point[index]):
+                previous = None
+                continue
+            u, v = int(X(point[0])//10), int(Y(point[index], floor)//10)
+            a, b = previous or (u, v)
+            steps = min(100, max(1, abs(u-a), abs(v-b)))
+            occupied.update((a+(u-a)*j//steps, b+(v-b)*j//steps) for j in range(1, steps+1))
+            previous = u, v
+    out.append("</g>")
+    marks, values = [], []
+    if freq:
+        for (start, stop), peak in zip(((0, EDGE), (EDGE, 40)), row["peaks"]):
+            end = min(stop, row["end"])
+            band = f"{start}–{_fmt(end)}G" if end >= start else f"≥{start}G 未覆盖"
+            if end < stop:
+                band += f"（数据未达{stop}G）"
+            value = "缺失"
+            if peak:
+                x, y = peak
+                value = f"{_fmt(y)} dB @ {_fmt(x)} GHz"
+                marks.append((X(x), Y(min(0, y)), red, [f"{start}–{_fmt(end)} GHz RL 最大", value], ""))
+            values.append(f"RL {band} max　{value}")
+        y = row["il"]
+        if y is not None:
+            marks.append((X(EDGE), Y(min(0, y), right), IL, [f"IL @ 26.56 GHz = {_fmt(y)} dB"], ""))
+        values.append("IL 26.56 GHz　" + ("缺失" if y is None else f"{_fmt(y)} dB")
+                      + ("（线性插值）" if row["interpolated"] else ""))
+        out += ['<rect x="318" y="474" width="324" height="32" rx="6" fill="white" stroke="#d4dee8"/>',
+                _line((340, 490), (375, 490), ink, 'stroke-width="3"'), _text(425, 495, "RL（左轴）", ink),
+                _line((500, 490), (535, 490), IL, 'stroke-width="3"'), _text(585, 495, "IL（右轴）", IL)]
+    else:
+        for key, label, name, color in (("high", "max", "最大", red), ("low", "min", "最小", TEAL)):
+            x, y = row[key]
+            arrow = "▲" if y > high else "▼" if y < low else ""
+            value = f"{arrow}{_fmt(y)} Ω @ {_fmt(x)} ps"
+            marks.append((X(x), Y(min(high, max(low, y))), color, [f"{name} {value}"], arrow))
+            values.append(f"{label}　{value}")
             if row["high"][1] == row["low"][1]:
-                extrema = [("max = min", row["high"])]
-            for title, (x, y) in extrema:
-                arrow = "▲" if y > high else "▼" if y < low else ""
-                markers.append(_mark(X(x), Y(min(high, max(low, y))), color, label, arrow))
-                values.append(f"{title}　{arrow}{_fmt(y)} Ω @ {_fmt(x)} ps")
-        else:
-            values.append("缺 TDR 数据")
-        legend = "○ T0 虚线" if label == "T0" else "● Final 实线"
-        lines.append(f'<div class="values"><b>{legend}</b>' +
-                     "".join(f"<span>{_esc(v)}</span>" for v in values) + "</div>")
-    return "".join(out + ["</g>"] + markers + ["</svg>"] + lines + ["</section>"])
+                values[0] = f"max = min　{value}"
+                marks[0] = (*marks[0][:3], [f"最大 = 最小 {value}"], arrow)
+                break
+        out += ['<rect x="708" y="474" width="172" height="32" rx="6" fill="white" stroke="#d4dee8"/>',
+                _line((724, 490), (759, 490), ink, 'stroke-width="3"'), _text(815, 495, "TDR（Ω）", ink)]
+    out.extend(_callouts(marks, occupied, clip))
+    out.append('</svg><div class="values"><b>● Final 实线</b>')
+    out.extend(f"<span>{_esc(v)}</span>" for v in values)
+    return "".join(out) + "</div></section>"
+
 
 
 _STYLE = """
@@ -1077,6 +1147,8 @@ h3{margin:0 0 6px;font-size:17px}small,figcaption{color:#50677a}figure{margin:0;
 article,section{border:1px solid #d5e0e8;border-radius:10px;padding:18px;margin-bottom:18px}
 .change{display:grid;grid-template-columns:44% 1fr;gap:24px;align-items:center}
 p{margin:5px 0}svg{display:block;width:100%;font-size:14px}figcaption{font-size:12px}
+section h3 b{background:#00766b;color:white;border-radius:5px;padding:4px 10px;margin-right:8px;font-size:14px}
+section h4{font-size:20px;margin:16px 0 2px}section svg{margin-top:10px}
 .values{display:flex;gap:14px;border-top:1px solid #d5e0e8;padding:9px 0;font-size:13px}
 .values span{flex:1}.values b{width:95px}aside{color:#90410a}
 @media screen and (max-width:720px){.change,.values{display:block}.values span{display:block}}
@@ -1107,8 +1179,8 @@ def render_final_report_html(case_state: dict, *, storage_root=None, task_dir=No
     elif not count and not pending:
         out.append("<p>无净改动</p>")
     out.extend(_card(change, i) for i, change in enumerate(data["changes"]))
-    out.extend(["<h2>仿真结果对比（Final vs T0）</h2>", _chart(data["rl_il"], True),
-                _chart(data["tdr"], False), "</body></html>"])
+    out.extend(["<h2>仿真结果（Final）</h2>", _chart(data["rl_il"]["Final"], True, data["final"]["version"]),
+                _chart(data["tdr"]["Final"], False, data["final"]["version"]), "</body></html>"])
     summary = dict(changeCount=count, t0=data["t0"], final=data["final"], archiveVersion=archive.get("version"),
                    notes=data["notes"], sources={k: {s: r["source"] for s, r in data[k].items()}
                                                 for k in ("rl_il", "tdr")})
