@@ -1068,7 +1068,9 @@ class FinalReportTests(unittest.TestCase):
             self.assertEqual(original["html"].split("<h2>", 1)[1], report["html"].split("<h2>", 1)[1])
         results = report["html"].split("<h2>仿真结果（Final）</h2>")[1]
         self.assertNotIn("T0", results)
-        self.assertEqual(results.count("R5（最佳版）"), 2)
+        self.assertEqual(results.count("R5（Final）"), 2)
+        self.assertIn("RL / IL · R5（Final）", results)
+        self.assertIn("TDR · R5（Final）", results)
         self.assertIn("T0 虚线", report["html"])
         self.assertIn("26.56</text>", results)
         self.assertIn("IL @ 26.56 GHz =", results)

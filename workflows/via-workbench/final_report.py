@@ -1027,7 +1027,7 @@ def _chart(row, freq, version):
     title = "回波损耗与插入损耗" if freq else "差分阻抗时域响应"
     subtitle = ("线性频率 · 左轴 RL = max(SDD11, SDD22) · 右轴 IL = SDD21" if freq
                 else "时间 (ps) · 差分阻抗 (Ω) · 参考阻抗 90 Ω")
-    head = (f'<section><h3><b>结果 {1 if freq else 2}</b> {name} · {_esc(version)}（最佳版）</h3>'
+    head = (f'<section><h3><b>结果 {1 if freq else 2}</b> {name} · {_esc(version)}（Final）</h3>'
             f'<h4>{title}</h4><small>{subtitle}　|　来源 · {_esc(row["source"])}</small>')
     points = row["points"]
     if not points or not any(_num(y) for _, *ys in points for y in ys):
