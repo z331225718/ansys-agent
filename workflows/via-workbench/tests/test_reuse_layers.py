@@ -1,6 +1,9 @@
 """Offline checks. The documentation's sample doubles as an executable example."""
 import importlib.util
 import json
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -19,6 +22,59 @@ class ReuseTests(unittest.TestCase):
 
     def rows(self):
         return reuse.propose(self.data)["candidates"]
+
+    def test_units_inherit_and_exact_ratio(self):
+        row = self.src["adjustments"][0]
+        self.assertEqual(self.rows()[0]["sourceRadiusMil"], 11)
+        row.update(afterMil=1, unit="mm")
+        self.assertEqual(self.rows()[0]["gridRadiusMil"], 39.5)
+        self.assertAlmostEqual(self.rows()[0]["sourceRadiusMil"], 5000/127)
+        for invalid in ("inch", "", None):
+            row.update(unit=invalid)
+            self.assertTrue(reuse.propose(self.data)["held"])
+
+    def test_cli_decimal_grid(self):
+        row = self.src["adjustments"][0]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "input.json"
+            for literal, unit, grid in (
+                ("11", None, 11), ("9007199254740993", None, None),
+                ("9007199254740993.0", None, None), ("9007199254740993e0", None, None),
+                ("0.28574999999999999", "mm", 11), ("0.28575", "mm", 11.5),
+                ("0.28575000000000001", "mm", 11.5),
+            ):
+                with self.subTest(literal=literal):
+                    row["afterMil"] = "RAW"
+                    if unit:
+                        row["unit"] = unit
+                    path.write_text(json.dumps(self.data).replace('"RAW"', literal), encoding="utf-8")
+                    output = subprocess.check_output([sys.executable, "-X", "utf8",
+                                                      str(SKILL / "reuse_layers.py"), str(path)])
+                    result = json.loads(output)
+                    self.assertEqual([r["sourceLayer"] for r in result["held"]],
+                                     ["L2"] if grid is None else [])
+                    self.assertEqual([r["gridRadiusMil"] for r in result["candidates"]
+                                      if r["sourceLayer"] == "L2"], [] if grid is None else [grid])
+                    self.assertEqual(result["candidates"][-1]["layer"], "L6")
+                    if unit:
+                        first = result["candidates"][0]
+                        self.assertEqual(first.get("sourceValueText", str(first["sourceValue"])), literal)
+
+    def test_lossy_grid(self):
+        row = self.src["adjustments"][0]
+        row.update(afterMil=9007199254740993, unit="mil")
+        result = reuse.propose(self.data)
+        self.assertEqual([r["sourceLayer"] for r in result["held"]], [row["layer"]])
+        self.assertFalse(any(r["sourceLayer"] == row["layer"] for r in result["candidates"]))
+
+    def test_zero_grid_and_overflow_held(self):
+        row = self.src["adjustments"][0]
+        for value in (.005, 1e308):
+            with self.subTest(value=value):
+                row.update(afterMil=value, unit="mm")
+                result = reuse.propose(self.data)
+                self.assertEqual([r["sourceLayer"] for r in result["held"]], [row["layer"]])
+                self.assertFalse(any(r["sourceLayer"] == row["layer"] for r in result["candidates"]))
 
     def test_exit_neighbors_and_nonuniform_stack(self):
         a, b, c, pad = self.rows()

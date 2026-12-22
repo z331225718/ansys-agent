@@ -13,6 +13,8 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     tests/test_queue_config.py tests/test_queue_vault.py tests/test_queue_runner.py tests/test_queue_panel.py
     PLAN-1.6.md OPTIMIZATION.md optimizer.py opt_curves.py dsh/test_optimize.mjs
     result_storage.py queue_staging.py web/report.js tests/test_result_storage.py tests/test_queue_staging.py tests/test_report_ui.py
+    tests/replay_memory.py MEMORY-REPLAY.md
+    memory_v1.py memory_candidates.py memory_host.py tests/test_memory_v1.py tests/test_memory_host.py
     round_curves.py round_plots.py antipad_extract.py antipad_plots.py tests/test_round_curves.py tests/test_round_plots.py tests/plot_fixture.py tests/test_antipad_extract.py tests/test_antipad_plots.py
     agent_run.py ground_patch.py ground_patch_edb.py tests/test_ground_patch.py
     final_report.py tests/test_final_report.py tests/test_quantization.py tests/test_tdr_locate.py
@@ -50,6 +52,8 @@ SKILLS = {
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**2.1.20 · 本案优化记忆与走线补铜**　保留原始曲线和试调回执，支持同案候选核对与离线回放。补铜按独立的走线窗和实铜证据登记。[查看使用条件](workflows/via-workbench/README.md#本案优化记忆) · [离线回放](workflows/via-workbench/MEMORY-REPLAY.md)
 
 **2.1.19 · 走线参考地补铜**　确认挖空使出线参考地变远并造成高阻后，可在上、下紧邻导体层各补一小块接地 Shape。支持单侧或双侧试调。[查看补铜规则和回读示例](.agents/skills/hfss-via-optimization/references/ground-patch.md)
 

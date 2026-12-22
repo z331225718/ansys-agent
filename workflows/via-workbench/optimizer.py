@@ -688,7 +688,13 @@ def _score(manager, db, task, plan, result, review, plots):
         snapshot = antipad_plots.record(manager.root, task, result, rounds=plan["rounds"])
         if snapshot:
             result.update(antipadKey=result["antipadKey"], antipadHash=result["antipadHash"])
-    result_storage.schedule(db, task, plan)
+    if plan["mode"] == "mock":
+        result_storage.schedule(db, task, plan)
+    else:
+        import memory_v1
+        import memory_host
+        memory_host.before_record(task, plots)
+        memory_v1.register(manager.wb, task, plots, review, "plan")
 
 
 def _advance(manager, ident, run_id, *, review=None):

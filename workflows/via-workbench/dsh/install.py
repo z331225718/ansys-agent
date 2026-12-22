@@ -180,6 +180,7 @@ def run(args):
                      "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
                      "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py",
                      "result_storage.py", "queue_staging.py", "web/report.js",
+                     "memory_host.py", "memory_candidates.py", "memory_v1.py",
                      "round_curves.py", "round_plots.py", "agent_run.py", "ground_patch.py", "ground_patch_edb.py",
                      "final_report.py",
                      "local_solve.py", "solve_probe.py", *IMPEDANCE,

@@ -108,6 +108,13 @@ class PlotTests(unittest.TestCase):
                 record(name)
         state = record("base")
         row = state["task"]["rounds"][0]
+        sample = self.wb.read()["tasks"][t["id"]]["memoryV1"]["samples"][row["memorySample"]]
+        self.assertEqual(sample["coverage"], "baseline")
+        self.assertTrue(sample["metricMismatch"])
+        self.assertIsNone(sample["intentId"])
+        self.assertEqual(sample["location"]["verdict"], "unknown")
+        self.assertEqual(sample["response"]["dipSource"], "unknown")
+        self.assertEqual(sample["submittedDb"][0], -14)
         self.assertEqual(state["roundPlots"][row["plotKey"]]["tdr"][0], [0, 90])
         self.assertEqual(self.wb.state()["roundPlots"], state["roundPlots"])
         self.assertNotIn(files["s4p"], self.wb.file.read_text(encoding="utf-8"))

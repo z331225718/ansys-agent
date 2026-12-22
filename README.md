@@ -1,5 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
+**2.1.20 · 本案优化记忆与走线补铜**　[下载 2.1.20 离线包](downloads/HFSS-Via-Workbench-2.1.20.zip?raw=true) · [记忆核对流程](.agents/skills/hfss-via-optimization/WORKFLOW.md#本案优化记忆与改模前核对) · [离线回放](workflows/via-workbench/MEMORY-REPLAY.md)
+
+- 接入优化记忆 V1，保留同案试调的原始曲线和回执。证据齐全时可为开窗和 NFP 候选排序、提示重复和打偏。缺少可信读取通道时按原流程人工核对。
+- 保留 2.1.19 的单侧和双侧补铜。逐层记录与本轮曲线一起归档，补铜不能套用开窗或 NFP 的尺寸响应。
+
 **2.1.19 · 走线参考地补铜**　[下载 2.1.19 离线包](downloads/HFSS-Via-Workbench-2.1.19.zip?raw=true) · [补铜规则和示例](.agents/skills/hfss-via-optimization/references/ground-patch.md) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
 
 - 当走线段 Diff1 TDR 超过配置上界，且走线投影和实铜确认相邻层挖空使参考地变远时，Agent 可在受影响的一侧或两侧各补一小块接地 Shape。双侧一起补铜计一轮。
