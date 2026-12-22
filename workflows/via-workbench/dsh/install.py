@@ -54,7 +54,7 @@ def checked_skills():
     required = {
         INITIAL: ("SKILL.md", "WORKFLOW.md"),
         OPTIMIZE: ("SKILL.md", "WORKFLOW.md", "check_config.py", "config.example.xml", "radius_limit.py",
-                   "reuse_layers.py", "references/reuse.md"),
+                   "quantize.py", "tdr_locate.py", "references/tdr-location.md", "reuse_layers.py", "references/reuse.md"),
     }
     require(not linked(directory.parent) and not linked(directory), f"Skill 路径为链接，{tip}")
     for name, files in required.items():
@@ -179,6 +179,7 @@ def run(args):
                      "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
                      "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py",
                      "result_storage.py", "queue_staging.py", "web/report.js",
+                     "memory_host.py", "memory_candidates.py", "memory_v1.py",
                      "round_curves.py", "round_plots.py", "agent_run.py", "local_solve.py", "solve_probe.py", *IMPEDANCE,
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
             require((HERE.parent / name).is_file(), f"工作台不完整，缺少 {name}")

@@ -1,4 +1,5 @@
 """只回收已评分的工作副本。决策和清理意图先落盘，旧作业不追溯。"""
+import json
 import re
 import stat
 import round_plots
@@ -100,13 +101,29 @@ def _local_selection(db, task):
     return winner, scored
 
 
-def schedule(db, task, plan=None):
-    """在评分的同一事务登记，绝不在事务成功前动文件。"""
+def schedule(db, task, plan=None, *, wb=None):
+    """Real V1 rounds are scheduled only from a committed snapshot."""
+    mock = plan and plan["mode"] == "mock"
+    if not mock and "memoryV1" in task and not wb:
+        return
+
+    def queue(storage, key, winner):
+        if storage["state"] != "kept" or key == winner:
+            return
+        if not mock and wb:
+            import memory_v1
+            try:
+                if not winner or not memory_v1.releasable(wb, task, key):
+                    return
+            except (ValueError, KeyError, TypeError, OSError, RuntimeError, AttributeError):
+                storage.update(state="protected", detail="反校记录或原件不可用，请核对")
+                return
+        storage.update(state="pending")
+
     winner, scored = _selection(db, task, plan)
     for key, job in scored.items():
         storage = job.setdefault("storage", dict(state="kept", bytes=0))
-        if storage["state"] == "kept" and key != winner:
-            storage.update(state="pending")
+        queue(storage, key, winner if winner in scored else None)
     if not plan:
         winner, local = _local_selection(db, task)
         for key, row in local.items():
@@ -114,8 +131,8 @@ def schedule(db, task, plan=None):
                 id=task["id"], receiptHash=row["submission"]["localReceiptHash"],
                 storage=dict(state="kept", bytes=0)))
             storage = record["storage"]
-            if winner and key != winner and storage["state"] == "kept":
-                storage.update(state="pending")
+            if winner:
+                queue(storage, key, winner)
 
 
 def _files(root, job, *, allow_missing):
@@ -168,7 +185,7 @@ def _release(wb, db, key, job):
     if not storage.get("started"):
         # 首次必须有完整清单。仅在完整核对落盘之后，重启才允许跳过已删除的文件。
         storage["started"] = True
-        wb.write(db)
+        _save_storage(wb, db)
     for path, original in files:
         require(path.resolve() == path and stamp(path) == original, "待回收文件已变化")
         path.unlink()
@@ -203,9 +220,14 @@ def _local_files(wb, task, key, row, record):
             and not Path(row["entry"]).is_relative_to(directory)
             and agent_run.digest(Path(row["entry"])) == sub["entryHash"], "本机求解副本或原版已变化")
     folder = entry.with_suffix(".aedtresults")
-    files, dirs = local_manifest(folder)
-    require(files and files == receipt["resultStamps"] and dirs == receipt["resultDirs"],
-            "本机求解结果与完成时的清单不同")
+    started = record["storage"].get("started") is True
+    files, dirs = ({}, []) if started and not folder.exists() else local_manifest(folder)
+    if started:
+        require(all(receipt["resultStamps"].get(k) == v for k, v in files.items())
+                and set(dirs) <= set(receipt["resultDirs"]), "回收清单已变化")
+    else:
+        require(files and files == receipt["resultStamps"] and dirs == receipt["resultDirs"],
+                "本机求解结果与完成时的清单不同")
     return folder, files, dirs
 
 
@@ -218,6 +240,9 @@ def _release_local(wb, db, key, record):
     _local_files(wb, task, winner, scored[winner], records[winner])
     folder, files, dirs = _local_files(wb, task, key, scored[key], record)
     storage = record["storage"]
+    if not storage.get("started"):
+        storage["started"] = True
+        _save_storage(wb, db)
     for name, original in files.items():
         path = folder / name
         require(path.resolve() == path and stamp(path) == original, "待回收文件已变化")
@@ -228,11 +253,46 @@ def _release_local(wb, db, key, record):
         require(path.resolve() == path and stat.S_ISDIR(_plain(path).st_mode), "待回收目录已变化")
         path.rmdir()
     storage.update(state="removed")
+    storage.pop("started", None)
     storage.pop("detail", None)
+
+
+def _save_storage(wb, db):
+    """Only replace storage ledgers, never persist incidental task migrations."""
+    disk = json.loads(wb.file.read_bytes())
+    for name in ("queueJobs", "localStorage"):
+        if name in db:
+            disk[name] = db[name]
+    wb._save_records(disk)
+
+
+def recover(wb, db):
+    """Transaction B, under the same records lock. Never reconcile a task here."""
+    if not any("memoryV1" in t for t in db["tasks"].values()):
+        return
+    committed = wb.read()
+    for ident, task in committed["tasks"].items():
+        if "memoryV1" in task:
+            schedule(committed, task, wb=wb)
+    tables = ("queueJobs", "localStorage")
+    if any(db.get(k) != committed.get(k) for k in tables):
+        _save_storage(wb, committed)
+        for k in tables:
+            if k in committed:
+                db[k] = committed[k]
+
+
+def allowed(wb, db, key, job):
+    if job.get("mode") == "mock":
+        return True
+    import memory_v1
+    task = db["tasks"][job["id"]]
+    return memory_v1.releasable(wb, task, key)
 
 
 def sweep(wb, db):
     """调用方持记录锁。只碰已经落盘的待回收项，锁定文件留给下一次轮询。"""
+    recover(wb, db)
     changed = False
     pending = ((key, job, release) for table, release in (("queueJobs", _release), ("localStorage", _release_local))
                for key, job in db.get(table, {}).items())
@@ -242,14 +302,17 @@ def sweep(wb, db):
             continue
         before = storage.copy()
         try:
-            release(wb, db, key, job)
+            if allowed(wb, db, key, job):
+                release(wb, db, key, job)
+            else:
+                storage.update(state="kept")
         except OSError:
             storage["detail"] = "文件暂不可用，下一次轮询重试"
-        except (ValueError, KeyError, TypeError, RuntimeError):
+        except (ValueError, KeyError, TypeError, RuntimeError, AttributeError):
             storage.update(state="protected", detail="保留版、回执或文件已变化，保留现场待核对")
         changed |= storage != before
     if changed:
-        wb.write(db)
+        _save_storage(wb, db)
 
 
 def drain(manager):
@@ -263,9 +326,19 @@ def drain(manager):
             row = db["queueJobs"][key]
             if row["storage"].get("staging") != "pending":
                 continue
+            try:
+                if not allowed(manager.wb, db, key, row):
+                    continue
+                if row.get("mode") != "mock":
+                    winner, scored = _selection(db, db["tasks"][row["id"]], None)
+                    require(key in scored and winner in scored and key != winner, "回执已变化")
+            except (ValueError, KeyError, TypeError, RuntimeError, AttributeError, OSError):
+                row["storage"]["staging"] = "protected"
+                _save_storage(manager.wb, db)
+                continue
             # 即使进程在 POST 后退出，也绝不自动重复确认交付。
             row["storage"]["staging"] = "unconfirmed"
-            manager.save(db)
+            _save_storage(manager.wb, db)
         import queue_staging
         try:
             queue_staging.purge(manager, row)
@@ -273,4 +346,4 @@ def drain(manager):
             continue
         with manager.locked() as db:
             db["queueJobs"][key]["storage"]["staging"] = "acknowledged"
-            manager.save(db)
+            _save_storage(manager.wb, db)

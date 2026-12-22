@@ -145,7 +145,22 @@ class StagingTests(unittest.TestCase):
             self.calls.clear()
             self.row["storage"]["staging"] = "pending"
             with self.manager.locked() as db:
-                db["queueJobs"] = {key: self.row}
+                # A pending remote purge must still be attributable to a scored loser.
+                from workflow import create
+                task = create(dict(name="合成", project="测试", refdes="J1", interface="BGA",
+                                   p="P", n="N", route="L7", pins="A1,A2"))
+                db["tasks"][task["id"]] = task
+                db["queueJobs"] = {}
+                for n, ticket in enumerate((key, "d"*32)):
+                    job = dict(self.row, id=task["id"], cycleId=task["cycleId"], roundStart=0,
+                               version=str(n), intentId=ticket)
+                    if n:
+                        job.update(storage={"state":"kept"}, jobId=43)
+                    db["queueJobs"][ticket] = job
+                    sub = dict(intentId=ticket, jobId=job["jobId"], optimization=dict(runId=job["runId"]),
+                               queueReportHash=job["outputHashes"][SUMMARY])
+                    task["rounds"].append(dict(number=n, version=str(n), submission=sub, cycleId=task["cycleId"]))
+                task.update(best=task["rounds"][-1], resumeVersion="1")
                 self.manager.save(db)
             result_storage.drain(self.manager)
             result_storage.drain(self.manager)

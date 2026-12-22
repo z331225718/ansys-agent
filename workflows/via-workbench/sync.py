@@ -10,14 +10,17 @@ from agent_run import ACTIONS, REFLECTION_RULE
 from scoring import current_rounds
 
 
-def call(port, body=None):
+def call(port, body=None, *, memory=False):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     try:
         if body is None:
             conn.request("GET", "/api/state")
         else:
             raw = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
-            conn.request("POST", "/api/action", body=raw, headers={"Content-Type":"application/json"})
+            headers = {"Content-Type":"application/json"}
+            if memory:
+                headers["X-Via-Workbench"] = "1"
+            conn.request("POST", "/api/memory" if memory else "/api/action", body=raw, headers=headers)
         response = conn.getresponse()
         state = json.loads(response.read())
         if response.status != 200:
@@ -194,10 +197,18 @@ def main():
     p.add_argument("--port",type=int,default=8770)
     p.add_argument("--full",action="store_true",help="读取含几何和历史的完整状态")
     p.add_argument("--event",type=Path,help="记录本次事件，必须携带上次读取的 revision 与 id")
+    p.add_argument("--memory", type=Path, help="本案候选查询、锁定或纠偏列表，使用 caseRevision")
     a=p.parse_args()
     try:
         require_action=("step","note","prepare","submit","record","abort", *ACTIONS)
         body=None
+        if a.memory:
+            body=json.loads(a.memory.read_bytes())
+            if (a.event or not isinstance(body,dict) or "claimKey" in body or
+                    body.get("action") not in ("memoryQuery","memoryLock","correctionList")):
+                p.error("请单独提交允许的记忆操作")
+            print(json.dumps(call(a.port,body,memory=True),ensure_ascii=False,indent=2))
+            return
         if a.event:
             body=json.loads(a.event.read_bytes())
             if not isinstance(body,dict) or body.get("action") not in require_action:

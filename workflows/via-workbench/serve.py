@@ -357,7 +357,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(500, "无法完成 JobQueue 操作，请核对记录目录权限和本机调度状态")
         self._send(200, json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8"), JSON)
 
-    def _action(self):
+    def _memory(self, body):
+        from contextlib import contextmanager
+        import memory_host
+        if (not self._from_panel() or self.headers.get("X-Via-Task") and not getattr(self.server,"dsh",False)):
+            return self._error(403, "仅接受本机授权请求")
+        host = self.server
+
+        @contextmanager
+        def guard():
+            with host.lock, record_lock(host.workbench.root):
+                yield
+        try:
+            result = memory_host.execute(host.workbench, body, self.headers.get("X-Via-Task"),
+                                         self.headers.get("X-Via-Selection"), guard)
+        except PermissionError:
+            return self._error(403, "任务归属或独立用户确认无效")
+        except memory_host.Conflict:
+            return self._error(409, "任务版本、上下文或请求已变化，请重新读取")
+        except memory_host.MISSING:
+            return self._error(400, "请核对任务、目标和候选证据")
+        self._send(200, json.dumps(result, allow_nan=False).encode(), JSON)
+
+    def _action(self, *, memory=False):
         if (len(self.headers.get_all("Content-Type", [])) != 1
                 or self.headers.get_content_type() != "application/json"):
             return self._error(415, "仅接受 application/json 格式的请求")
@@ -381,6 +403,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "请求内容必须为有效的 UTF-8 JSON")
         if not isinstance(body, dict) or not isinstance(body.get("action"), str) or not body["action"].strip():
             return self._error(400, "请在请求中提供操作名称 action")
+        if memory:
+            return self._memory(body)
         if body["action"] == "releaseInterrupted" and not self._from_panel():
             return self._error(403, "请从当前工作台解除中断")
         if body["action"] == "renameTask" and not self._from_panel():
@@ -409,6 +433,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(403, "只允许本机同源访问")
         path = self.path.partition("?")[0]
         if self.command == "POST":
+            if path == "/api/memory":
+                return self._action(memory=True)
             if path == "/api/action":
                 return self._action()
         elif path == "/api/version":

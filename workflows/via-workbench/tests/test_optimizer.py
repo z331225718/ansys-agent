@@ -416,7 +416,18 @@ class OptimizerTests(unittest.TestCase):
             self.assertEqual(job["outputHashes"]["Diff1_TDR.csv"], sha256(self.client.tdr[jid]).hexdigest())
             self.assertEqual(job["outputHashes"]["_jobqueue_run_summary.json"], row["reportHash"])
             self.assertEqual(job["archiveHash"], row["archiveHash"])
-            if row["version"] == result["best"]:
+            task = db["tasks"][result["id"]]
+            if result["mode"] == "real":
+                import memory_v1
+                sample = task["memoryV1"]["samples"][task["rounds"][jid-1]["memorySample"]]
+                self.assertEqual(sample["raw"]["trialTdr"], workflow.sha(
+                    memory_v1.raw_path(self.wb.locations(task)[0], sample["raw"]["trialTdr"])))
+                if jid == 3:
+                    self.assertEqual(sample["baseVersion"], "R2")
+                    self.assertEqual(sample["grade"]["comparedVersion"], "R1")
+                    self.assertEqual(sample["raw"]["baseTdr"], sha256(self.client.tdr[2]).hexdigest())
+            if row["version"] == result["best"] or (
+                    result["mode"] == "real" and row["version"] == task["resumeVersion"]):
                 self.assertEqual(storage["state"], "kept")
                 self.assertEqual(workflow.sha(archive), job["archiveHash"])
                 for path, digest in job["outputHashes"].items():

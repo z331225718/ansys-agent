@@ -13,6 +13,8 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     tests/test_queue_config.py tests/test_queue_vault.py tests/test_queue_runner.py tests/test_queue_panel.py
     PLAN-1.6.md OPTIMIZATION.md optimizer.py opt_curves.py dsh/test_optimize.mjs
     result_storage.py queue_staging.py web/report.js tests/test_result_storage.py tests/test_queue_staging.py tests/test_report_ui.py
+    final_report.py tests/replay_memory.py MEMORY-REPLAY.md
+    memory_v1.py memory_candidates.py memory_host.py tests/test_memory_v1.py tests/test_memory_host.py
     round_curves.py round_plots.py antipad_extract.py antipad_plots.py tests/test_round_curves.py tests/test_round_plots.py tests/plot_fixture.py tests/test_antipad_extract.py tests/test_antipad_plots.py
     agent_run.py local_solve.py tests/test_agent_run.py tests/test_local_solve.py tests/test_reuse_layers.py
     solve_probe.py tests/test_solve_probe.py
@@ -42,7 +44,7 @@ SKILLS = {
     "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
         references/源板与裁剪.md references/建模接口.md references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
     "hfss-via-optimization": """SKILL.md WORKFLOW.md agents/openai.yaml check_config.py
-        config.example.xml radius_limit.py reuse_layers.py references/reuse.md references/geometry.md references/measurement.md
+        config.example.xml radius_limit.py quantize.py tdr_locate.py references/tdr-location.md reuse_layers.py references/reuse.md references/geometry.md references/measurement.md
         references/优化接口.md references/native.md references/record.md""".split(),
 }
 ROOT = "HFSS-Via-Workbench/"

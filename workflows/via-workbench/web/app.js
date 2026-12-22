@@ -654,6 +654,7 @@ function frame(){
     ${versionSummary()}
     ${t.mode!=='active'&&current!==5&&!localInterruption()?`<div class="banner">${esc(stageStatus())}，恢复前只读。工作台不控制外部求解器。</div>`:''}
     ${directionBanner()}
+    ${t?.phase>=4?'<div class="actions">'+btn('memory','本案优化记忆','list')+'</div>':''}
     ${renderPage()}
     <section class="panel latest">${head('工作记录',btn('history','全部记录','clock','plain'))}${history(3)}</section>
     </main></div>`
@@ -1398,7 +1399,61 @@ function confirmDeletion(){
   $('#form [data-action=close]').focus()
 }
 function hasModelEdits(){return !!$('#mi-fields')?.dataset.dirty}
+function memoryResult(out){
+  const reasons={duplicate:'已验证重复',dip:'回流待查',relocate:'重新定位',worse:'响应恶化',improved:'响应改善',conflict:'证据冲突'};
+  const rows=out.ranked.map(k=>'候选 '+k).concat(out.duplicates.map(k=>'重复 '+k),
+    out.matches.map(m=>m.key+' · '+reasons[m.reason]+' · '+m.sampleId.slice(0,10)),out.checks);
+  return rows.map(x=>'<p>'+esc(x)+'</p>').join('')||'<p>暂无合格候选或可比证据</p>';
+}
+async function memoryDialog(){
+  const id=t.id,caseRevision=db.cases.find(x=>x.id===id).revision;
+  async function send(action,fields={}){
+    if(t?.id!==id)throw Error('任务已切换，请重新打开');
+    const response=await fetch('api/memory',{method:'POST',headers:{'Content-Type':'application/json',
+      'x-via-workbench':'1','X-Via-Selection':'task/'+id},body:JSON.stringify({...fields,id,caseRevision,action})});
+    const result=await response.json();
+    if(!response.ok)throw Error(result.error);
+    if(t?.id!==id||db.cases.find(x=>x.id===id)?.revision!==caseRevision)throw Error('任务已变化，请重新读取');
+    return result;
+  }
+  try{
+    const {events,scope,canConfirm}=await send('correctionList');
+    const checks={verifyReturn:'核查回流',verifyExitCopper:'核查出线参考铜',relocate:'重新定位峰谷'};
+    const names={peak:'峰',valley:'谷',entry:'入口',exit:'出口',barrel:'孔身',create:'录入',disable:'禁用',revoke:'撤销',expire:'到期',constraint:'约束',hypothesis:'假设'};
+    const select=(name,keys)=>'<select aria-label="'+name+'" name="'+name+'">'+keys.map(k=>'<option value="'+k+'">'+(names[k]||checks[k])+'</option>').join('')+'</select>';
+    const button=(op,label,i='')=>'<button class="btn" type="button" data-mem="'+op+'" data-index="'+i+'">'+label+'</button>';
+    box('本案优化记忆',`<p>任务 ${esc(id)} · 周期 ${scope.cycleId} · 轮段 ${scope.roundStart}</p>
+      <h3>改模前候选</h3><label>查询 JSON（target、evidenceIds、candidates）<textarea name="query" rows="4">{}</textarea></label>
+      ${button('memoryQuery','查询候选')}<div id="memory-result" aria-live="polite">暂无查询结果</div>
+      <h3>用户纠偏</h3>${events.map((e,i)=>`<p>${esc([names[e.op],names[e.kind],names[e.trigger.feature],names[e.trigger.role],checks[e.check],e.at,e.active?'生效':'未生效'].join(' · '))}
+        ${canConfirm&&e.active?button('correctionDisable','禁用',i)+button('correctionRevoke','撤销',i):''}</p>`).join('')||'<p>暂无纠偏</p>'}
+      ${canConfirm?select('feature',['peak','valley'])+select('role',['entry','exit','barrel'])+select('kind',['hypothesis','constraint'])+
+        select('check',Object.keys(checks))+button('correctionCreate','发起独立确认'):'<p>当前只读。写入需本案操作权限与独立用户确认通道。</p>'}`);
+    const form=modal.querySelector('form');
+    form.onsubmit=e=>{e.preventDefault();e.stopPropagation()};
+    form.onclick=async e=>{
+      const b=e.target.closest('[data-mem]');
+      if(!b||form.dataset.pending)return;
+      form.dataset.pending='1';
+      try{
+        const data=Object.fromEntries(new FormData(form)),op=b.dataset.mem;
+        if(op==='memoryQuery'){
+          const {target,evidenceIds,candidates}=JSON.parse(data.query);
+          const out=await send(op,{target,evidenceIds,candidates});
+          form.querySelector('#memory-result').innerHTML=memoryResult(out);
+          return;
+        }
+        const fields=op==='correctionCreate'?{kind:data.kind,check:data.check,trigger:{feature:data.feature,role:data.role}}:
+          {correctionId:events[b.dataset.index].correctionId,reason:'用户确认'};
+        await send(op,{...fields,scope,requestId:crypto.randomUUID()});
+        modal.close();
+        await request();
+      }catch(err){notify(err.message)}finally{delete form.dataset.pending}
+    };
+  }catch(err){notify(err.message)}
+}
 function click(op,button){
+  if(op==='memory')return memoryDialog();
   if(op==='version')return versionDialog();
   if(op==='version-copy')return copyVersion();
   if(op==='version-reload'&&!hasModelEdits()){

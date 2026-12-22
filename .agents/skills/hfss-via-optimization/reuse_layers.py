@@ -1,4 +1,6 @@
 """把一个已核实的最佳版映射为本案候选。只处理 Agent 提取的 JSON，不读写 AEDT。"""
+from decimal import Decimal
+from fractions import Fraction
 import argparse
 import importlib.util
 import json
@@ -21,7 +23,7 @@ _quantize = _load_quantize()
 
 
 def _number(v):
-    return type(v) in (int, float) and math.isfinite(v)
+    return type(v) in (int, float, Decimal) and math.isfinite(v)
 
 
 def _pitch(case):
@@ -40,6 +42,8 @@ def _span(case, layers):
     z = case.get("zMm", {})
     if not isinstance(z, dict) or any(k not in layers or not _number(v) for k, v in z.items()):
         raise ValueError("请核对物理层与 z 坐标")
+    # 孔深投影沿用浮点坐标，源尺寸单独保留十进制直至取格。
+    z = {k: float(v) for k, v in z.items()}
     lo, hi = layers.index(start), layers.index(end)
     i, j = layers.index(case["entry"]), layers.index(case["route"])
     if not (min(i, j) <= min(lo, hi) < max(lo, hi) <= max(i, j) and (hi-lo)*(j-i) > 0):
@@ -106,6 +110,26 @@ def propose(data):
         try:
             if layer not in layers or not _number(item["afterMil"]) or item["afterMil"] <= 0:
                 raise ValueError("缺少源层或有效尺寸")
+            unit = _quantize.normalize_unit(item.get("unit", src.get("unit", "mil")))
+            if "unit" in src and unit != _quantize.normalize_unit(src["unit"]):
+                raise ValueError("源尺寸单位冲突")
+            value = _quantize.to_decimal(item["afterMil"])
+            ratio = Fraction(value) * (Fraction(5000, 127) if unit == "mm" else 1)
+            ticks = (ratio * 2 + Fraction(1, 2)) // 1
+            if not ticks:
+                raise ValueError("源尺寸量化后为零")
+            grid = ticks / 2
+            if Fraction(grid) != Fraction(ticks, 2):
+                raise ValueError("源尺寸量化结果无法无损表示")
+            converted = _quantize.convert_length(value, unit, "mil")
+            if not math.isfinite(float(converted)):
+                raise ValueError("源尺寸换算超出范围")
+            source = item["afterMil"]
+            if isinstance(source, Decimal):
+                source = float(value)
+                if Decimal(str(source)) != value:
+                    row["sourceValueText"] = str(value)
+            row.update(sourceValue=source, sourceUnit=unit, sourceMilText=str(converted))
             if kind == "antiPad" and role in ("entry", "exit"):
                 index = layers.index(layer)
                 if role == "exit":
@@ -119,19 +143,19 @@ def propose(data):
                 target = layers[index]
                 if target not in dst.get("antiPadLayers", []):
                     raise ValueError(f"{target} 无可调参考铜或未通过目标几何检查")
-                row.update(layer=target, sourceRadiusMil=item["afterMil"],
-                           gridRadiusMil=float(_quantize.quantize_value(item["afterMil"], "mil", mode="half_up").quantized),
+                row.update(layer=target, sourceRadiusMil=float(converted),
+                           gridRadiusMil=grid,
                            sourceBridge=item.get("bridge"))
                 signal = "entryLow" if role == "entry" else "exitLow"
             elif kind == "nfp" and role == "barrel":
-                row.update(_nfp(src, dst, layers, layer), sourceDiameterMil=item["afterMil"],
-                           gridDiameterMil=float(_quantize.quantize_value(item["afterMil"], "mil", mode="half_up").quantized))
+                row.update(_nfp(src, dst, layers, layer), sourceDiameterMil=float(converted),
+                           gridDiameterMil=grid)
                 signal = "barrelHigh"
             else:
                 raise ValueError("结构用途不明确或不支持自动映射")
             if dst.get(signal) is not True:
                 raise ValueError("本案 TDR 尚未支持该方向")
-        except (ValueError, KeyError) as exc:
+        except (ValueError, KeyError, OverflowError) as exc:
             result["held"].append(dict(row, reason=str(exc)))
             continue
         result["candidates"].append(row)
@@ -151,7 +175,7 @@ if __name__ == "__main__":
     parser.add_argument("input", type=Path)
     args = parser.parse_args()
     try:
-        result = propose(json.loads(args.input.read_bytes()))
+        result = propose(json.loads(args.input.read_bytes(), parse_float=Decimal))
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
     except (KeyError, TypeError, ValueError, OSError, OverflowError) as exc:
         parser.error(f"无法映射，按本案原流程选层。{exc}")

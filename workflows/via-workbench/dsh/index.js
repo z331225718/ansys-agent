@@ -416,7 +416,7 @@ export function handler(local, sessionStore) {
       }
       const sub=path.startsWith(API+"/ui/")?path.slice((API+"/ui").length):"";
       let data;
-      if (sub==="/api/action" && post) {
+      if ((sub==="/api/action" || sub==="/api/memory") && post) {
         // DSH Desktop validates dsh-app://app and strips Origin before forwarding.
         // A browser cannot send this custom header cross-origin without preflight.
         if (req.headers["x-via-workbench"]!=="1" ||
@@ -434,6 +434,8 @@ export function handler(local, sessionStore) {
         let body;
         try {body=JSON.parse(data.toString("utf8"))}
         catch {return reply(res,400,{error:"请提供有效的 JSON 操作"})}
+        if(sub==="/api/memory" && (body?.claimKey!==undefined || body?.caseId!==undefined))
+          return reply(res,403,{error:"认领凭据仅由宿主绑定"});
         if(body?.action==="optimizeRun")
           return reply(res,403,{error:"优化须从 DSH 根会话分派，界面只能查看进度"});
       } else if(req.method!=="GET" || !assets.has(sub)){
@@ -717,6 +719,27 @@ export function registerTools(ctx,local,sessionStore) {
           return JSON.stringify({...result,state,warning:"回执与当前任务状态不同，请核对原任务，勿重复启动"});
         return JSON.stringify({...result,state});
       }finally{building.delete(prior.id)}
+    }
+  });
+  register({
+    name:"via_workbench_memory",
+    description:"先读 status，event 为包含 id、caseRevision、action 的 JSON 字符串。仅 memoryQuery、memoryLock、correctionList。锁后重读任务。纠偏须由用户在独立通道确认。",
+    parameters:{type:"object",properties:{event:{type:"string"}},required:["event"],additionalProperties:false},
+    output,isConcurrencySafe:()=>false,
+    async execute(args,exec){
+      const b=JSON.parse(args.event),prior=seen.get(exec.agent);
+      if(!prior?.id||prior.id!==b?.id||!["memoryQuery","memoryLock","correctionList"].includes(b.action)
+          ||"claimKey" in b||"caseId" in b||changing.has(exec.agent)
+          ||!Number.isSafeInteger(b.caseRevision)||b.caseRevision!==(prior.caseId?prior.revision:prior.caseRevision))
+        throw new Error("请重新读取原任务，仅允许本案查询、锁定或查看纠偏");
+      if(b.action==="memoryLock")authorization(exec.agent,prior);
+      if(prior.claim&&prior.claim!==claims.get(exec.agent))throw new Error("任务归属已变化");
+      const data=Buffer.from(JSON.stringify({...b,claimKey:prior.claim?.claimKey}));
+      const r=await local.call("/api/memory",data,exec.signal,{target:prior.id});
+      const result=JSON.parse(r.body);
+      if(r.status!==200)throw new Error(result.error||"记忆查询失败");
+      if(b.action==="memoryLock"&&seen.get(exec.agent)===prior)seen.delete(exec.agent);
+      return JSON.stringify(result);
     }
   });
   register({

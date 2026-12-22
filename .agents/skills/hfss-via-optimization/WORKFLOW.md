@@ -1,4 +1,12 @@
 # 从审模通过到交付优化版
+## 本案优化记忆与改模前核对
+
+1. 读 status 的 id、caseRevision 和 resumeVersion。观察期即使保留 A，也可能要从 B 改。对齐激励侧、参考面、去嵌和零点，用完整原生 TDR 找目标窗内唯一峰或谷，记下时刻、阻抗、左右相邻极值。用 tdr_locate.py 沿实际走线路径定位，查对应层参考铜和地孔。时间单位统一 ps。
+2. 改模前调用 via_workbench_memory，event 是 JSON 字符串。独立服务用 sync.py --memory 文件。memoryQuery 传 id、caseRevision、target（windowPs、feature=peak 或 valley、targetPs、zeroPs、resolutionPs、tolerancePs、targetOhm）、evidenceIds 和 candidates。每项用 key 和 parts，逐层写 kind、layer、objectId、role、unit、beforeMil、afterMil、limitMil、shape、bridge、holesMm、operation、linked，NFP 另给 padDiameterMil。联合开窗整组一次。不要提交 snapshot、proof 或认领凭据。
+3. 仅从 ranked 中核对候选，duplicates 不重复试。缺证据先补原件、工况、定位、参考铜和净距。仍缺可信读取时按原有人工核验流程，记忆未知，不能靠猜测放行。选定后原请求改 memoryLock，加返回的 ctx、所选 key 和唯一 requestId，成功后再读 status，才改副本，step 或 autoTrial 带 lockId。换版重新查，禁止补锁。做完整实铜回读和 Validate，保留派发回执。
+4. 用双版全采样最大 |ΔZ| 唯一时刻反校。距离加不确定度在容差内才算命中，距离减不确定度仍超差就重新定位，复核零点、层段和出线铜。并列、窗边、网格不齐或分辨率不足均记未知。100 Ω 目标下峰从 106 到 109 Ω 即使命中也恶化，谷同样看绝对偏差。凹陷先查地孔焊盘、回流连续性、跨分割及邻近开窗。联合动作不拆因果，禁用在线割线。选版和出发版只读评分结果。
+5. correctionList 仅查本案纠偏。需要新增、禁用或撤销时提示用户打开“本案优化记忆”发起独立确认，无通道则只读。假设待验证，约束需人工核对。不得代确认或在提示里复述聊天、失败动作与尺寸。
+
 
 先判断任务停在哪一步。已有基线就核实后复用，只有 S4P 可以先判回损，只有几何可先算可调范围。需要后续证据时明确哪些结论暂不能给。按[工作记录](references/record.md)保存过程，用户可以随时暂停、改配置或接手。
 

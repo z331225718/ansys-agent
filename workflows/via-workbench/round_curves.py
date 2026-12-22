@@ -4,6 +4,7 @@ CSV 表头无法证明 Step、Hamming、上升时间、工况及观察端映射�
 没有原生 TDR 时不从频域数据合成。
 """
 import csv
+from decimal import Decimal
 from hashlib import sha256
 from io import TextIOWrapper
 from itertools import groupby
@@ -88,13 +89,17 @@ def _number(text):
     return value
 
 
-def _tdr_rows(stream):
+def same_time_ps(a, b):
+    return math.isclose(a, b, rel_tol=5e-16)
+
+
+def _tdr_rows(stream, *, exact=False):
     rows = csv.reader(stream, strict=True, skipinitialspace=True)
     header = next((row for row in rows if row), [])
     require(len(header) == 2, "请仅导出时间和一条 Diff1 阶跃阻抗曲线")
     time = _TIME.fullmatch(header[0].strip())
     require(time and time[1].casefold() in _PS, "请使用带时间单位的 Time 列，例如 Time [ps]")
-    scale = _PS[time[1].casefold()]
+    scale = Decimal(str(_PS[time[1].casefold()]))
     require(_TRACE.fullmatch(header[1].strip()), "请选择 TDRZ(Diff1) [ohm] 或 Diff1_TDR [ohm]")
     previous = -math.inf
     for row in rows:
@@ -102,21 +107,24 @@ def _tdr_rows(stream):
             continue
         require(len(row) == 2, f"TDR 第 {rows.line_num} 行列数不符")
         raw = _number(row[0])
-        ps = raw * scale
+        # 先按 CSV 十进制时间换算，避免 31e-12 s 与 31 ps 落在窗边两侧。
+        time_ps = Decimal(row[0].strip()) * scale if raw else Decimal(0)
+        ps = float(time_ps)
         require(math.isfinite(ps) and (not raw or ps != 0), "TDR 时间换算超出范围")
         require(ps > previous, f"TDR 第 {rows.line_num} 行时间须严格递增")
         previous = ps
-        yield [ps, _number(row[1])]
+        ohm = _number(row[1])
+        yield [time_ps, Decimal(row[1].strip())] if exact else [ps, ohm]
 
 
-def _samples(path):
+def _samples(path, *, exact=False):
     path = Path(path)
     require(path.suffix.lower() == ".csv" and path.is_file(), "请提供已有的 TDR CSV 文件")
     try:
         with path.open("rb") as raw:
             encoding = "utf-16" if raw.peek(2)[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
             with TextIOWrapper(raw, encoding=encoding, newline="") as stream:
-                yield from _tdr_rows(stream)
+                yield from _tdr_rows(stream, exact=exact)
     except (csv.Error, UnicodeError) as exc:
         raise ValueError("请核对 TDR CSV 编码及分隔符") from exc
 
@@ -148,8 +156,7 @@ def measure_tdr(path, window, target):
     uniform = True
 
     def before(a, b):
-        # 秒转 ps 后 31e-12 可能得到 31.000000000000004，容纳换算时的舍入。
-        return a <= b or math.isclose(a, b, rel_tol=5e-16)
+        return a <= b or same_time_ps(a, b)
 
     def observe():
         nonlocal ordinary, weighted, uniform

@@ -12,7 +12,7 @@ import configs
 from evidence import evidence, require
 import opt_curves
 import queue_config
-import result_storage
+import memory_v1
 import round_plots
 import scoring
 
@@ -237,7 +237,7 @@ def next_action(wb, t, tasks=None):
     if not p:
         version, entry, _ = _source(t)
         refs = _references(t, tasks or {})
-        return dict(action="autoTrial", autoRunId=run["runId"], baseVersion=version, baseEntry=entry,
+        return dict(action="autoTrial", memoryHints=memory_v1.hints(t), autoRunId=run["runId"], baseVersion=version, baseEntry=entry,
                     references=refs, referenceHint=(
                         "同板归档版仅供参考。P/N 深孔中心距、物理层和用途待核实，不能用引脚距或走线间距代替。"
                         "modelRef 相对来源任务目录。先核实路径无链接、无锁和双文件摘要，仅从只读副本核实。"
@@ -281,7 +281,7 @@ def _prepare(t, version, entry, detail):
     import workflow
     run = t["automation"]
     entry_hash = digest(entry)
-    workflow.prepare(t, dict(version=version, detail=detail))
+    workflow.prepare(t, dict(version=version, detail=detail), native_entry=entry)
     p = t["intent"]
     p.update(autoRunId=run["runId"], autoBaseline=True, entry=str(entry), entryHash=entry_hash,
              baselineDesign=run["design"], baselineSetup=run["setup"], baselineSweep=run["sweep"])
@@ -336,6 +336,7 @@ def _start(wb, t, b):
 
 
 def _trial(t, b, folder):
+    memory_v1.check_lock(t, b)
     import workflow
     _ready(t)
     version = evidence(b, "version", "候选版号")
@@ -362,6 +363,7 @@ def _trial(t, b, folder):
 
 
 def _record(wb, db, t, b):
+    memory_v1.check_lock(t, b)
     import workflow
     p = t["submission"]
     run = t["automation"]
@@ -402,7 +404,9 @@ def _record(wb, db, t, b):
              tdrWindowPs=b["tdrWindowPs"], **extra)
     workflow.close_attempt(t, "recorded", r["decision"])
     round_plots.save(wb.root, t, r, plots, job)
-    result_storage.schedule(db, t)
+    import memory_host
+    memory_host.before_record(t, plots)
+    memory_v1.register(wb, t, plots, b, "auto")
     _decide(t)
 
 

@@ -8,6 +8,7 @@ from functools import lru_cache
 import hashlib
 import importlib.util
 import json
+import os
 import re
 from pathlib import Path
 import sys
@@ -38,6 +39,7 @@ import configs
 import fast_model
 import layer_names
 import model_inputs
+import memory_v1
 import task_removal
 from project_paths import resolve_project, storage_available, storage_root
 from dag import board_progress, project, STEP_IDS
@@ -390,6 +392,13 @@ def _require_exact_number(value, label, *, allow_zero=True):
     return dec, exact
 
 
+def _raw_size_limit(values, name, size, limit_dec, unit):
+    cap = values[name + " 最大" + size]
+    if cap == "自动":
+        return limit_dec
+    return min(limit_dec, _quantize.convert_length(cap, "mil", unit))
+
+
 def quantize_proposal(value, values, *, kind, limit_mil, unit="mil", pad_diameter_mil=None):
     """在改模与构建候选前，先按冻结配置和工程步进计算唯一合法的目标尺寸。
 
@@ -408,12 +417,7 @@ def quantize_proposal(value, values, *, kind, limit_mil, unit="mil", pad_diamete
     proposed_dec, proposed_val = _require_exact_number(value, "原始提议尺寸")
     limit_dec, limit_val = _require_exact_number(limit_mil, f"实测上限（{norm_unit}）")
 
-    cap = values[name + " 最大" + size]
-    if cap == "自动":
-        raw_limit_dec = limit_dec
-    else:
-        cap_dec = _quantize.convert_length(cap, "mil", norm_unit)
-        raw_limit_dec = min(limit_dec, cap_dec)
+    raw_limit_dec = _raw_size_limit(values, name, size, limit_dec, norm_unit)
     limit_grid_dec = _quantize.quantize_value(raw_limit_dec, norm_unit, mode="floor").quantized
 
     pad_dec = None
@@ -473,6 +477,10 @@ def adjustment(body, values, *, task=None, legacy=False):
             "联合开窗请将各层尺寸、加桥与净距分别放入 perLayer")
     require(body.get("netChanged") is True and body.get("validated") is True,
             "请核实联合开窗实铜变化并完成 Validate")
+    if not legacy:
+        for obj in [body, *pair]:
+            if isinstance(obj, dict) and "unit" in obj:
+                _quantize.normalize_unit(obj["unit"])
     top_unit = None
     if "unit" in body and body.get("unit") is not None:
         top_unit = _quantize.normalize_unit(body["unit"])
@@ -543,12 +551,7 @@ def _single_adjustment(body, values, names, *, legacy=False):
     gap_dec = decs["gapMil"]
 
     # 冻结配置中的上限与最小铜间距固定为 mil，必须精确换算到当前 unit 再比较。
-    cap = values[name + " 最大" + size]
-    if cap == "自动":
-        raw_limit_dec = limit_dec
-    else:
-        cap_dec = _quantize.convert_length(cap, "mil", unit)
-        raw_limit_dec = min(limit_dec, cap_dec)
+    raw_limit_dec = _raw_size_limit(values, name, size, limit_dec, unit)
     min_gap_dec = _quantize.convert_length(values["最小铜间距"], "mil", unit)
     require(before_dec <= raw_limit_dec,
             f"{name} 原{size}超过实测或配置上限（上限 {_quantize.format_quantity(raw_limit_dec, unit)}）")
@@ -637,7 +640,7 @@ def _single_adjustment(body, values, names, *, legacy=False):
     return result
 
 
-def prepare(t, body):
+def prepare(t, body, *, native_entry=None):
     require(not t["intent"] and not t["submission"], "先核对在途作业，禁止重复派发")
     baseline = t["phase"] == 3
     version = evidence(body, "version", "作业版号")
@@ -661,11 +664,15 @@ def prepare(t, body):
                        baseVersion=t["signed"] if baseline else t["resumeVersion"],
                        cycleId=t["cycleId"], roundStart=t["roundStart"], snapshot=t["frozen"], frozenHash=t["frozenHash"],
                        detail=detail, time=now(), adjustment=t["adjustment"])
+    import memory_host
+    memory_host.prepare(t, version, native_entry)
+    memory_v1.bind(t, body)
     t["attempts"].append(dict(t["intent"], status="prepared", steps=list(t["trial"])))
     log(t, f"第 {number} 轮 · 登记派发意图", f"{version} · {detail}")
 
 
 def submit(t, body, *, queue_instance=None):
+    memory_v1.check_lock(t, body)
     intent = t["intent"]
     require(intent and intent["intentId"] == body.get("intentId"), "请核对当前派发意图，勿重复提交")
     require(bool(intent.get("queueManaged")) == (queue_instance is not None),
@@ -716,6 +723,8 @@ def queue_bind(db, t, *, instance, job_id, intent_id, version, created_at):
 
 
 def close_attempt(t, status, detail):
+    if status != "recorded":
+        memory_v1.reconcile(t, abort=True)
     if t["intent"] or t["submission"]:
         t["attempts"][-1].update(status=status, closedAt=now(), outcome=detail)
         t.update(intent=None, submission=None)
@@ -904,6 +913,8 @@ class Workbench:
 
     def write(self, db):
         for task in db["tasks"].values():
+            memory_v1.reconcile(task)
+            memory_v1.expire(task)
             if task.get("modelInputsSha256"):
                 task["modelInputHash"] = _input_hash(task)
         # Also catch background cut completions and legacy single-case edits.
@@ -913,6 +924,8 @@ class Workbench:
     def _save_records(self, db):
         with tempfile.NamedTemporaryFile(dir=self.root,delete=False) as f:
             f.write(json.dumps(db,ensure_ascii=False,indent=2,allow_nan=False).encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
         replace_record(Path(f.name), self.file)
 
     def locations(self, t):
@@ -1061,6 +1074,8 @@ class Workbench:
                                      "不派发、不求解、不登记、不修改。由工程师决定是否一键解除中断。")
         if task:
             annotate_reflections(task["rounds"])
+            task.pop("memoryV1", None)
+            task.pop("correctionsV1", None)
         return dict(**context, resourceRoot=str(self.root.resolve()), owner=owner, task=task, config=c, modelPlan=plan,
                     nativePlan=native, phases=PHASES, modeling=MODELING, trialSteps=TRIAL,
                     canPickProjectPath=sys.platform == "win32",
@@ -1143,8 +1158,10 @@ class Workbench:
 
     def _save_action(self, db, scored, body):
         if scored:
-            round_plots.manual(self, db, scored, body.get("plotInputs"))
-            result_storage.schedule(db, scored)
+            pair = round_plots.manual(self, db, scored, body.get("plotInputs"))
+            import memory_host
+            memory_host.before_record(scored, pair)
+            memory_v1.register(self, scored, pair, body, "manual")
         self.write(db)
         if scored:
             result_storage.sweep(self, db)
@@ -1497,6 +1514,7 @@ class Workbench:
                 return
             else:
                 require(phase == 4 and 0 < len(t["trial"]) <= 3, "只能退回尚未派发的试调步骤")
+                memory_v1.reconcile(t, abort=True)
                 t["trial"].pop()
                 t["adjustment"] = None
                 log(t, "返回试调", "重新核对" + TRIAL[len(t["trial"])] + "，原模型和已用预算保持不变")
@@ -1624,6 +1642,7 @@ class Workbench:
             # 外部作业已发出。即使现场 XML 或模型文件变更，也先用原快照绑定真实回执。
             submit(t, b)
         elif op in ("record", "step", "prepare") and phase in (3, 4):
+            memory_v1.check_lock(t, b)
             require(not t["intent"], "请核对在途作业并登记提交编号，未派发时请确认后中断")
             check_source(t, model)
             # 已提交和旧版已取数的轮次保留原快照。变更从下一轮起生效。

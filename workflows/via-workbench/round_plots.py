@@ -59,6 +59,10 @@ def _output(root, job, kind):
     return path, digest
 
 
+class _Plots(dict):
+    """Originals live only until registration, outside the public plot JSON."""
+
+
 def _pair(s4p, tdr, ports, *, curve_hash=None, tdr_hash=None, source="native", origin="manual",
           measurement=None):
     require(isinstance(ports, list) and len(ports) == 4 and all(type(i) is int for i in ports)
@@ -83,8 +87,11 @@ def _pair(s4p, tdr, ports, *, curve_hash=None, tdr_hash=None, source="native", o
     else:
         series = round_curves.tdr(tdr)
     require(_digest(tdr) == tdr_hash, "Diff1 曲线已变化，请核对对应作业")
-    plots = dict(frequency=freq, tdr=series, ports=ports.copy(), source=source, tdrOrigin=origin,
+    plots = _Plots(frequency=freq, tdr=series, ports=ports.copy(), source=source, tdrOrigin=origin,
                  curveHash=curve_hash, tdrHash=tdr_hash)
+    plots.originals = (_checked(s4p, ".s4p").read_bytes(), _checked(tdr, ".csv").read_bytes())
+    require(all(sha256(data).hexdigest() == key for data, key in
+                zip(plots.originals, (curve_hash, tdr_hash))), "曲线已变化")
     return scores, plots
 
 
@@ -154,6 +161,7 @@ def manual(wb, db, task, inputs):
     r = task["rounds"][-1]
     _, pair, job = _read_curves(wb, db, task, inputs, r.get("submission") or {}, r["version"])
     save(wb.root, task, r, pair, job)
+    return pair
 
 
 def automatic(wb, db, task, inputs, window):

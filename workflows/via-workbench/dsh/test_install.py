@@ -39,6 +39,7 @@ class InstallationTests(unittest.TestCase):
                      "fast_setup.py", "serdes_112g.json", "capacity.py", "via_queue.py", "jq_client.py",
                      "optimizer.py", "opt_curves.py", "board_ground.py", "board_native.py",
                      "result_storage.py", "queue_staging.py", "web/report.js",
+                     "memory_host.py", "memory_candidates.py", "memory_v1.py",
                      "round_curves.py", "round_plots.py", "agent_run.py", "local_solve.py", "solve_probe.py", *install.IMPEDANCE,
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
             asset = self.source.parent / name
@@ -51,7 +52,7 @@ class InstallationTests(unittest.TestCase):
             (skill / "SKILL.md").touch()
             (skill / "WORKFLOW.md").touch()
         (self.skills / install.OPTIMIZE / "references").mkdir()
-        for name in ("config.example.xml", "check_config.py", "radius_limit.py", "reuse_layers.py", "references/reuse.md"):
+        for name in ("config.example.xml", "check_config.py", "radius_limit.py", "quantize.py", "tdr_locate.py", "references/tdr-location.md", "reuse_layers.py", "references/reuse.md"):
             (self.skills / install.OPTIMIZE / name).touch()
         mock = patch.multiple(install, HERE=self.source, ROOT=self.root)
         mock.start()
@@ -66,7 +67,7 @@ class InstallationTests(unittest.TestCase):
         bundle = module_from_spec(bundle_spec)
         bundle_spec.loader.exec_module(bundle)
         self.assertTrue(set(install.IMPEDANCE).issubset(bundle.WORKBENCH))
-        for name in ("stackup_source.py", "impedance_calc/engine.py", "native/bin/impedance_engine_bridge.exe"):
+        for name in ("memory_host.py","memory_candidates.py","memory_v1.py","stackup_source.py", "impedance_calc/engine.py", "native/bin/impedance_engine_bridge.exe"):
             item = self.source.parent / name
             item.unlink()
             with self.subTest(file=name), self.assertRaisesRegex(ValueError, "缺少 " + name):
@@ -74,6 +75,27 @@ class InstallationTests(unittest.TestCase):
             self.assertEqual(self.package.read_bytes(), self.original)
             self.assertFalse(self.bundle.exists())
             item.touch()
+
+    def test_packaged_service_starts_from_extracted_copy(self):
+        import subprocess
+        import sys
+        import zipfile
+        here = Path(__file__).resolve().parents[1]
+        spec = spec_from_file_location("release_bundle", here / "bundle.py")
+        release = module_from_spec(spec)
+        spec.loader.exec_module(release)
+        archive = self.home / "offline.zip"
+        release.pack(archive, here.parents[1] / ".agents/skills")
+        with zipfile.ZipFile(archive) as contents:
+            contents.extractall(self.home)
+        root = self.home / release.ROOT
+        cwd = root / "workflows/via-workbench"
+        with patch.multiple(install, HERE=cwd/"dsh", ROOT=root):
+            service = self.call_installer("install")["service"]
+            self.assertEqual(Path(service["root"]),root)
+            subprocess.run([sys.executable,"-E","-s","-c",
+                "import serve,sync,memory_host,workflow,memory_candidates; "
+                "s=serve.WorkbenchServer(0); s.server_close()"],cwd=cwd,check=True,timeout=20)
 
     def test_project_scope_is_opt_in_and_revocable(self):
         installed = self.call_installer("install")

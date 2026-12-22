@@ -1010,3 +1010,76 @@ test("任务专属会话持久绑定：免 handoff 自动读写本任务并注�
     /只可查看/
   );
 });
+
+test("本案记忆保持读取绑定，工具拒绝代确认，面板代理隔离任务版本",async t=>{
+  const local=await fixture(t);
+  await local.start();
+  const data={action:"new",...t.project,name:"示例",interface:"BGA",refdes:"U1",p:"P",n:"N"};
+  const a=await panel(local,"home",{...data,revision:0});
+  const registry=new Map(),exec={agent:{}};
+  registerTools({tools:{register(tool){registry.set(tool.name,tool)}}},local);
+  const status=async args=>JSON.parse(await registry.get("via_workbench_status").execute(args,exec));
+  const memory=async body=>JSON.parse(await registry.get("via_workbench_memory").execute({event:JSON.stringify(body)},exec));
+  const {id,caseRevision}=await status({});
+  const q={action:"memoryQuery",id,caseRevision};
+  const b=await panel(local,"home",{...data,refdes:"U2",revision:a.revision});
+  assert.deepEqual((await memory(q)).checks,["补证据"]);
+  assert.equal((await local.summary()).id,b.task.id);
+  await assert.rejects(memory({...q,id:b.task.id}),/原任务/);
+  await assert.rejects(memory({...q,claimKey:"forged"}),/原任务/);
+  await assert.rejects(memory({...q,action:"correctionCreate"}),/原任务/);
+  assert.equal((await status({id})).readOnly,true);
+  await assert.rejects(memory({...q,action:"memoryLock"}),/只可查看|仅可操作/);
+  const send=async(body,expected)=>{
+    const req={method:"POST",url:"/api/hfss-via/ui/api/memory",
+      socket:{remoteAddress:"127.0.0.1"},headers:{host:"localhost","x-via-workbench":"1",
+      "x-via-selection":"task/"+id,"content-type":"application/json"},
+      async *[Symbol.asyncIterator](){yield Buffer.from(JSON.stringify(body))}};
+    const res={writeHead(code){this.status=code},end(raw){this.body=JSON.parse(raw)}};
+    await handler(local)(req,res);
+    assert.equal(res.status,expected);
+    return res.body;
+  };
+  assert.equal((await send(q,200)).task,undefined);
+  await send({...q,caseRevision:caseRevision-1},409);
+  for(const action of ["correctionCreate","correctionDisable","correctionRevoke"])
+    await send({...q,action,confirmed:true},403);
+});
+
+test("面板候选、空态、纠偏表单与写后刷新",async()=>{
+  const src=await readFile(new URL("../web/app.js",import.meta.url),"utf8");
+  const code=src.slice(src.indexOf("function memoryResult("),src.indexOf("function click(op,button){",src.indexOf("function memoryResult(")));
+  const {runInNewContext}=await import("node:vm");
+  const calls=[],result={},form={dataset:{},querySelector:()=>result};
+  let html,refresh=0,canConfirm=false;
+  const scope={id:"sample",cycleId:2,roundStart:3};
+  const ctx={t:scope,db:{cases:[{id:scope.id,revision:7}]},esc:x=>String(x).replaceAll("<","&lt;"),
+    box:(_,body)=>{html=body},modal:{querySelector:()=>form,close(){}},notify:assert.fail,
+    crypto:{randomUUID:()=>"unique"},request:()=>refresh++,
+    FormData:class{constructor(){return Object.entries({query:'{"candidates":[]}',kind:"constraint",feature:"peak",role:"exit",check:"verifyReturn"})}},
+    fetch:async(path,options)=>{
+      assert.equal(path,"api/memory");
+      const b=JSON.parse(options.body);calls.push(b);
+      assert.equal(b.caseRevision,7);
+      return {ok:true,json:async()=>b.action==="memoryQuery"?{ranked:["<candidate>"],duplicates:["prior"],
+        matches:[{key:"x",reason:"worse",sampleId:"012345678901"}],checks:[]}:
+        {scope,canConfirm,events:canConfirm?[{active:true,trigger:{feature:"peak",role:"exit"},correctionId:"c"}]:[]}};
+    }};
+  runInNewContext(code,ctx);
+  await ctx.memoryDialog();
+  assert.match(html,/当前只读/);
+  assert.match(ctx.memoryResult({ranked:[],duplicates:[],matches:[],checks:[]}),/暂无合格/);
+  const click=mem=>form.onclick({target:{closest:()=>({dataset:{mem,index:"0"}})}});
+  await click("memoryQuery");
+  assert.match(result.innerHTML,/&lt;candidate>.*重复 prior.*响应恶化/);
+  canConfirm=true;
+  for(const op of ["correctionCreate","correctionDisable","correctionRevoke"]){
+    await ctx.memoryDialog();
+    assert.match(html,/禁用.*撤销/);
+    await click(op);
+    assert.equal(calls.at(-1).action,op);
+    assert.equal(calls.at(-1).confirmed,undefined);
+    assert.deepEqual(calls.at(-1).scope,scope);
+  }
+  assert.equal(refresh,3);
+});

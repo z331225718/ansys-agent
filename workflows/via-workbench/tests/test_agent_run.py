@@ -121,6 +121,11 @@ class AutoTests(unittest.TestCase):
         self.dispatch()
         source = act(self.wb, "autoRecord", **self.measurements(.5))["task"]
         self.assertEqual((source["used"], len(self.client.jobs)), (1, 2))
+        task = self.wb.read()["tasks"][self.ident]
+        sample = task["memoryV1"]["samples"][task["rounds"][-1]["memorySample"]]
+        self.assertTrue(sample["joint"])
+        self.assertEqual(len(sample["parts"]), 2)
+        self.assertFalse(any("response" in p for p in sample["parts"]))
         source.update(boardId="same", sourceSha256="a"*64)
         target = dict(source, id="d"*14, route="L9")
         refs = agent_run._references(target, {source["id"]: source})
@@ -223,7 +228,24 @@ class AutoTests(unittest.TestCase):
             self.assertEqual(state["task"]["used"], 0)
             self.trial()
             trial = dispatch()
-            state = act(self.wb, "autoRecord", **self.measurements(.5))
+            import result_storage
+            import memory_v1
+            data = self.measurements(.5)
+            with patch.object(self.wb, "_save_records", side_effect=OSError("A")), self.assertRaises(OSError):
+                act(self.wb, "autoRecord", **data)
+            with patch.object(result_storage, "sweep", side_effect=OSError("B")), self.assertRaises(OSError):
+                act(self.wb, "autoRecord", **data)
+            db = self.wb.read()
+            task = db["tasks"][self.ident]
+            self.assertEqual(len(task["memoryV1"]["samples"]), 2)
+            pair = memory_v1.sample(task, task["rounds"][-1])
+            self.assertEqual(pair["coverage"], "paired")
+            self.assertEqual(db["localStorage"][baseline]["storage"]["state"], "kept")
+            result_storage.sweep(self.wb, db)
+            self.assertEqual(self.wb.read()["caseVersions"], db["caseVersions"])
+            for key in pair["raw"].values():
+                self.assertTrue(memory_v1.read_raw(self.wb.locations(task)[0], key))
+            state = self.wb.state()
             self.assertEqual(spawn.call_count, 2)
         self.assertFalse(self.client.jobs)
         self.assertEqual(state["dag"]["status"], "archived")
