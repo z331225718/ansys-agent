@@ -24,6 +24,8 @@
     <!-- 必填 3　启用 NFP 时填最大直径 maxDiameterMil。最小直径和首次加盘直径
          均取目标信号孔的功能 Pad 外径，无需填写。最大直径单位为 mil。 -->
     <nfp enabled="true" maxDiameterMil=""/>
+    <!-- 可选。仅用于邻层挖空造成的出线高阻。省略时沿用 antiPad 的 enabled。 -->
+    <groundPatch enabled="true"/>
   </geometry>
 
   <!-- TDR 目标阻抗、允许偏差百分数和实际扫频上限。5 表示 ±5%。 -->

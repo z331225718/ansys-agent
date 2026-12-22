@@ -115,6 +115,9 @@ dialog .error{font-size:13px;padding:10px 20px;color:var(--danger);background:va
 .round-input summary{cursor:pointer}
 .round-input p{font-size:12px;line-height:1.6;margin:4px 0;color:var(--text);overflow-wrap:anywhere}
 .round-input input[type=file]{font-size:12px}
+fieldset:is([data-standard],[data-patch],[data-copper]){min-width:0;border:0;padding:0;margin:0}
+fieldset:is([data-standard],[data-patch],[data-copper]):not([hidden]){display:grid;gap:12px}
+fieldset:is([data-patch],[data-copper]) legend{color:var(--accent);font-weight:600;padding:8px 0}
 .plot-panel .round-waves{padding-bottom:8px}
 .plot-panel label{display:grid;gap:6px;color:var(--text)}
 .plot-panel #curve-round{max-width:100%;min-width:0}

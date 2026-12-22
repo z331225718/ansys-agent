@@ -42,6 +42,7 @@ FIELDS = {
     ANTIPAD_LIMIT: (GEOMETRY, "geometry.antiPad", "maxRadiusMil"),
     "调整 NFP": (GEOMETRY, "geometry.nfp", "enabled"),
     "NFP 最大直径": (GEOMETRY, "geometry.nfp", "maxDiameterMil"),
+    "调整参考地补铜": (GEOMETRY, "geometry.groundPatch", "enabled"),
     "最小铜间距": (GEOMETRY, "geometry", "minCopperGapMil"),
     "目标差分阻抗": (TDR, "tdr", "targetOhm"),
     "TDR 允许偏差": (TDR, "tdr", "tolerancePct"),
@@ -121,6 +122,8 @@ def validate(nodes):
         errors.setdefault(group, []).append(f"{node}.{attr} {name}　{message}")
 
     for name, (group, node, attr) in FIELDS.items():
+        if node == "geometry.groundPatch" and node not in nodes:
+            continue  # 旧 XML 沿用 Anti-pad 开关，保留旧快照摘要
         attrs = nodes.get(node, {})
         if attr != "enabled" and attrs.get("enabled", "").strip() == "false":
             continue
@@ -170,8 +173,8 @@ def validate(nodes):
             issue(right, "须大于" + left)
     if "截止频率" in values and "扫频上限" in values and values["截止频率"] > values["扫频上限"]:
         issue("截止频率", "不得超过扫频上限")
-    if values.get("调整 Anti-pad") == values.get("调整 NFP") == "否":
-        issue("调整 NFP", "请与 geometry.antiPad.enabled 至少启用一项")
+    if values.get("调整 Anti-pad") == values.get("调整 NFP") == values.get("调整参考地补铜", "否") == "否":
+        issue("调整 NFP", "请在 Anti-pad、NFP 和参考地补铜中至少启用一项")
     return values, errors
 
 

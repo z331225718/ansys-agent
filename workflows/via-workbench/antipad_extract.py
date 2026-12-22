@@ -23,7 +23,7 @@ from board_native import is_ground_net
 import layer_names
 
 MM_PER_MIL = 0.0254
-SCHEMA_VERSION = "v1"
+SCHEMA_VERSION = "v2"
 _READER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="antipad-preview")
 _CACHE: OrderedDict = OrderedDict()
 
@@ -587,7 +587,7 @@ def build_layers(raw: dict, p_net: str, n_net: str, *, route: str = "") -> list[
             display_voids = synth_voids
 
         result.append(dict(
-            name=lname,
+            name=lname, originMm=[ox, oy],
             axes=axes_out,
             pads=[{k2: pad[k2] for k2 in ("x", "y", "r", "drillR", "id", "net", "sig")}
                   for pad in pads_map.values()],

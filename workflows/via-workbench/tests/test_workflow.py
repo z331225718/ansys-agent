@@ -18,6 +18,7 @@ spec = spec_from_file_location("via_workflow", here / "workflow.py")
 workflow = module_from_spec(spec)
 with patch.dict(sys.modules, configs=Mock(), dag=dag), patch.object(sys, "path", [str(here), str(here / "tests"), *sys.path]):
     import plot_fixture
+    from test_ground_patch import change as patch_change
     spec.loader.exec_module(workflow)
 
 
@@ -556,6 +557,19 @@ class WorkflowTests(unittest.TestCase):
                          readback="重开 L2 确认 8 mil，双圆间桥下铜已扣除，Validate 通过"))
         self.assertTrue(valid["adjustment"]["bridge"])
         self.assertEqual(self.prepare("R2")["adjustment"], valid["adjustment"])
+
+    def test_manual_patch_compares_the_local_window_with_archived_diff1(self):
+        self.reviewed()
+        self.freeze()
+        inputs = plot_fixture.inputs()
+        raw = base64.b64decode(inputs["tdr"]).replace(b"40,94", b"40,98")
+        inputs["tdr"] = base64.b64encode(raw).decode()
+        self.act("record", **self.result("R1", plotInputs=inputs))
+        self.trial(2)
+        body = dict(patch_change(), detail="出线段试补参考铜")
+        self.reject("step", **dict(body, routeWindowPs=[10, 20]))
+        self.act("step", **body)
+        self.assertEqual(self.prepare("R2")["adjustment"]["routePeakPs"], 40)
 
     def test_joint_window_validates_both_layers_and_counts_one_trial(self):
         self.configure(**{"Anti-pad 最大半径": 12})

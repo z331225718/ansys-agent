@@ -17,6 +17,7 @@ import sys
 
 from board_native import is_ground_net
 from antipad_extract import _point_in_poly
+import ground_patch
 import layer_names
 import opt_curves
 import round_curves
@@ -280,6 +281,7 @@ def _same_layer(a, b, names):
 def _changes(rows, final, layers, notes, owners, state):
     # 每个轴单独维护执行尺寸，只有唯一匹配才推进该轴的状态。
     groups = {}
+    patches = []
     uncertain = set()
     uncertain_layers = set()
     raw = layers if isinstance(layers, (list, tuple)) else [None]
@@ -307,7 +309,6 @@ def _changes(rows, final, layers, notes, owners, state):
         if not adj:
             notes.append(f"待核：{row['version']} 缺登记改动")
             return []
-        parts = list(_parts(adj))
         ownership = _ownership(state, owners, row, final)
         _, _, competitor, conflict = ownership
         if competitor and not conflict:
@@ -315,6 +316,20 @@ def _changes(rows, final, layers, notes, owners, state):
             conflict = _sources(state, ownership, row, final, None, None, None)[-1]
         if conflict:
             notes.append(f"待核：{row['version']} 提交记录 {conflict}，涉及层待核")
+        # 补铜按实际中轴和原地网登记，没有可对应的孔轴或开窗半径。
+        if isinstance(adj, dict) and adj.get("kind") == "groundPatch":
+            if not conflict:
+                try:
+                    task = state["task"]
+                    patch = ground_patch.validate(adj, task["frozenValues"], task)
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    notes.append(f"待核：{row['version']} 补铜回读或冻结配置无效")
+                    continue
+                for part in patch["perLayer"]:
+                    patches.append(dict(kind="groundPatch", version=row["version"], routeLayer=patch["routeLayer"],
+                                        groundNet=patch["groundNet"], **part))
+            continue
+        parts = list(_parts(adj))
         chain.append((row, parts, conflict))
         for part in parts:
             name = part["layer"]
@@ -491,7 +506,7 @@ def _changes(rows, final, layers, notes, owners, state):
                 del params[k]
         if params:
             changes.append(group)
-    return changes
+    return changes + patches
 
 
 def _folders(task, ticket, storage_root, task_dir, queue_root):
@@ -932,6 +947,15 @@ def _diagram(change, index):
 
 
 def _card(change, index):
+    if change.get("kind") == "groundPatch":
+        start, end = change["startMm"], change["endMm"]
+        return ('<article class="change"><div>'
+                f'<h3>{_esc(change["layer"])}　参考地补铜 · {_esc(change["groundNet"])}</h3>'
+                f'<p>{_esc(change["version"])} · 出线层 {_esc(change["routeLayer"])}</p>'
+                f'<p>中轴 ({_fmt(start[0])}, {_fmt(start[1])}) → ({_fmt(end[0])}, {_fmt(end[1])}) mm</p></div>'
+                f'<div><p>长 × 宽　{_fmt(change["lengthMil"])} × {_fmt(change["widthMil"])} mil</p>'
+                f'<p>该轮净增铜 {_fmt(change["addedAreaMil2"])} mil² · 最小净距 {_fmt(change["gapMil"])} mil</p>'
+                f'<p>接地回读　{_esc(change["readback"])}</p></div></article>')
     g = change["geometry"]
     details = []
     for kind, item in change["params"].items():

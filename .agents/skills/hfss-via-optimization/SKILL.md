@@ -1,6 +1,6 @@
 ---
 name: hfss-via-optimization
-description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分过孔。适用于检查优化配置、计算 Anti-pad 上限、借鉴同板同器件不同出线层的最佳版、用原生 TDR 指导跑道和 NFP 试调、按分段差分回损选版或从历史结果继续。需要从 BRD 选网、裁剪、补孔或建端口时先做初始建模。
+description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分过孔。适用于检查优化配置、计算 Anti-pad 上限、借鉴同板同器件不同出线层的最佳版、用原生 TDR 指导跑道、出线参考地补铜和 NFP 试调、按分段差分回损选版或从历史结果继续。需要从 BRD 选网、裁剪、补孔或建端口时先做初始建模。
 ---
 
 # HFSS 3D Layout 差分过孔优化
@@ -18,6 +18,12 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 1. **BGA / Bump 入口低阻，先挖正下方两层。** 从焊盘面向板内或封装内部取紧邻的两个导体层。两层一起做一个候选，各自优先开到实际可达最大半径。若最近的同网 GND Via 限制开窗，工艺和回流允许时可挖到该层地孔铜外缘。保护地孔焊盘、孔壁和地连接。地孔确实挡住开窗且工程允许移孔时，可评估小幅外移，按[几何与选层](references/geometry.md)核对整个孔跨。
 2. **其次看走线 Pad。** 出线焊盘附近低阻时，在出线层紧邻的上、下各一层优先做跑道，端圆半径比走线 Pad 半径略大，满足实际净距即可。避免两侧直接挖到最大。按配置核对允许的开窗形状。
 3. **不要为零点几 dB 的收益持续挖远层。** 入口低谷未改善时，先回查上述位置。转向远层要写明近处已试、已空或受限的证据，以及指向远层的 TDR 和结构依据。小幅回损改善仍按实登记，下一轮方向单独判断。
+
+## 出线高阻先查参考地
+
+每次调整走线 Pad 上下开窗后，对照出发版原生 Diff1 同窗 TDR 和 P/N 的出线投影。**确认出线段高阻来自相邻层挖空使参考地变远时，优先试 [局部补地 Shape](references/ground-patch.md)**。在出线层紧邻的上、下导体层按缺口各补一小块正铜，接回原参考地网。只有一侧缺少参考时只补该侧，双侧一起补铜算一轮。保留孔周必要避空，保护 P/N 和回流，防止浮铜。依据不清先补证据，孔身高阻另评 NFP。
+
+按 `kind=groundPatch` 登记，使用 `perLayer` 分别回读位置、长宽、净增面积、最小间距及接地连通。先保存重开并 Validate，再按授权求解。检查高阻有无回落及是否过补，按分段回损决定保留版。
 
 ## 先核对回损正负号
 
@@ -64,7 +70,7 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 1. 工作台点击“交接”已绑定的会话直接调用 `via_workbench_status({})`，省略 `handoff`，严禁传 `"{}"` 或空串。仅未绑定且草稿含令牌时，首次按草稿原样传 `handoff`，后续用 `via_workbench_status({})` 复查原任务。单案 `revisionScope=task` 时顶层 `revision` 是任务级 `caseRevision`，不可替换为工作区级 `workspaceRevision`。每次核对 `revisionScope=task`、原任务编号和最新顶层 revision。工程师可以切页或新建任务。交接失效时停止，禁止跟随页面换案、改用 workspaceRevision 或自行认领。事件通过 `via_workbench_update({event:JSON字符串})` 提交，带最新顶层 id、revision。独立模式用草稿指定的 sync.py。执行前和回执后均回读，核对签收版本、冻结配置、周期、模式和权限。先在独立副本核实实际 design、setup、sweep，按授权草稿补齐并发送一次 `autoStart`。已有自动流程只续办原 runId。收到重复请求、超时或意外断开时先查状态，禁止重发旧事件。
 2. 只按 `autoNext` 操作。dispatch / check 时核实参数指向本机安装的 local_solve.py 或 via_queue.py 和本案，按 argv 参数数组执行，不拼接 shell 命令。首次先查，只有 PREPARED 或 WAITING 且本轮仍授权时追加 `--dispatch`。提交由脚本绑定，不另做 submit。对运行中作业每隔 15–60 秒查询原单，直至明确终态。不得全局调度、复制令牌或切换求解端。失败、状态不明、暂停、接手或授权变化即停下，保留作业与证据。
 3. SUCCEEDED 后先核实指定解与收敛，队列还须 fetched。按[原生取数](references/measurement.md)在同一解核实端口顺序、扫频、TDR 工况和时间窗，检查插损凹陷与回流。仅读求解副本，避免重新保存或改动结果文件。队列缺少的曲线或本机曲线导出到 autoNext.measurements 下的 channel.s4p 和 Diff1_TDR.csv。试调轮先按上文完成反校，再用 `autoRecord` 提交 autoNext 指定的实际依据。回损和 TDR 值由工作台从曲线计算。缺证据先从原解补取，禁止重新派发或用模拟曲线填补。
-4. autoTrial 时先看 `autoNext.references` 中的同板历史线索，按上面的跨层规则核验，再对照本案最佳版、出发版和最近轮次，运行 tdr_locate.py 并核实实铜后选方向。仅复制本案 baseEntry 的 .aedt 和同名 .aedb 到 candidates/新版号 下，版号用英文字母、数字、下划线或短横线。用官方原生接口验证一个假设，逐层量实铜和间距、保存重开并 Validate，关闭后按 autoNext 字段登记 `autoTrial`。两层联合开窗按上文的 `perLayer` 一次登记。确认新意图后回到第 2 项。达标或用尽预算后自动归档。仅在确认无可行调整时才可用 `autoFinish` 提交实测限制和停止原因，缺数据或工具报错不能作为提前归档理由。
+4. autoTrial 时先看 `autoNext.references` 中的同板历史线索，按上面的跨层规则核验，再对照本案最佳版、出发版和最近轮次，运行 tdr_locate.py 并核实实铜后选方向。补参考地时先查 `autoNext.groundPatch`，按补铜规则调用 `ground_patch_edb.candidate` 创建副本，勿提前占用版号目录。其他操作仅复制本案 baseEntry 的 .aedt 和同名 .aedb 到 candidates/新版号 下，版号用英文字母、数字、下划线或短横线。用官方原生接口验证一个假设，逐层量实铜和间距、保存重开并 Validate，关闭后按 autoNext 字段登记 `autoTrial`。两层联合开窗按上文的 `perLayer` 一次登记。确认新意图后回到第 2 项。达标或用尽预算后自动归档。仅在确认无可行调整时才可用 `autoFinish` 提交实测限制和停止原因，缺数据或工具报错不能作为提前归档理由。
 5. done 时汇报最佳版、指标、与目标的差距和证据位置。stop 时停止派发。此流程不用下文的逐项手动授权、prepare、submit 或手填 record。
 
 ## 1.9.1 · 每轮双图
@@ -105,7 +111,7 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 - 只讨论、检查 XML 配置、计算几何上限或分析已有结果时，按要求交付并停止。没有实际结果时只给待验证的判断。
 - 初始模型未经工程师确认或需重裁、改叠层、孔径、背钻、球、端口时，转回初始建模。可用 `$hfss-via-opt-initial-modeling`。工程师已在工作台点击「审模通过」或登记已审模型时，核对版本即可，不再索取签字或签收依据。已有有效授权无需重复索取。
-- 修改和求解分别遵循本次授权。只修改副本，默认调整已启用的 Anti-pad 和 NFP。移动地孔须在工程允许的范围内，信号孔固定。Validate 通过、配置有效和有剩余轮数都不能单独授权求解。用户暂停时停止派发后续动作。
+- 修改和求解分别遵循本次授权。只修改副本，按配置调整 Anti-pad、NFP 或出线参考地补铜。移动地孔须在工程允许的范围内，信号孔固定。Validate 通过、配置有效和有剩余轮数都不能单独授权求解。用户暂停时停止派发后续动作。
 
 ## 执行顺序
 
@@ -127,6 +133,6 @@ description: 在 HFSS 3D Layout 中优化已审模的 PCB 或封装局部差分�
 
 恢复时区分保留版 best、上一试调版 lastTrial 与本轮出发版 resumeVersion。先核对审模周期 cycleId、当前基线、派发计划 intent、在途 submission 和冻结快照。返工或重建基线后，不能凭同一版号沿用旧重评。
 
-1. 已有可比基线直接 record。试调按方向、预览、回读分别登记 step。第三次带 detail，联合开窗按上文传 perLayer。单层带 kind（antiPad 半径或 nfp 直径）、layer、beforeMil、afterMil、limitMil、gapMil、readback、netChanged=true 和 validated=true（新 NFP 必填 padDiameterMil）。`unit` 缺省按 `"mil"` 解释与校验（步进 `0.5 mil`）；若采用毫米（步进 `0.01 mm`），必须显式传 `unit: "mm"`，切勿漏传（否则会默认按 `mil` 校验，可能使实际超限的 `mm` 数值被误当作 `mil` 放行并产生错误物理签名），此时同层全部 `*Mil` 字段（`beforeMil`/`afterMil`/`proposedMil`/`limitMil`/`gapMil`/`padDiameterMil`）均按 `mm` 解释；联合开窗同单位时可在顶层声明 `unit` 由缺省子层继承，混用 `mil` 与 `mm` 时必须省略顶层 `unit` 并逐层显式声明 `unit`（`mm` 子层必传 `unit: "mm"`，`mil` 子层运行时虽可缺省但调用约定要求显式声明以防歧义，顶层与子层 `unit` 冲突则拒绝）；XML 冻结配置的上限与最小铜间距固定为 `mil`，运行时自动按 `1 mil = 0.0254 mm` 精确换算。实测回读（beforeMil/limitMil/gapMil）保留原精度不篡改，允许非网格 beforeMil 首步过渡到最近合法网格点。先用 quantize.py / workflow.quantize_proposal() 按原单位对齐工程步进（mil→0.5 mil、mm→0.01 mm；普通提议 ROUND_HALF_UP，上限净限 ROUND_FLOOR，下界 ROUND_CEILING），改模回读后再登记与量化目标一致的 afterMil，可选传 proposedMil 留痕原始提议，工作台记录 limitGridMil 与精确物理 mm 签名 geometrySignature 用于去重。历史旧记录向后兼容，不重做量化。首次添加 NFP 的原直径填 0，同半径双圆加桥用 bridge=true 并核实桥下净距。
+1. 已有可比基线直接 record。试调按方向、预览、回读分别登记 step。第三次带 detail，联合开窗按上文传 perLayer。补铜按[专用字段](references/ground-patch.md)登记，坐标用 mm，长宽和净距用 mil。单层开窗或加盘带 kind（antiPad 半径或 nfp 直径）、layer、beforeMil、afterMil、limitMil、gapMil、readback、netChanged=true 和 validated=true（新 NFP 必填 padDiameterMil）。`unit` 缺省按 `"mil"` 解释与校验（步进 `0.5 mil`）；若采用毫米（步进 `0.01 mm`），必须显式传 `unit: "mm"`，切勿漏传（否则会默认按 `mil` 校验，可能使实际超限的 `mm` 数值被误当作 `mil` 放行并产生错误物理签名），此时同层全部 `*Mil` 字段（`beforeMil`/`afterMil`/`proposedMil`/`limitMil`/`gapMil`/`padDiameterMil`）均按 `mm` 解释；联合开窗同单位时可在顶层声明 `unit` 由缺省子层继承，混用 `mil` 与 `mm` 时必须省略顶层 `unit` 并逐层显式声明 `unit`（`mm` 子层必传 `unit: "mm"`，`mil` 子层运行时虽可缺省但调用约定要求显式声明以防歧义，顶层与子层 `unit` 冲突则拒绝）；XML 冻结配置的上限与最小铜间距固定为 `mil`，运行时自动按 `1 mil = 0.0254 mm` 精确换算。实测回读（beforeMil/limitMil/gapMil）保留原精度不篡改，允许非网格 beforeMil 首步过渡到最近合法网格点。先用 quantize.py / workflow.quantize_proposal() 按原单位对齐工程步进（mil→0.5 mil、mm→0.01 mm；普通提议 ROUND_HALF_UP，上限净限 ROUND_FLOOR，下界 ROUND_CEILING），改模回读后再登记与量化目标一致的 afterMil，可选传 proposedMil 留痕原始提议，工作台记录 limitGridMil 与精确物理 mm 签名 geometrySignature 用于去重。历史旧记录向后兼容，不重做量化。首次添加 NFP 的原直径填 0，同半径双圆加桥用 bridge=true 并核实桥下净距。
 2. 需要派发时先核实授权，用 prepare(version, detail) 记录计划。发现已有计划或作业时，先查外部队列，禁止重派。基线不扣试调预算，试调绑定回执时只扣一轮。托管作业按上文处理。仅在手动流程中，实际提交后立即用 submit(intentId, version, jobId, detail) 绑定回执。试调取数再用 step，结果用 record。中断用 abort 说明原因，已扣轮数保留。只有核实未派发才可用 notSubmitted=true 撤回计划。按原快照收尾后再确认变更。
 3. 以 TDR 续调时，出发版和当前版要有相同 tdrWindow、完整 tdrOffset 和 tdrRipple（Ω），曲线更平坦且偏移受控才标 flatter=true。两版均达标后，换版要有针对当前保留版的 bandEvidence，核对全带、高段和求解波动。最差值不得变差，单段改善、持平或取舍时还需 bandBetter=true。

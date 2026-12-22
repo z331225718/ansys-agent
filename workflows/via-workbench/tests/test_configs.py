@@ -37,6 +37,24 @@ class ConfigTests(unittest.TestCase):
         self.external = self.model.with_name("config.xml")
         self.history = self.task / "config-history"
 
+    def test_optional_ground_patch_keeps_legacy_snapshot_and_can_be_enabled_independently(self):
+        root = ET.fromstring(config_xml())
+        geometry = root.find("geometry")
+        node = geometry.find("groundPatch")
+        geometry.remove(node)
+        old = configs.import_config(self.task, "config.xml", ET.tostring(root))
+        self.assertTrue(old["ready"])
+        self.assertNotIn("调整参考地补铜", old["values"])
+        geometry.append(node)
+        for tag in ("antiPad", "nfp"):
+            geometry.find(tag).set("enabled", "false")
+        new = configs.import_config(self.task, "config.xml", ET.tostring(root))
+        self.assertTrue(new["ready"])
+        self.assertEqual(new["values"]["调整参考地补铜"], "是")
+        for enabled in ("false", "", "yes"):
+            node.set("enabled", enabled)
+            self.assertFalse(configs.import_config(self.task, "config.xml", ET.tostring(root))["ready"])
+
     def test_step_is_ignored_only_on_legacy_geometry_nodes(self):
         self.assertNotIn(b"stepMil", configs.template_path().read_bytes())
         expected = configs.import_config(self.task, "config.xml", config_xml())["values"]

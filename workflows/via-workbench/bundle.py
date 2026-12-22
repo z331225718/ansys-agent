@@ -14,7 +14,9 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     PLAN-1.6.md OPTIMIZATION.md optimizer.py opt_curves.py dsh/test_optimize.mjs
     result_storage.py queue_staging.py web/report.js tests/test_result_storage.py tests/test_queue_staging.py tests/test_report_ui.py
     round_curves.py round_plots.py antipad_extract.py antipad_plots.py tests/test_round_curves.py tests/test_round_plots.py tests/plot_fixture.py tests/test_antipad_extract.py tests/test_antipad_plots.py
-    agent_run.py local_solve.py tests/test_agent_run.py tests/test_local_solve.py tests/test_reuse_layers.py
+    agent_run.py ground_patch.py ground_patch_edb.py tests/test_ground_patch.py
+    final_report.py tests/test_final_report.py tests/test_quantization.py tests/test_tdr_locate.py
+    local_solve.py tests/test_agent_run.py tests/test_local_solve.py tests/test_reuse_layers.py
     solve_probe.py tests/test_solve_probe.py
     tests/test_optimizer.py tests/test_opt_curves.py tests/optimization_lab.py tests/test_optimization_lab.py
     tests/test_capacity.py tests/test_via_queue.py tests/test_jq_client.py tests/test_queue_workflow.py tests/jobqueue_cluster.py
@@ -42,11 +44,14 @@ SKILLS = {
     "hfss-via-opt-initial-modeling": """SKILL.md WORKFLOW.md 初始建模.md 记录模板.md
         references/源板与裁剪.md references/建模接口.md references/主钻孔径-API.md SerDes仿真设置脚本说明.md""".split(),
     "hfss-via-optimization": """SKILL.md WORKFLOW.md agents/openai.yaml check_config.py
+        quantize.py tdr_locate.py references/tdr-location.md
         config.example.xml radius_limit.py reuse_layers.py references/reuse.md references/geometry.md references/measurement.md
-        references/优化接口.md references/native.md references/record.md""".split(),
+        references/优化接口.md references/native.md references/record.md references/ground-patch.md""".split(),
 }
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
+
+**2.1.19 · 走线参考地补铜**　确认挖空使出线参考地变远并造成高阻后，可在上、下紧邻导体层各补一小块接地 Shape。支持单侧或双侧试调。[查看补铜规则和回读示例](.agents/skills/hfss-via-optimization/references/ground-patch.md)
 
 **2.1.18 · 切换对话时保留编辑内容**　项目首页、源板页和任务总控使用整个面板。窄窗可在任务和对话间切换。两栏同步跟随 DSH 深浅主题。开合对话保留表单及弹窗，快捷草稿按任务暂存在页面内。升级后重启 DSH，保留原记录目录。[查看布局和草稿说明](workflows/via-workbench/README.md#工作台布局与草稿)
 

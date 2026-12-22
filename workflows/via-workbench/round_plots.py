@@ -213,6 +213,41 @@ def verify(root, job):
     _read(root, job["id"], job["intentId"], job["plotHash"])
 
 
+def reference_peaks(root, task, base, window=None):
+    """只从出发版归档的原生 Diff1 取超上界的保留样点。全图极值不代表走线异常。"""
+    values = task["frozenValues"]
+    upper = values["目标差分阻抗"] * (1 + values["TDR 允许偏差"])
+    require(base.get("plotKey") and base.get("plotHash"), "缺少出发版 Diff1 曲线，不能确认走线高阻")
+    plots = _read(root, task["id"], base["plotKey"], base["plotHash"])
+    require(plots.get("source") == "native", "补铜需核实出发版原生 Diff1 TDR")
+    points = plots["tdr"]
+    if window is not None:
+        start, end = window
+        require(points[0][0] <= start < end <= points[-1][0], "出线时间窗超出出发版 Diff1 曲线")
+        points = [(ps, z) for ps, z in points if start <= ps <= end]
+        require(len(points) >= 2, "出线时间窗内 Diff1 样点不足，请核对定位和分辨率")
+    peaks = []
+    in_high = False
+    for ps, z in points:
+        if z > upper:
+            if not in_high:
+                peaks.append([ps, z])
+            elif z > peaks[-1][1]:
+                peaks[-1] = [ps, z]
+        in_high = z > upper
+    return peaks
+
+
+def confirm_reference_peak(root, task, base, plan):
+    """按提案指定的出线窗重读原生样点，不能用全图峰值摘要代替局部核对。"""
+    require(base and base.get("verified") is True, "请先核实补铜出发版及其原生 TDR")
+    peaks = reference_peaks(root, task, base, plan["routeWindowPs"])
+    require(peaks, "出发版的出线时间窗内没有超上界的高阻样点")
+    ps, peak = max(peaks, key=lambda point: point[1])
+    require(abs(plan["routePeakOhm"] - peak) <= .005, "出线高阻峰值与出发版 Diff1 曲线不符")
+    plan.update(routePeakOhm=peak, routePeakPs=ps)
+
+
 def view(root, task, plan):
     result = {}
     if task:

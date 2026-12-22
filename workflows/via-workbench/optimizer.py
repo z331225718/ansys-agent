@@ -551,7 +551,7 @@ def _finish(t, p, detail, state="completed"):
     workflow.log(t, "优化收尾 · " + p["mode"], detail)
 
 
-def _prepare(t, p):
+def _prepare(t, p, root):
     require(t["frozen"] == p["frozen"] and t["cycleId"] == p["cycle"]
             and t["frozenHash"] == p["frozenHash"] and not (t["intent"] or t["submission"] or t["trial"]),
             "审模周期或冻结快照不一致")
@@ -559,7 +559,8 @@ def _prepare(t, p):
     if p["index"]:
         require(t["resumeVersion"] == item["baseVersion"], "候选出发版不同")
         t["trial"] = [item.get("direction", item["detail"]), item.get("preview", item["readback"]), item["detail"]]
-        t["adjustment"] = workflow.adjustment(item, t["frozenValues"], task=t)
+        t["adjustment"] = workflow.adjustment(item, t["frozenValues"], task=t,
+                                              root=root if p["mode"] == "real" else None)
     workflow.prepare(t, item)
     grant = dict(projectHash=item["projectHash"], runId=p["runId"], mode=p["mode"], settings=p["settings"],
                  bestOnly=p.get("bestOnly", False), purgeStaging=p.get("purgeStaging", False),
@@ -596,7 +597,9 @@ def _proof(manager, t, p, row):
                   "padDiameterMil", "padDiameterGridMil")
         adj = bound["adjustment"]
         metrics["adjustment"] = {k: adj[k] for k in fields if k in adj}
-        if "perLayer" in adj:
+        if adj["kind"] == "groundPatch":
+            metrics["adjustment"] = adj
+        elif "perLayer" in adj:
             metrics["adjustment"]["perLayer"] = [{k: part[k] for k in fields if k in part} for part in adj["perLayer"]]
     return metrics
 
@@ -697,7 +700,7 @@ def _advance(manager, ident, run_id, *, review=None):
         if t["mode"] != "active":
             return
         if not p["ticket"]:
-            _prepare(t, p)
+            _prepare(t, p, manager.root)
             _save(manager.wb, db)
         ticket = p["ticket"]
         item = p["items"][p["index"]]

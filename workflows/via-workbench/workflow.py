@@ -36,13 +36,14 @@ import boards
 import case_control as cases
 import configs
 import fast_model
+import ground_patch
 import layer_names
 import model_inputs
 import task_removal
 from project_paths import resolve_project, storage_available, storage_root
 from dag import board_progress, project, STEP_IDS
 from evidence import evidence, require, text
-from scoring import annotate_reflections, record, regrade, valid_observation
+from scoring import annotate_reflections, current_rounds, record, regrade, valid_observation
 import result_storage
 import round_plots
 
@@ -453,13 +454,22 @@ def quantize_proposal(value, values, *, kind, limit_mil, unit="mil", pad_diamete
     return out
 
 
-def adjustment(body, values, *, task=None, legacy=False):
+def adjustment(body, values, *, task=None, legacy=False, root=None):
     """核验登记的原生回读证据并核对工程步进量化目标。
 
     - 新提议/登记（`legacy=False`）：先量化提议值（`proposedMil` 或缺省 `afterMil`），
       再严格核对实测回读 `afterMil == expected_after`，绝不静默篡改非网格实测值。
     - 历史/旧在途复核（`legacy=True`）：仅校验基础字段与物理边界，不重新量化也不改写原值。
     """
+    if body.get("kind") == "groundPatch":
+        result = ground_patch.validate(body, values, task)
+        if root is not None:
+            base = next((r for r in reversed(current_rounds(task))
+                         if r["version"] == task["resumeVersion"]), None)
+            round_plots.confirm_reference_peak(root, task, base, result)
+        elif "routePeakPs" in body:
+            result["routePeakPs"] = body["routePeakPs"]
+        return result
     names = []
     if task and task.get("verification") != "reviewed":
         names = [x["name"] for x in task.get("layers", []) if isinstance(x, dict) and x.get("name")]
@@ -648,7 +658,9 @@ def prepare(t, body):
         require(len(t["trial"]) == 3 and t["adjustment"], "请先登记修改、实铜回读和 Validate 依据")
         require(not t.get("observation") or valid_observation(t, t["frozenValues"]),
                 "旧版观察期缺少可比 TDR，请中断未提交的旧方案，核对保留版后重新试调")
-        if _adjustment_is_legacy(t["adjustment"]):
+        if t["adjustment"].get("kind") == "groundPatch":
+            adjustment(t["adjustment"], t["frozenValues"], task=t)
+        elif _adjustment_is_legacy(t["adjustment"]):
             adjustment(t["adjustment"], t["frozenValues"], legacy=True)
         else:
             _verify_quantized_adjustment(t["adjustment"], t["frozenValues"])
@@ -1649,7 +1661,7 @@ class Workbench:
                     require(t["used"] < c["values"]["最大试调轮数"], "试调预算已用尽")
                 detail = evidence(b, "detail", "步骤依据")
                 if i == 2:
-                    t["adjustment"] = adjustment(b, c["values"], task=t)
+                    t["adjustment"] = adjustment(b, c["values"], task=t, root=self.root)
                     _annotate_duplicate(t, t["adjustment"])
                 t["trial"].append(detail)
                 if i == 3:

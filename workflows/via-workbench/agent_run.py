@@ -9,6 +9,7 @@ import sys
 import uuid
 
 import configs
+import ground_patch
 from evidence import evidence, require
 import opt_curves
 import queue_config
@@ -22,7 +23,10 @@ GEOMETRY_RULE = (
     "各层优先挖到允许的最大半径，可到最近 GND 过孔铜外缘，保留地孔焊盘、回流和必要铜桥，另核异网净距。"
     "受限时可在允许的工程范围内小幅挪动 GND 孔，记录前后位置并复核各层连通、回流及 DRC。"
     "其次检查走线 Pad 正上、正下相邻层，配置允许时做略大于 Pad 半径的跑道。"
-    "近端低阻未解决，不为零点几 dB 反复挖远层。转向时说明近层限制或新定位证据。")
+    "近端低阻未解决，不为零点几 dB 反复挖远层。转向时说明近层限制或新定位证据。"
+    "出线高阻先核对 Diff1 方向、出线窗和 P/N 投影。仅确认上下邻层挖空使走线参考地变远，"
+    "且配置允许时，优先在失去参考的一侧或两侧各补一小块接回原地网的正铜 Shape（groundPatch）。"
+    "不填满孔周避空，不改走线。孔身高阻另评 NFP，定位不清时不补铜。")
 REFLECTION_RULE = ("回损按带符号的 dB 值比较，通常为负，越小越好。每段最差值取最大值。"
                    "本轮最差值减对照值，负差为改善，正差为变差，零为持平。"
                    "例如 -7.1 到 -7.8 dB 改善 0.7 dB。达标另判。此规则不用于 SDD21。")
@@ -182,6 +186,10 @@ def _best_reference(t, source):
                 return
             break
         a = workflow.adjustment(sub["adjustment"], source["frozenValues"], legacy=True)
+        # 补铜位置绑定本案走线投影和实铜开口，不能把长宽当孔径跨出线层复用。
+        if a["kind"] == "groundPatch":
+            version = row["baseVersion"]
+            continue
         for part in a.get("perLayer", [a]):
             if not re.fullmatch(r"[\w][\w.+()-]{0,79}", part["layer"]):
                 return
@@ -227,6 +235,21 @@ def _references(t, tasks):
     return refs
 
 
+def _patch_hint(wb, t, base):
+    if not ground_patch.enabled(t["frozenValues"]):
+        return dict(available=False, reason="冻结配置未启用参考地补铜")
+    try:
+        peaks = round_plots.reference_peaks(wb.root, t, base)
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+        return dict(available=False, reason="缺少可信出发版 Diff1，先核实曲线")
+    if not peaks:
+        return dict(available=False, reason="出发版 Diff1 未见超过配置上界的高阻段")
+    return dict(available=True, peaksPsOhm=sorted(peaks, key=lambda p: -p[1])[:8],
+                detail="最多列出 8 个峰值供定位，按实际出线窗核对归档曲线。确认出线高阻与实铜退让后按 Skill 的补铜示例操作。"
+                       "kind=groundPatch，cause=routeReferenceLoss，提供 routeWindowPs、routePeakOhm、referenceEvidence、"
+                       "routeLayer、signalLayers、groundNet。perLayer 分别记录上、下侧实际改动，一轮一至两层。")
+
+
 def next_action(wb, t, tasks=None):
     run = t["automation"]
     if run["state"] == "archived":
@@ -235,22 +258,22 @@ def next_action(wb, t, tasks=None):
         return dict(action="stop", detail="停止自动操作，保留在途作业，核对状态。")
     p = t["intent"] or t["submission"]
     if not p:
-        version, entry, _ = _source(t)
+        version, entry, base = _source(t)
         refs = _references(t, tasks or {})
         return dict(action="autoTrial", autoRunId=run["runId"], baseVersion=version, baseEntry=entry,
                     references=refs, referenceHint=(
                         "同板归档版仅供参考。P/N 深孔中心距、物理层和用途待核实，不能用引脚距或走线间距代替。"
                         "modelRef 相对来源任务目录。先核实路径无链接、无锁和双文件摘要，仅从只读副本核实。"
                         "不匹配或证据不足则跳过，继续本案。" if refs else ""),
-                    candidates=str(Path(t["directory"]) / "candidates"),
+                    groundPatch=_patch_hint(wb, t, base), candidates=str(Path(t["directory"]) / "candidates"),
                     remaining=t["frozenValues"]["最大试调轮数"] - t["used"],
                     detail="以本次 baseVersion 和 baseEntry 为准，历史建议不决定出发版。复制独立候选到 candidates/<新版号>/，仅在新副本按配置验证一个假设并回读 Validate。"
                            f"{GEOMETRY_RULE}"
-                           "结合分段回损、同窗 Diff1 TDR、前轮响应和本层几何余量，自主选择 Anti-pad 半径或 NFP 直径；目标值按 0.5 mil（若参数单位为 mm 则按 0.01 mm）工程步进 half_up 对齐，安全上限按 ROUND_FLOOR 向内对齐、下界（如 NFP padDiameterMil）按 ROUND_CEILING 向内对齐，工作台同时保留 proposedMil 原始提议值与量化后 afterMil。说明调整量和依据。"
+                           "结合分段回损、同窗 Diff1 TDR、前轮响应和本层几何余量，自主选择 Anti-pad 半径、NFP 直径或局部补铜长宽。开窗和 NFP 目标值按 0.5 mil（若参数单位为 mm 则按 0.01 mm）工程步进 half_up 对齐，安全上限按 ROUND_FLOOR 向内对齐、下界（如 NFP padDiameterMil）按 ROUND_CEILING 向内对齐，工作台同时保留 proposedMil 原始提议值与量化后 afterMil。说明调整量和依据。"
                            "gapMil 为改后同层异网铜边最小净距。NFP 由你从目标工程读取功能 Pad 外径 padDiameterMil，作为初值和下限，不让用户填。"
                            "登记 autoTrial 带 autoRunId,baseVersion,version,entry(绝对路径),direction,preview,detail,"
-                           "kind(antiPad/nfp),layer,bridge,beforeMil,afterMil,limitMil,gapMil,netChanged=true,"
-                           "validated=true,readback。两层联合开窗算一轮，顶层保留 kind=antiPad、实铜与验证标记及总回读，"
+                           "kind,netChanged=true,validated=true,readback。补铜另见 groundPatch，开窗或加盘传 "
+                           "kind(antiPad/nfp),layer,bridge,beforeMil,afterMil,limitMil,gapMil。两层联合开窗算一轮，顶层保留 kind=antiPad、实铜与验证标记及总回读，"
                            "把 layer 至 gapMil 移到 perLayer 两个对象内，每层另带 netChanged=true,validated=true,readback。"
                            "无可行几何时用 autoFinish 带 autoRunId,reason=limit,evidence,detail。")
     remote = run["mode"] == "jobqueue"
@@ -335,7 +358,7 @@ def _start(wb, t, b):
             require(_source(t)[1], "出发版缺少可恢复的工程路径，请先核实该版")
 
 
-def _trial(t, b, folder):
+def _trial(t, b, folder, root):
     import workflow
     _ready(t)
     version = evidence(b, "version", "候选版号")
@@ -353,7 +376,7 @@ def _trial(t, b, folder):
             "候选 EDB 与出发版相同，请先核实实铜变化")
     if b.get("kind") == "nfp":
         require("padDiameterMil" in b, "请从出发工程回读对应信号孔功能 Pad 外径，随本次 NFP 证据返回 padDiameterMil（mil）")
-    t["adjustment"] = workflow.adjustment(b, t["frozenValues"], task=t)
+    t["adjustment"] = workflow.adjustment(b, t["frozenValues"], task=t, root=root)
     workflow._annotate_duplicate(t, t["adjustment"])
     t["trial"] = [evidence(b, key, title) for key, title in zip(("direction", "preview", "detail"), workflow.TRIAL)]
     for title, detail in zip(workflow.TRIAL, t["trial"]):
@@ -427,6 +450,6 @@ def advance(wb, db, t, b):
     if op == "autoTrial":
         if run["mode"] == "jobqueue":
             require(queue_config.settings(wb.root) == run["queue"], "队列设置已变化，请先核对")
-        return _trial(t, b, folder)
+        return _trial(t, b, folder, wb.root)
     require(op == "autoFinish" and t["phase"] == 4 and b.get("reason") == "limit", "只有无可行候选时可提前停止")
     _archive(t, "已达可行调整边界 · " + evidence(b, "detail", "停止原因") + " · " + evidence(b, "evidence", "实测限制依据"))

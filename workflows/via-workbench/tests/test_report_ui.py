@@ -38,6 +38,19 @@ assert.doesNotMatch(html,/undefined|NaN/);
 console.log('ok');
 """)
 
+    def test_ground_patch_keeps_width_length_and_evidence_separate_from_windows(self):
+        self.check_client(r"""
+const perLayer=['L6','L8'].map((layer,i)=>({layer,startMm:[0,0],endMm:[.254,0],lengthMil:10,widthMil:5+i,
+  gapMil:4+i,addedAreaMil2:30+i,readback:layer+' 接地已核实'}));
+const adjustment={kind:'groundPatch',perLayer,readback:'两侧均连通',routeWindowPs:[50,65],routePeakOhm:99,
+  routeLayer:'L7',groundNet:'VSS',referenceEvidence:'出线投影缺口'};
+const html=render({task:{...sample,attempts:[sample.attempts[0],{...sample.attempts[1],adjustment}]}});
+for(const text of ['出线参考地补铜','VSS','50–65 ps','99 Ω','L6 接地已核实','L8 接地已核实',
+  '10 × 5 mil','10 × 6 mil','31 mil²','两侧均连通'])assert.ok(html.includes(text),text);
+assert.doesNotMatch(html,/联合开窗|undefined|NaN/);
+console.log('ok');
+""")
+
     def test_download_does_not_select_another_case_or_change_json(self):
         self.check_client(DOWNLOAD)
 

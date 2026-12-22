@@ -158,10 +158,12 @@ function viaAntipadFigure(round, plots={}, {download=false, best=false}={}){
       return `<span><b>${safe(a.label||'')}</b> R ${num(a.afterMil)} ${unit}
       <small>原 ${num(a.beforeMil)}${dual} · 上限 ${num(a.limitMil)}${a.gapMil!=null?' · 净距 '+num(a.gapMil):''}${a.bridge?' · 拟加桥':''}</small></span>`;
     }).join('');
+    const patches=(layer.patches||[]).map(p=>`<span><b>${safe(p.net)} 补铜</b> ${num(p.lengthMil)} × ${num(p.widthMil)} mil
+      <small>${p.points?.length?'紫色为登记的补铜范围':'缺少全局原点，仅列尺寸'}</small></span>`).join('');
     return `<figure class="antipad-layer${layer.changed?' changed':''}">
       <figcaption><strong>${safe(layer.layer)}</strong>${layer.changed?'<span class="antipad-tag">本轮调整</span>':''}
       ${download?`<button type="button" class="btn plain" data-antipad="${i}" aria-label="下载 ${safe(layer.layer)} 反焊盘尺寸图">下载 SVG</button>`:''}</figcaption>
-      <div class="antipad-svg">${layer.svg||''}</div><div class="antipad-dims">${axes}</div></figure>`;
+      <div class="antipad-svg">${layer.svg||''}</div><div class="antipad-dims">${axes}${patches}</div></figure>`;
   }).join('');
   const units=[...new Set(snap.layers.flatMap(l=>(l.axes||[]).map(a=>a.unit||'mil')))];
   const unitText=units.length===1?units[0]:units.join(' / ');
@@ -262,6 +264,7 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={},antip
       ${finite(v['目标差分阻抗'])?mark('差分阻抗',fmt(v['目标差分阻抗'],'Ω')+(finite(v['TDR 允许偏差'])?' ± '+fmt(100*v['TDR 允许偏差'],'%'):'')):''}
       ${finite(v['最小铜间距'])?mark('同层异网最小铜间距',fmt(v['最小铜间距'],'mil')):''}
       ${v['调整 NFP']==='是'?mark('NFP 直径','下限取功能 Pad 外径，配置上限 '+fmt(v['NFP 最大直径'],'mil')):''}
+        ${(v['调整参考地补铜']??v['调整 Anti-pad'])==='是'?mark('参考地补铜','限邻层挖空导致的出线高阻'):''}
       ${mark('冻结快照',t.frozen)}
     </div>`
   }
@@ -317,6 +320,11 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={},antip
   }
   function geometry(a,parentUnit=''){
     if(!a)return '';
+    if(a.kind==='groundPatch')return note('出线参考地补铜',
+      `${a.routeLayer} · ${a.groundNet} · Diff1 ${a.routeWindowPs.join('–')} ps · 峰值 ${fmt(a.routePeakOhm,'Ω')}`)
+      +note('参考地退让依据',a.referenceEvidence)+note('整体验收',a.readback)
+      +a.perLayer.map(p=>note('局部地铜',`${p.layer} · ${num(p.lengthMil)} × ${num(p.widthMil)} mil · 净增 ${fmt(p.addedAreaMil2,'mil²')} · 同层异网最小铜间距 ${fmt(p.gapMil,'mil')}`)
+        +note('中轴坐标 (mm)',`(${p.startMm.join(', ')}) → (${p.endMm.join(', ')})`)+note('接地回读',p.readback)).join('');
     if(Array.isArray(a.perLayer))return note('联合开窗',a.readback)+a.perLayer.map(p=>geometry(p,a.unit||parentUnit)).join('');
     const unit=a.unit||parentUnit||'mil';
     const kind=a.kind==='antiPad'?'Anti-pad 半径':a.kind==='nfp'?'NFP 直径':'尺寸';

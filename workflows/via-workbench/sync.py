@@ -117,6 +117,8 @@ def summary(state):
                              ("ready", "readyKeys", "nextKey", "issues", "xmlPath", "boardSignalCount", "stackupCounts")
                              if k in state["modelPlan"]}
     info.update(_comparison(t))
+    if phase == 4 and state.get("resourceRoot"):
+        info["resourceRoot"] = state["resourceRoot"]
     if dag and dag.get("trialContext"):
         context = dag["trialContext"]
         info["direction"] = context["direction"]

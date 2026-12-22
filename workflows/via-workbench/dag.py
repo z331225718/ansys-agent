@@ -80,6 +80,10 @@ def direction_context(task):
         change = (job or {}).get("adjustment") or task.get("adjustment") or {}
         label = {"antiPad": "Anti-pad 半径", "nfp": "NFP 直径"}.get(change.get("kind"))
         parts = change.get("perLayer") or [change]
+        if change.get("kind") == "groundPatch":
+            context["geometry"] = " / ".join(
+                f"{p['layer']} · {change['groundNet']} 补铜 {p['lengthMil']:g} × {p['widthMil']:g} mil"
+                for p in parts)
         if label and all(k in part for part in parts for k in ("layer", "beforeMil", "afterMil")):
             context["geometry"] = " / ".join(
                 f"{part['layer']} · {label} {_fmt_mil(part['beforeMil'])} → {_fmt_mil(part['afterMil'])} "

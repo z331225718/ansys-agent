@@ -20,9 +20,10 @@ python check_config.py --run-dir "D:\任务\本次优化" --model "D:\模型\已
 | XML 元素 | 需要确认的内容 |
 |---|---|
 | `bands`、`primary`、`high` | 核对起点、分界、终点和各段的 `op`、`limitDb`。示例主段 0–28 GHz 用 `lt`（严格小于），`bands.primary.limitDb` 待填。高段 28–40 GHz 用 `le`（小于等于），门限 −10 dB。 |
-| `geometry` | `geometry.minCopperGapMil` 指同层异网铜边之间的最小净距。检查修改区域内的 NFP、信号焊盘、走线和邻近铜面。同网留铜和禁挖范围另核。两类调整至少启用一项。以下尺寸均为 mil。 |
+| `geometry` | `geometry.minCopperGapMil` 指同层异网铜边之间的最小净距。检查修改区域内的 NFP、信号焊盘、走线和邻近铜面。同网留铜和禁挖范围另核。三类调整至少启用一项。以下尺寸均为 mil。 |
 | `antiPad` | 核对 `shape`。默认建议跑道形 `racetrack`，与 Allegro 实际避让核对，也可选双圆形 `circles`。`maxRadiusMil` 省略、留空或填 `auto` 时由几何决定，正数只收紧上限。 |
 | `nfp` | 开启时填写 `geometry.nfp.maxDiameterMil`。下限与初值均取本模型目标信号孔功能 Pad 外径，无需另填。 |
+| `groundPatch` | 可选，`enabled` 控制走线参考地补铜。旧 XML 省略时沿用 Anti-pad 开关。按每层实际可补范围定长宽。 |
 | `tdr` | 差分目标阻抗、TDR 允许偏差、扫频上限。示例 90 Ω、±5%、67 GHz，百分数写作 `tolerancePct="5"`。实际扫频上限与考核频段终点分别核对。 |
 | `budget` | 试调总轮数 `maxTrials` 和 TDR 改善时可额外等待的轮数 `patience`。10 和 3 仅为示例，等待不增加总预算。 |
 
@@ -39,6 +40,8 @@ python check_config.py --run-dir "D:\任务\本次优化" --model "D:\模型\已
 确认所选 Setup、Sweep、参数组合、扫频、材料、端口、参考阻抗和校准方式。采集或复用[合格结果](references/measurement.md)。**签收的是几何模型，第 0 轮需要真实结果。** 需要求解时只提交授权的设计和 Setup。输出两段最差回损及频点、插损异常、TDR 偏移和起伏、第一处拟验证结构。基线可作首个保留版，即使尚未达标也要写清差距。基线缺证据先补，不能把第一次几何改动当作基线。
 
 ## 4　每轮只验证一个判断
+
+走线附近挖空后先核查出线段有无高阻。若同窗 Diff1 峰值超过配置上界，且走线投影和地铜差集确认参考地退让，按[补铜规则](references/ground-patch.md)仅在受影响的相邻层恢复局部参考。配置禁用、搭接不可靠或净距不足时跳过。不要将走线高阻直接归到孔身。
 
 **回损用负 dB 比较，越负越好。** 先找各段最大的反射 dB 值，再以本轮减对照。负差值表示改善，正差值表示变差，零表示持平。用未舍入值判断。每段单独报告趋势和是否达标。
 

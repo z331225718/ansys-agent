@@ -12,6 +12,7 @@
 | 读实际铜 | `db.padstacks.definitions[name].pad_by_layer`、`antipad_by_layer`、`db.layout.filter_primitives`、`p.voids`、`p.polygon_data.core.GetArcData()` | 定义、实际铜与隐式避空同时检查。有效孔壁、抑制状态和背钻按层核对。不要由显示选项推断有效铜 |
 | 核实 GND Via | 按目标地孔实例逐层核对网络、实际铜外轮廓、相邻铺铜及连通关系。若允许移孔，使用已核实的原生实例定位接口，只在独立副本修改 | 记录原孔号、层跨度、原坐标、候选坐标和单位。验证地孔完整、信号孔未动，所有跨越层的地连接、异网净距、回流、DRC 与 Validate 均满足要求 |
 | 建跑道 | 用 `db.modeler.create_circle`、`create_rectangle` 或 `create_polygon` 构造候选轮廓。用原生 `PolygonData.Unite`、`Subtract`、`Intersect` 在几何副本上算并集及差集，再用当前后端支持的 `add_void` 或布尔接口写入指定父铜面 | 检查全部返回的多边形、孔洞、边缘、铜岛和网络。轴对齐桥宽 2r，斜桥同样是 2r。不得留下游离的正铜图元。原图元经布尔操作后可能被替换，保存重开要重新定位 |
+| 补参考地 Shape | [预演和写入](ground-patch.md)使用 PyEDB 在独立候选中创建原地网正铜 | 扣除既有铜与 void，回读走线覆盖、搭接、实铜增量、净距及原生连通，再做 DRC 和 Validate |
 | 加 NFP | `db.modeler.create_circle(layer, x, y, diameter/2, net_name=net)`，分别用 P 和 N 的真实网络。数字统一换成后端接受的长度单位 | 初值和下限取功能 Pad 外径，后续直径由 Agent 在净距和 `nfp.maxDiameterMil` 限制内选择。接口取实际目标直径的一半。避免改共享定义。核实实际增加的面积和各自孔壁连通性 |
 | 验证与求解 | 完成写入后保存并关闭独立数据库，重开工作工程。用 `validate_design` 或原生 Layout `ValidateCircuit` 查消息。仅获准后对指定 Setup 求解，确认目标 Sweep 完成 | 前后铜差、端口与受保护参数、保存路径、验证消息、收敛和解的来源。若接口只提供全工程 Analyze，改用可指定设计与 Setup 的原生调用 |
 

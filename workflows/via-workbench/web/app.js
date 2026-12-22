@@ -904,7 +904,8 @@ function geometryHelp(open=false){
     <p><b>最小铜间距</b>　量同一层不同网络之间最近的两条铜边。比如 NFP 外缘到 GND 铺铜边缘。单位为 mil。</p>
     <p><b>Anti-pad 开窗</b>　量窗内信号铜边到周围参考铜边。若同心圆 Pad 直径 12 mil，最小间距 4 mil，则开窗半径至少 6 + 4 = 10 mil。扩大开窗还要保护邻孔、走线和剩余铜桥。</p>
     <p><b>NFP 非功能焊盘</b>　最小直径和首次加盘直径都取该信号孔的功能 Pad 外径。最大直径还受本层净距限制。</p>
-    <p><b>每轮调整量</b>　Agent 根据分段回损、Diff1 TDR 和本层可用空间，自主选择开窗半径或 NFP 直径。</p>
+    <p><b>走线高阻</b>　核对 Diff1 时间窗和 P/N 投影，确认邻层开窗使参考地变远后，在受影响的一侧或两侧局部补地。与原地网搭接，保留孔周避空。</p>
+    <p><b>每轮调整量</b>　Agent 根据分段回损、Diff1 TDR 和本层可用空间，自主选择开窗半径、NFP 直径或补铜长宽。</p>
     <p><b>入口低阻</b>　优先检查 BGA 或 Bump 正下方两层，在保护回流和异网净距的前提下挖到允许上限。其次检查走线 Pad 上下相邻层，跑道端圆半径略大于 Pad 半径。</p>
     <p>P/N 孔心距、上下层距离和同网铜桥宽度分别核对。</p>
   </details>`
@@ -914,7 +915,8 @@ function geometryLimits(v){
   const mil=n=>Number.isFinite(n)?n+' mil':'自动';
   return pair('同层异网最小铜间距',mil(v['最小铜间距']))+
     pair('Anti-pad',v['调整 Anti-pad']==='是'?v['开窗形状']+' · 最大半径 '+mil(v['Anti-pad 最大半径']):'不调整')+
-    pair('NFP',v['调整 NFP']==='是'?'最小直径取功能 Pad 外径 · 最大直径 '+mil(v['NFP 最大直径']):'不调整')
+    pair('NFP',v['调整 NFP']==='是'?'最小直径取功能 Pad 外径 · 最大直径 '+mil(v['NFP 最大直径']):'不调整')+
+    pair('参考地补铜',patchEnabled(v)?'走线高阻且确认参考地退让时试调':'不调整')
 }
 function versionSummary(){
   const last=activeRounds().at(-1),grade=t.regrades?.filter(currentSeries).filter(g=>[t.frozen,t.best?.gradedSnapshot].includes(g.snapshot)).at(-1);
@@ -1036,14 +1038,47 @@ const pendingJob=()=>!!(t.intent||t.submission);
 function activeRounds(){
   return t.rounds.slice(t.roundStart||0).filter(currentCycle)
 }
+const patchEnabled=v=>(v['调整参考地补铜']??v['调整 Anti-pad'])==='是';
+function groundPatchFields(){
+  const number=(label,key)=>field(label,key,'',true,'number');
+  const copper=i=>`<fieldset data-copper="${i}" ${i?'hidden disabled':''}><legend>补铜层 ${i+1}</legend>
+    ${field('实际导体层',i+'layer','填写原名')}
+    <div class="grid2">${[['起点 X (mm)','x1'],['起点 Y (mm)','y1'],['终点 X (mm)','x2'],['终点 Y (mm)','y2'],
+      ['宽度 (mil)','widthMil'],['实测最小净距 (mil)','gapMil'],['长度上限 (mil)','maxLengthMil'],
+      ['宽度上限 (mil)','maxWidthMil'],['净增铜面积 (mil²)','addedAreaMil2']].map(([s,k])=>number(s,i+k)).join('')}</div>
+    ${field('搭接对象及重开回读',i+'readback')+check(i+'groundConnected','已核实本层净增铜与原参考地连通',true)}
+    </fieldset>`;
+  return `<fieldset data-patch hidden disabled><legend>走线参考地补铜</legend>
+    <p>只登记因相邻层挖空导致的出线高阻。中轴起止点取矩形两端的中点，使用板级坐标。</p>
+    <div class="grid2">${field('出线层','routeLayer','原名',true,'text',t.route||'')+field('参考地网','groundNet')}
+      ${number('走线窗起点 (ps)','startPs')+number('走线窗终点 (ps)','endPs')+number('窗内 Diff1 峰值 (Ω)','routePeakOhm')}</div>
+    ${field('全部导体层（按实际层序）','signalLayers','逗号分隔，跳过介质层')+area('入射端、出线投影及参考地变远的依据','referenceEvidence')}
+    ${copper(0)+check('bothSides','另一侧也有补铜')+copper(1)}</fieldset>`
+}
+function patchFields(fields){
+  const perLayer=(fields.bothSides?[0,1]:[0]).map(i=>{
+    const value=key=>fields[i+key];
+    return {layer:value('layer'),startMm:[+value('x1'),+value('y1')],endMm:[+value('x2'),+value('y2')],
+      widthMil:+value('widthMil'),maxLengthMil:+value('maxLengthMil'),maxWidthMil:+value('maxWidthMil'),
+      gapMil:+value('gapMil'),addedAreaMil2:+value('addedAreaMil2'),groundConnected:value('groundConnected')==='on',
+      readback:value('readback'),netChanged:fields.netChanged,validated:fields.validated}
+  });
+  return {kind:fields.kind,detail:fields.detail,cause:'routeReferenceLoss',groundNet:fields.groundNet,
+    routeLayer:fields.routeLayer,signalLayers:fields.signalLayers.split(/[,，]/).map(s=>s.trim()),
+    referenceEvidence:fields.referenceEvidence,routeWindowPs:[+fields.startPs,+fields.endPs],
+    routePeakOhm:+fields.routePeakOhm,perLayer,readback:fields.readback,netChanged:fields.netChanged,validated:fields.validated}
+}
 function adjustmentFields(){
   const v=t.frozenValues;
   const kinds=[];
   if(v['调整 Anti-pad']==='是')kinds.push(['antiPad','Anti-pad 半径']);
   if(v['调整 NFP']==='是')kinds.push(['nfp','NFP 直径']);
+  if(patchEnabled(v))kinds.push(['groundPatch','走线参考地补铜']);
   const num=(label,key,attrs='min="0"',req=true,hint='')=>field(label,key,hint||'mil',req,'number','',attrs);
-  return `<div class="grid2">
+  return `
     <label>调整对象<select name="kind" required><option value="">选择已启用项</option>${kinds.map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
+    ${patchEnabled(v)?groundPatchFields():''}
+    <fieldset data-standard><div class="grid2">
     <div class="layer-field">${field('物理层','layer','例如 L2_GND')}</div>
     ${num('原尺寸 (mil)','beforeMil','min="0" step="any"')+num('重开后尺寸 (mil · 0.5 步进)','afterMil','min="0" step="0.5"')}
     ${num('本层可达上限 (mil)','limitMil','min="0" step="any"')+num('同层异网铜边最小净距 (mil)','gapMil','min="0" step="any"')}
@@ -1052,6 +1087,7 @@ function adjustmentFields(){
     <p>修改后同层异网铜边净距至少 ${esc(v['最小铜间距'])} mil。新增 NFP 时原直径填 0，新直径取目标孔功能 Pad 外径，后续不得缩到该外径以下。重开后尺寸必须填写已按 0.5 mil（mm 单位按 0.01 mm）对齐并完成实铜修改后的回读值；可选的原始提议值用于留痕记录连续提议尺寸。</p>
     ${geometryHelp()}
     ${kinds.some(([k])=>k==='antiPad')&&v['开窗形状']==='跑道形'?check('bridge','同半径双圆加桥，已核实中段净距'):''}
+    </fieldset>
     ${area('重开回读记录及证据位置','readback')}
     ${check('netChanged','已核实目标层有实际铜形变化',true)}
     ${check('validated','已核对本版端口、配对并通过 Validate',true)}`
@@ -1662,6 +1698,18 @@ async function readPlotFiles(fields){
   delete fields.portOrder;
   fields.plotInputs=inputs
 }
+modal.addEventListener('change',e=>{
+  const form=e.target.form;
+  if(!form?.querySelector('[data-patch]'))return;
+  const show=(selector,on)=>{
+    const el=form.querySelector(selector);
+    el.hidden=el.disabled=!on;
+  };
+  const patch=form.elements.kind.value==='groundPatch';
+  show('[data-standard]',!patch);
+  show('[data-patch]',patch);
+  show('[data-copper="1"]',patch&&form.elements.bothSides.checked);
+});
 modal.addEventListener('submit',async e=>{
  e.preventDefault();
  if(busy)return;
@@ -1689,7 +1737,8 @@ modal.addEventListener('submit',async e=>{
  for(const k of ['tdrOffset','tdrRipple','tdrWindow','bandEvidence','proposedMil'])if(!fields[k]?.trim())delete fields[k];
  for(const k of ['beforeMil','afterMil','limitMil','gapMil','proposedMil','step','main','mainFreq','high','highFreq','tdrOffset','tdrRipple'])if(k in fields)fields[k]=Number(fields[k]);
  if(e.target.dataset.op==='submit'&&t.intent)Object.assign(fields,{intentId:t.intent.intentId,version:t.intent.version});
- request(e.target.dataset.op,{...fields,hash:c?.hash},'工作记录已更新')
+ const event=fields.kind==='groundPatch'?patchFields(fields):fields;
+ request(e.target.dataset.op,{...event,hash:c?.hash},'工作记录已更新')
 });
 $('#xml').onchange=e=>{
   const revision=e.target.dataset.revision??String(db.revision);

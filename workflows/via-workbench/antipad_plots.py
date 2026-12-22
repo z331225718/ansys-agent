@@ -16,6 +16,7 @@ import tempfile
 import uuid
 
 import antipad_extract
+import ground_patch
 import layer_names
 
 MM_PER_MIL = 0.0254
@@ -96,7 +97,24 @@ def _adjustment(round_row, fallback=None):
 
 
 def _apply(state, adjustment):
-    if not isinstance(adjustment, dict) or adjustment.get("kind") != "antiPad":
+    if not isinstance(adjustment, dict):
+        return
+    if adjustment.get("kind") == "groundPatch":
+        for part in adjustment["perLayer"]:
+            entry = _match_layer(state, part["layer"])
+            if not entry:
+                continue
+            origin = entry["geom"].get("originMm")
+            points = []
+            if origin:  # 老的手工预览没有全局原点，不猜补铜位置。
+                ox, oy = origin
+                points = [[(x * 1000 - ox) / antipad_extract.MM_PER_MIL, (y * 1000 - oy) / antipad_extract.MM_PER_MIL]
+                          for x, y in ground_patch.rectangle(part)]
+            entry.setdefault("patches", []).append(dict(net=adjustment["groundNet"], points=points,
+                                                         lengthMil=part["lengthMil"], widthMil=part["widthMil"]))
+            entry["changed"] = True
+        return
+    if adjustment.get("kind") != "antiPad":
         return
     parts = adjustment.get("perLayer") if isinstance(adjustment.get("perLayer"), list) else [adjustment]
     for part in parts:
@@ -234,6 +252,10 @@ def _svg(layer, axes, *, version, number, seq):
     # 按轴线、反焊盘外缘与局部障碍自适应取景，兼容水平、垂直与大节距连接器。
     xs = []
     ys = []
+    for patch in layer.get("patches", []):
+        for x, y in patch["points"]:
+            xs.append(x)
+            ys.append(y)
     for axis, (anchor, tip, _) in zip(axes, dims):
         r_ext = max(float(axis["r"]), 8.0)
         for pt in (axis["p"], axis["n"]):
@@ -325,6 +347,11 @@ def _svg(layer, axes, *, version, number, seq):
         color = "#805b32" if path.get("net") == "GND" else "#df993b"
         out.append(f'<polygon points="{_polygon(path["points"])}" fill="{color}">'
                    f'<title>{_esc(path.get("net"))} #{_esc(path.get("id"))}</title></polygon>')
+    for patch in layer.get("patches", []):
+        if patch["points"]:
+            out.append(f'<polygon points="{_polygon(patch["points"])}" fill="#c38aff" fill-opacity=".7" '
+                       f'stroke="#ead2ff" stroke-width=".4"><title>{_esc(patch["net"])} 补铜 '
+                       f'{_fmt(patch["lengthMil"])} × {_fmt(patch["widthMil"])} mil</title></polygon>')
     for pad in geometry.get("pads", []):
         if not isinstance(pad, dict) or not all(_num(pad.get(k)) for k in ("x", "y", "r", "drillR")):
             continue
@@ -445,7 +472,7 @@ def _render(task, row, rounds=None, fallback=None, *, layers=None):
                     entry["unit"] = axis["unit"]
             axes.append(entry)
         out_layers.append(dict(layer=layer["name"], changed=bool(layer.get("changed")),
-                               axes=axes, svg=svg))
+                               axes=axes, svg=svg, patches=layer.get("patches", [])))
     if not out_layers:
         return None
     adjustment = _adjustment(row, fallback)

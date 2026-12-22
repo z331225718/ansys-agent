@@ -35,6 +35,20 @@ def task():
 
 
 class AntipadPlotTests(unittest.TestCase):
+    def test_ground_patch_uses_actual_origin_and_respects_rollback(self):
+        t = task()
+        t["layers"][0]["originMm"] = [2, 3]
+        part = dict(startMm=[2, 3], endMm=[2.254, 3], lengthMil=10, widthMil=6)
+        t["rounds"][1]["submission"]["adjustment"] = dict(
+            kind="groundPatch", groundNet="GND", perLayer=[dict(part, layer="L2"), dict(part, layer="L4")])
+        upper, lower = antipad_plots._render(t, t["rounds"][2])["layers"]
+        self.assertIn('points="0,-3 10,-3 10,3 0,3"', upper["svg"])
+        self.assertIn("GND 补铜 10 × 6 mil", upper["svg"])
+        self.assertEqual(upper["axes"][0]["afterMil"], 10)
+        self.assertEqual(lower["patches"][0]["points"], [])
+        self.assertNotIn("GND 补铜", lower["svg"])
+        self.assertFalse(antipad_plots._render(t, t["rounds"][3])["layers"][0]["patches"])
+
     def test_lineage_applies_changes_per_axis_and_resets_on_branch(self):
         t = task()
         state = {row["name"]: row for row in antipad_plots.effective_state(t, t["rounds"][2])}

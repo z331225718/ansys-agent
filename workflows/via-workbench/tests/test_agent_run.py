@@ -11,9 +11,11 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(HERE), str(HERE / "tests"), *sys.path]):
     from test_via_queue import act, fixture, Fake, Manager, config_xml, plot_fixture
+    from test_ground_patch import change as patch_change
     import workflow
     import sync
     import agent_run
+    import ground_patch_edb
     import local_solve
 
 
@@ -103,6 +105,51 @@ class AutoTests(unittest.TestCase):
             for key in ("layer", "beforeMil", "afterMil", "limitMil", "gapMil"):
                 del args[key]
         return act(self.wb, "autoTrial", **dict(args, **override))
+
+    def test_ground_patch_requires_base_trace_in_route_window_and_costs_one_round(self):
+        self.assertIn("参考地变远", self.wb.state()["baselinePlan"]["prompt"])
+        self.start()
+        self.dispatch()
+        data = self.measurements()
+        path = Path(self.info()["autoNext"]["measurements"]) / "Diff1_TDR.csv"
+        path.write_text(path.read_text().replace("40,94", "40,98"))
+        state = act(self.wb, "autoRecord", **data)
+        self.assertEqual(state["autoNext"]["groundPatch"]["peaksPsOhm"], [[40, 98]])
+        status = self.info()
+        status["autoNext"]["groundPatch"]["peaksPsOhm"] = [[100, 120]]
+        proposal = dict(patch_change(), baseVersion="R1", version="R2")
+        with patch.object(ground_patch_edb.board_native, "_open") as op, \
+                patch.object(ground_patch_edb, "_check_design"), patch.object(ground_patch_edb, "_inspect"):
+            with self.assertRaisesRegex(ValueError, "峰值"):
+                ground_patch_edb.candidate(status, dict(proposal, routePeakOhm=99))
+            op.assert_not_called()
+            self.assertEqual(len(ground_patch_edb.candidate(status, proposal)["preview"]), 2)
+            op.assert_called_once_with(self.entry.with_suffix(".aedb"), readonly=True)
+        before = self.wb.read()
+        for index, changes in enumerate((dict(routeWindowPs=[60, 80]), dict(routePeakOhm=99),
+                                         dict(routeWindowPs=[-200, 40]), dict(cause="viaBarrel"))):
+            with self.assertRaises(ValueError):
+                self.trial(f"rejected{index}", **dict(patch_change(), **changes))
+            self.assertEqual(self.wb.read(), before)
+        self.trial(**patch_change())
+        info = self.info()
+        self.assertEqual(info["intent"]["adjustment"]["routePeakPs"], 40)
+        self.assertIn("L06_GND · GND 补铜", info["trialContext"]["geometry"])
+        self.dispatch()
+        source = act(self.wb, "autoRecord", **self.measurements(.5))["task"]
+        self.assertEqual((source["used"], source["best"]["version"]), (1, "R2"))
+        source.update(boardId="same", sourceSha256="a"*64)
+        target = dict(source, id="d"*14, route="L9")
+        refs = agent_run._references(target, {source["id"]: source})
+        self.assertEqual(refs[0]["adjustments"], [])
+
+    def test_ground_patch_not_suggested_below_upper_limit(self):
+        self.start()
+        self.dispatch()
+        state = act(self.wb, "autoRecord", **self.measurements())
+        self.assertFalse(state["autoNext"]["groundPatch"]["available"])
+        with self.assertRaisesRegex(ValueError, "高阻"):
+            self.trial(**patch_change())
 
     def test_entry_priority_and_two_layer_trial_follow_the_winner_across_routes(self):
         for key in ("prompt", "queuePrompt"):

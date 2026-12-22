@@ -19,6 +19,34 @@ class CaseUiTests(unittest.TestCase):
     def test_dispatch_and_control(self):
         self.check_client(CLIENT_CHECK)
 
+    def test_patch_fields_do_not_reuse_window_radius_or_bridge(self):
+        self.check_client(r"""
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(()=>{
+  const run=src=>vm.runInNewContext(src,context);
+  run("t={route:'L7',frozenValues:{'调整 Anti-pad':'是','开窗形状':'跑道形'}}");
+  assert.match(run('adjustmentFields()'),/走线参考地补铜/);
+  run("t.frozenValues['调整参考地补铜']='否'");
+  assert.doesNotMatch(run('adjustmentFields()'),/value="groundPatch"/);
+  const fields={kind:'groundPatch',routeLayer:'L7',groundNet:'VSS',signalLayers:'L6， L7, L8',
+    startPs:'40',endPs:'60',routePeakOhm:'98',referenceEvidence:'高阻投影',netChanged:true,validated:true};
+  for(const i of [0,1]){
+    for(const [key,value] of Object.entries({layer:'L'+(6+i*2),x1:'-.25',y1:'0',x2:'.2',y2:'0',
+        widthMil:'11',gapMil:'4',maxLengthMil:'20',maxWidthMil:'12',addedAreaMil2:'60',
+        readback:'已核实',groundConnected:'on'}))fields[i+key]=value;
+  }
+  assert.equal(context.patchFields(fields).perLayer.length,1);
+  const event=JSON.parse(JSON.stringify(context.patchFields({...fields,bothSides:'on'})));
+  assert.deepEqual(event.signalLayers,['L6','L7','L8']);
+  assert.deepEqual(event.perLayer.map(p=>p.layer),['L6','L8']);
+  assert.deepEqual(event.perLayer[1].startMm,[-.25,0]);
+  assert.equal(event.perLayer[0].groundConnected,true);
+  assert.equal(event.cause,'routeReferenceLoss');
+  assert.ok(!('bridge' in event)&&!('beforeMil' in event));
+  console.log('ok');
+});
+""")
+
     def test_selection_follows_navigation_and_not_a_late_poll(self):
         self.check_client(r"""
 const history=context.window.history={state:{keep:1},replaceState(value){this.state=value}};

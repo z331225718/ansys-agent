@@ -1,5 +1,11 @@
 # HFSS 过孔优化工作台
 
+## 走线参考地补铜
+
+**2.1.19** 增加 `groundPatch`。当出发版 Diff1 的走线窗峰值高于配置上界，且相邻层开窗确实让该段失去近端参考地时，Agent 可在受影响的上、下邻层各补一小块与原地网搭接的正铜。单侧有缺口就只补单侧。孔身高阻仍另评 NFP。
+
+`geometry` 下可选 `<groundPatch enabled="true"/>`，改为 `false` 禁用。旧 XML 省略该项时沿用 Anti-pad 开关，旧快照保留。自动流程在 `autoNext.groundPatch` 给出出发版高阻线索，归因由 Agent 对照原生曲线与铜形完成。手动登记时在「修改与回读」选择「走线参考地补铜」。两侧分别登记尺寸、净增铜、接地和间距，一次提交计一轮。[几何与回读示例](../../.agents/skills/hfss-via-optimization/references/ground-patch.md)
+
 ## 工作台布局与草稿
 
 **2.1.18** 在项目首页、源板页和任务总控中使用全部面板宽度。打开任务后，工作台显示器件、出线层和 P/N 网络。点击「收起流程」可隐藏流程图和子步骤，保留当前节点、状态及下一步提示。当前标签页会记住折叠状态。
@@ -394,7 +400,7 @@ python -X utf8 serve.py
 2. 助手从 `workflows/via-workbench` 运行 `python sync.py`。它只读同一台机器上的当前任务。带 `--full` 可取任务历史、几何和完整快照。页面每五秒检查一次更新，正在填写的弹窗不会被覆盖。工作台不自动调用大模型或打开其他工程。
 3. 写入前复查 id、revision、阶段、暂停或接手状态与授权。助手在任务目录准备事件 JSON，运行 `python sync.py --event event.json`。每次使用新返回的 revision。若工程师已切换任务、暂停或更改记录，先重读再决定，不盲目重试。签收、返工、确认配置、接手及结束由工程师在网页完成。
 4. `note` 记录备注。源板裁剪由工作台自动登记。已录入建模参数的任务先核对 `modelInputs`、`stackupFile` 和 `modelPlan`，当前项齐全后才可执行并回读。用 `step` 和 `detail` 逐项登记实际结果和证据位置，附当前 `modelInputHash`。若参数变化，重新核对工程和结果。第七步附 `model`（最终 `.aedt`）、`version` 和已核实的 `validated=true`，在 `detail` 写明 Validate 结果和证据位置。退回建模后另开审模周期，保留旧资料，清除旧方向。重建基线后，同名版本不得套用旧判定。
-5. 试调时用三次 `step` 分别记录方向、预览、修改与回读。第三次除 `detail` 外，必填 `kind`（`antiPad` 半径或 `nfp` 直径）、`layer`、`beforeMil`、`afterMil`、`limitMil`（实测可达上限）、`gapMil`（最小实测铜距）、`readback`、`netChanged=true`、`validated=true`。尺寸和间距用 mil。新增 NFP 原直径填 0，等半径双圆加桥时填 `bridge=true`。工作台核验登记值，实铜变化和回读需另外核实。
+5. 试调时用三次 `step` 分别记录方向、预览、修改与回读。第三次补铜按[补铜字段](../../.agents/skills/hfss-via-optimization/references/ground-patch.md)附 `detail` 和逐层回读。开窗或加盘时除 `detail` 外，必填 `kind`（`antiPad` 半径或 `nfp` 直径）、`layer`、`beforeMil`、`afterMil`、`limitMil`（实测可达上限）、`gapMil`（最小实测铜距）、`readback`、`netChanged=true`、`validated=true`。尺寸和间距用 mil。新增 NFP 原直径填 0，等半径双圆加桥时填 `bridge=true`。工作台核验登记值，实铜变化和回读需另外核实。
 6. 已有可比基线可直接 `record`。需要新作业时，先核实授权，调用 `prepare` 登记 `version` 和 `detail`。工作台只保存计划。恢复时查看 `intent` 和 `submission`，先查外部队列，禁止重派。第 0 轮不扣预算，试调只在登记回执时扣一次。**托管作业按 [JobQueue 流程](JOBQUEUE.md)收尾，不用事件手工绑定或撤回。** 手动流程中，确已提交后用 `submit` 绑定 `intentId`、同一 `version`、任务内唯一的 `jobId` 和回执 `detail`。已提交后按原快照收尾，试调取数另用一次 `step`。中断用 `abort` 说明原因，已扣预算保留，外部作业单独处理。撤回计划必须核实未发出，附 `notSubmitted=true`。
 7. `record` 用于已核实的基线或候选结果。给出 `version`、`evidence`、`result`、`direction`、`main` 和 `high`（两段最差反射 dB）、`mainFreq` 和 `highFreq`（对应 GHz）、`verified`。可选 `flatter` 表示 TDR 起伏减小且偏移受控，`dip` 表示插损有坑，`bandBetter` 表示已与保留版对比并确认全带改善。两版均达标后，全带最差值不得升高。换版必须用 `bandEvidence` 对照保留版说明全带、高段表现及求解波动。只有一段改善、持平或存在取舍时还要 `bandBetter=true`。两段都改善时显式 `false` 仍会阻止换版。以 TDR 平坦度为由续调时，两版须用相同的 `tdrWindow` 记录观察窗，用 `tdrOffset` 和 `tdrRipple` 记录相对目标的有符号偏移和非负起伏，单位均为 Ω。手动登记使用复核值，单案自动优化则从 S4P 和原生 TDR 曲线计算指标。工作台按登记值核对分段门限、保留版及等待轮数。交付前仍要核实实际曲线、物理方向、差距、保留工程和可恢复性。
 

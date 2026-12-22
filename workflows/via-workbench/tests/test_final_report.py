@@ -81,6 +81,25 @@ def read_archives(state, owner, donor, plan, binding):
 
 
 class FinalReportTests(unittest.TestCase):
+    def test_ground_patch_is_bound_to_best_lineage_and_has_no_axis_radius(self):
+        from test_ground_patch import VALUES, change
+        state = sample()
+        task = state["task"]
+        task.update(frozenValues=VALUES, route="L7")
+        patch_record = change()
+        task["rounds"][5]["submission"]["adjustment"] = patch_record
+        task["rounds"][6]["submission"]["adjustment"] = change()
+        for count in (2, 1):
+            patch_record["perLayer"] = patch_record["perLayer"][:count]
+            report = render(state)
+            self.assertEqual(report["html"].count("参考地补铜 · GND"), count)
+            self.assertIn("该轮净增铜", report["html"])
+            self.assertFalse(any("R5 adjustment/perLayer" in n for n in report["summary"]["notes"]))
+        patch_record["perLayer"][0]["groundConnected"] = False
+        report = render(state)
+        self.assertNotIn("参考地补铜 · GND", report["html"])
+        self.assertIn("补铜回读或冻结配置无效", report["html"])
+
     def setUp(self):
         self.state = sample()
         self.task = self.state["task"]

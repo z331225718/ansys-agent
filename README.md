@@ -1,5 +1,10 @@
 # HFSS 3D Layout 过孔优化工作台
 
+**2.1.19 · 走线参考地补铜**　[下载 2.1.19 离线包](downloads/HFSS-Via-Workbench-2.1.19.zip?raw=true) · [补铜规则和示例](.agents/skills/hfss-via-optimization/references/ground-patch.md) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
+
+- 当走线段 Diff1 TDR 超过配置上界，且走线投影和实铜确认相邻层挖空使参考地变远时，Agent 可在受影响的一侧或两侧各补一小块接地 Shape。双侧一起补铜计一轮。
+- 预演检查搭接、走线覆盖和异网间距。保存重开后核对净增铜、连通与 Validate。旧 XML 默认沿用 Anti-pad 开关，可通过 `geometry.groundPatch` 单独设置。
+
 **2.1.18 · 切换对话时保留编辑内容**　[下载 2.1.18 离线包](downloads/HFSS-Via-Workbench-2.1.18.zip?raw=true) · [工作台操作说明](workflows/via-workbench/README.md#工作台布局与草稿) · [桌面版安装与升级](workflows/via-workbench/dsh/README.md#桌面版安装)
 
 - 项目首页、源板页和任务总控使用整个面板。打开任务后自动分栏，窗口较窄时可在任务和对话之间切换。工作台与对话同步跟随 DSH 深浅主题。
