@@ -41,8 +41,9 @@ import ground_patch
 import layer_names
 import model_inputs
 import memory_v1
+import tdr_flatness
 import task_removal
-from project_paths import resolve_project, storage_available, storage_root
+from project_paths import resolve_project, storage_available, task_directory, task_folder_name, task_name
 from dag import board_progress, project, STEP_IDS
 from evidence import evidence, require, text
 from scoring import annotate_reflections, current_rounds, record, regrade, valid_observation
@@ -79,14 +80,7 @@ def _system_name(task):
     return f"{task['p']} · {task['refdes']}"
 
 
-def _task_name(body, system_name):
-    raw = body.get("name", "")
-    require(isinstance(raw, str) and not re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", raw),
-            "任务名称请使用单行文字")
-    return text(body, "name", "任务名称", optional=True) or system_name
-
-
-def create(body, context=False):
+def create(body, context=False, *, existing=None):
     fields = {"refdes":"器件位号","interface":"器件界面","p":"P 网络",
               "n":"N 网络","model":"工程位置","version":"版本","design":"设计名","route":"出线层","pins":"引脚"}
     t = {k: text(body, k, label, k in ("route","design","pins","model","version")) for k,label in fields.items()}
@@ -96,7 +90,9 @@ def create(body, context=False):
         evidence(t, k, fields[k])
     require(all(not re.search(r"[,，、;；\r\n]", t[k]) for k in ("p", "n")), "每个极性请只填写一个网络")
     system_name = _system_name(t)
-    t.update(name=_task_name(body, system_name), systemName=system_name, nameVersion=0)
+    # 旧任务重新选网时保留原名，即使旧显示名不能用作 Windows 目录名。
+    name = existing["name"] if existing is not None else task_name(body.get("name"))
+    t.update(name=name, systemName=system_name, nameVersion=0)
     t.update(id=uuid.uuid4().hex[:14], phase=0, mode="active", history=[], steps=[], rounds=[],
              trial=[], best=None, observation=None, frozen="", used=0, submission=None, attempts=[], regrades=[], roundStart=0, resumeVersion=None,
              checks=[], layers=[], direction="", cycleId=1, reviewHistory=[], frozenHash="", intent=None, adjustment=None)
@@ -122,11 +118,12 @@ def create(body, context=False):
     return t
 
 
-def create_target(board, index, body):
+def create_target(board, index, body, *, existing=None):
     selected = boards.selection(index, body)
     # 目标的网名和引脚已匹配索引，不能同时传入用户自填的工程位置和签收信息。
     fields = {k: body.get(k, "") for k in ("name", "p", "n", "refdes", "interface", "route")}
-    task = create(dict(fields, design=index["design"], pins=f"{selected['pPin']} / {selected['nPin']}"))
+    task = create(dict(fields, design=index["design"], pins=f"{selected['pPin']} / {selected['nPin']}"),
+                  existing=existing)
     task["route"] = layer_names.resolve(task["route"], index["layers"], label="出线层", required=False)
     task.update(boardId=board["id"], project=board["project"], sourceFilename=board["filename"],
                 sourceSha256=board["sha256"], cut=None, cutHistory=[], **selected)
@@ -870,8 +867,7 @@ class Workbench:
             db = dict(revision=0, current=None, tasks={}, boards={}, boardId=None)
             if context:
                 t = create(json.loads(Path(context).read_bytes()), context=True)
-                db["tasks"][t["id"]] = t
-                db["current"] = t["id"]
+                self.add_task(db, t)
             self.write(db)
 
     def read(self):
@@ -943,19 +939,24 @@ class Workbench:
     def locations(self, t):
         model = (Path(t["model"]) if t.get("local") and t["model"]
                  else project_model(t.get("model"), self.project_root) if t.get("signed") else None)
-        root = storage_root(self.root, t)
-        folder = root / "tasks" / t["id"]
-        require(folder.is_relative_to(root) and folder.resolve() == folder, "任务目录不可用，请检查路径和链接")
-        return folder, model
+        return task_directory(self.root, t), model
 
     def add_task(self, db, task):
-        if task.get("projectPath"):
-            directory, _ = self.locations(task)
-            try:
-                (directory / "modeling").mkdir(parents=True, exist_ok=False)
-                task_removal.bind(task, directory)
-            except OSError as exc:
-                raise ValueError(f"无法在项目目录创建任务，{exc}") from exc
+        task["taskFolder"] = task_name(task["name"])
+        directory, _ = self.locations(task)
+        for other in db["tasks"].values():
+            if Path(other.get("projectPath") or self.root) == directory.parent.parent:
+                require(directory.name.casefold() not in (other["name"].casefold(), task_folder_name(other).casefold()),
+                        "项目内已有同名任务，请换一个任务名称")
+        try:
+            # 独占创建整个目录，不能接管用户文件夹或仅删除了记录的旧工程。
+            directory.mkdir(parents=True, exist_ok=False)
+            (directory / "modeling").mkdir()
+            task_removal.bind(task, directory)
+        except FileExistsError as exc:
+            raise ValueError("同名任务目录已存在，请换一个任务名称，原文件已保留") from exc
+        except OSError as exc:
+            raise ValueError(f"无法在项目目录创建任务，{exc}") from exc
         db["tasks"][task["id"]] = task
         db["current"] = task["id"]
 
@@ -1022,6 +1023,7 @@ class Workbench:
             else:
                 c = configs.inspect_config(folder, model)
                 task["directory"] = str(folder)
+                round_plots.restore_flatness(self.root, task)
                 task["projectConfigAllowed"] = model is not None
                 if task["phase"] == 0:
                     plan = model_inputs.plan(task, folder, self.board_signal_count(db, task))
@@ -1086,6 +1088,8 @@ class Workbench:
                                      "不派发、不求解、不登记、不修改。由工程师决定是否一键解除中断。")
         if task:
             annotate_reflections(task["rounds"])
+            if task["phase"] == 4 and task.get("resumeVersion"):
+                context["tdrPlan"] = (context.get("autoNext") or {}).get("tdrPlan") or tdr_flatness.plan(task)
             task.pop("memoryV1", None)
             task.pop("correctionsV1", None)
         return dict(**context, resourceRoot=str(self.root.resolve()), owner=owner, task=task, config=c, modelPlan=plan,
@@ -1229,6 +1233,10 @@ class Workbench:
             ident = body.get("id") or db["current"]
             task = db["tasks"].get(ident)
             require(task is not None, "找不到这个任务")
+            if body.get("finalReport") is True:
+                import final_report
+                status = final_report.prepare_geometry(self.root, task)
+                return dict(revision=db["revision"], id=ident, state=status)
             res = antipad_extract.preview(self.root, task, force=bool(body.get("force")))
             if res.get("state") == "ready" and res.get("layers"):
                 res["antipadPlots"] = antipad_plots.view(
@@ -1238,17 +1246,7 @@ class Workbench:
             return self.case_action(body)
         require(type(body.get("revision")) is int, "记录已更新，请刷新后重试")
         if op == "renameTask":
-            # 持工作台记录锁，只写名称。建模回执与团队分派依赖原有工作台和任务版本。
-            db = self.read()
-            task = cases.lookup(db, body)
-            require(db["revision"] == body["revision"] and type(body.get("nameVersion")) is int
-                    and task["nameVersion"] == body["nameVersion"], "任务或名称已更新，请刷新后重试")
-            require("name" in body, "请提供任务名称，留空可恢复系统名称")
-            name = _task_name(body, task["systemName"])
-            if name != task["name"]:
-                task.update(name=name, nameVersion=task["nameVersion"] + 1)
-                self._save_records(db)
-            return self.state()
+            raise ValueError("任务名称创建后不能修改")
         # 文件分块和地孔预览轮询不推进其他任务的原生作业，结束上传时再合并状态。
         queries = ("boardChunk", "boardOffset", "boardGround", "boardImpedance", "boardImpedanceStackup")
         db = self.read() if op in queries else self.refreshed()
@@ -1292,8 +1290,7 @@ class Workbench:
             board = self.selected_board(db, body)
             task = db["tasks"].get(db["current"])
             require(task and task["id"] == body.get("id"), "请重新选择当前目标")
-            require(type(body.get("nameVersion", 0)) is int and body.get("nameVersion", 0) == task["nameVersion"],
-                    "任务名称已更新，请刷新后重新编辑目标")
+            require("name" not in body or body["name"] == task["name"], "任务名称创建后不能修改")
             boards.check_binding(task, board)
             require(task["mode"] == "active" and task["phase"] == 0 and not task["steps"]
                     and not task["rounds"] and not task["intent"] and not task["submission"]
@@ -1303,13 +1300,9 @@ class Workbench:
             folder, _ = self.locations(task)
             fields, match, attachment = board_impedance.resolve(self.root, board, index, body, task, folder)
             fields.setdefault("traceWidthMm", task.get("traceWidthMm", ""))
-            if "name" not in fields and task["name"] != task["systemName"]:
-                fields["name"] = task["name"]
-            updated = create_target(board, index, fields)
+            updated = create_target(board, index, fields, existing=task)
             boards.reset_cut(task)
-            if task["name"] != updated["name"]:
-                task["nameVersion"] += 1
-            keys = ("name", "systemName", "p", "n", "refdes", "pPin", "nPin", "interface", "route", "pins", "bbox",
+            keys = ("systemName", "p", "n", "refdes", "pPin", "nPin", "interface", "route", "pins", "bbox",
                     "anchorPins", "otherPins", "traceWidthMm")
             log(task, "修改优化目标", f"原目标 {task['refdes']} · {task['p']} / {task['n']}，请重新核对参数与裁剪范围")
             task.update({key: updated[key] for key in keys})
@@ -1680,7 +1673,9 @@ class Workbench:
                     require(t["used"] < c["values"]["最大试调轮数"], "试调预算已用尽")
                 detail = evidence(b, "detail", "步骤依据")
                 if i == 2:
+                    round_plots.restore_flatness(self.root, t)
                     t["adjustment"] = adjustment(b, c["values"], task=t, root=self.root)
+                    tdr_flatness.bind(t, b, t["adjustment"], locked=(memory_v1.active(t) or {}).get("target"))
                     _annotate_duplicate(t, t["adjustment"])
                 t["trial"].append(detail)
                 if i == 3:

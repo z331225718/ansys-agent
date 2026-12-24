@@ -43,6 +43,29 @@ class AntipadExtractTests(unittest.TestCase):
     def tearDown(self):
         antipad_extract._CACHE.clear()
 
+    def test_final_layer_includes_no_void_and_distinguishes_nfp_pad_and_drill(self):
+        m = antipad_extract.MM_PER_MIL
+        raw = dict(layers=["TOP", "L2", "L3", "L4", "L5", "L6", "BOTTOM"],
+                   signalCopper={"P": ["L5"], "N": ["L5"]}, geometry=[],
+                   pads={"D": dict(drill_mm=6*m, pads={"TOP": [1, [14*m]], "L2": [1, [12*m]],
+                             "L3": [0, []], "L5": [1, [14*m]], "L6": [1, [14*m]]},
+                             antipads={"L2": [1, [28*m]]})},
+                   via=[dict(id=i, net=net, xy=[40*m*i if i<3 else -30*m, 0],
+                             start="TOP", stop="BOTTOM", pad="D", pin=i==3)
+                        for i, net in enumerate(["P", "N", "GND", "GND"])])
+        self.assertEqual(antipad_extract.build_layers(raw, "P", "N", route="L6"), [])
+        layers = antipad_extract.build_layers(raw, "P", "N", route="L6", final=True)
+        self.assertEqual([l["name"] for l in layers], raw["layers"])
+        self.assertEqual([l["axes"][0]["nfpMil"] for l in layers], [None, 12, 0, None, None, None, None])
+        self.assertTrue(layers[1]["pads"][-1]["pin"])
+        self.assertEqual(layers[1]["axes"][0]["r"], 14)
+        self.assertIsNone(layers[2]["axes"][0]["r"])
+        from final_report import _layer_rows
+        rows = _layer_rows(layers, {}, set(), set(), native=True)
+        self.assertEqual(rows[1]["shape"], "双圆")
+        self.assertEqual(rows[1]["grounds"], [(80, 0)])
+        self.assertEqual(rows[2]["shape"], "—")
+
     def test_build_layers_deduplicates_stacked_microvias_and_computes_cap(self):
         m = antipad_extract.MM_PER_MIL
         # 叠孔微孔 L1-L2 + L2-L3 位于同一 (0, 14) / (35, 14)，深孔 L2-L6 位于 (0, 0) / (35, 0)

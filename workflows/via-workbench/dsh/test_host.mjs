@@ -85,7 +85,9 @@ test("另一任务更新时可保存本案表单，同案过期表单不得覆�
   await local.start();
   const data={action:"new",...t.project,name:"同名",interface:"BGA",refdes:"U1",p:"P",n:"N"};
   const a=await panel(local,"home",{...data,revision:0});
-  const b=await panel(local,"home",{...data,revision:a.revision});
+  assert.equal(a.task.directory, join(t.project.projectPath,"tasks",data.name));
+  assert.match((await panel(local,"home",{...data,revision:a.revision},undefined,400)).error,/同名/);
+  const b=await panel(local,"home",{...data,revision:a.revision,name:"第二端"});
   const view="task/"+a.task.id,version=a.cases[0].revision;
   const form={action:"note",id:a.task.id,detail:"输入中",revision:a.revision};
   const saved=await panel(local,view,form,version);
@@ -99,7 +101,7 @@ test("另一任务更新时可保存本案表单，同案过期表单不得覆�
 test("单案交接按任务登记，切页、新建、同名任务和两路并发不串写",async t=>{
   const local=await fixture(t);
   await local.start();
-  const create=(revision,refdes)=>panel(local,"home",{action:"new",...t.project,
+  const create=(revision,refdes)=>panel(local,"home",{action:"new",project:refdes,projectPath:t.project.projectPath+"-"+refdes,
     revision,name:"同名",interface:"BGA",refdes,p:"P",n:"N"});
   const a=await create(0,"U1"),b=await create(a.revision,"U2");
   const registry=new Map();
@@ -640,7 +642,7 @@ test("two hosts and three agents isolate writes, stale claims and legacy selecti
   }
   const ids=[];
   for(const i of [0,1,2]){
-    const s=await post({action:"new",...t.project,revision:i,name:"同名",interface:"BGA",refdes:"U"+i,p:"P",n:"N"});
+    const s=await post({action:"new",...t.project,revision:i,name:"任务 "+i,interface:"BGA",refdes:"U"+i,p:"P",n:"N"});
     ids.push(s.task.id);
   }
   const list=await root.list();
@@ -1022,7 +1024,7 @@ test("本案记忆保持读取绑定，工具拒绝代确认，面板代理隔�
   const memory=async body=>JSON.parse(await registry.get("via_workbench_memory").execute({event:JSON.stringify(body)},exec));
   const {id,caseRevision}=await status({});
   const q={action:"memoryQuery",id,caseRevision};
-  const b=await panel(local,"home",{...data,refdes:"U2",revision:a.revision});
+  const b=await panel(local,"home",{...data,name:"示例 U2",refdes:"U2",revision:a.revision});
   assert.deepEqual((await memory(q)).checks,["补证据"]);
   assert.equal((await local.summary()).id,b.task.id);
   await assert.rejects(memory({...q,id:b.task.id}),/原任务/);

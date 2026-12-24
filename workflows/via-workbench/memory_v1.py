@@ -17,6 +17,7 @@ from evidence import require
 import scoring
 import opt_curves
 import round_curves
+import tdr_flatness
 
 
 def digest(value):
@@ -375,6 +376,7 @@ def register(wb, t, plots, body, origin):
              submittedDb=submitted, recomputedDb=db, metricMismatch=db != submitted, grid=grid,
              verified=False, trusted=trusted, actionHash=None, parts=items, joint=len(items)>1)
     s["metricDeltaDb"] = [None if x is None else x-y for x,y in zip(db, submitted)]
+    base = a = None
     if n:
         bases = [x for x in earlier if x["version"] == r["baseVersion"]]
         base = bases[0] if len(bases) == 1 else None
@@ -401,6 +403,16 @@ def register(wb, t, plots, body, origin):
                       and verified_action(lock, s, base, sub, prev)):
                     s["location"], s["reason"] = compare(a, trial, lock["target"], response)
                     s["verified"] = s["location"]["verdict"] != "unknown"
+    # 评分已经完成。只读同版原始点，避免从展示用抽稀曲线推断局部变化。
+    if plots.get("source") == "native":
+        tdr_flatness.record(r, body, t["frozenValues"], trial, base=base, original=a, lock=lock,
+                            paired=response["mainDb"] is not None and s["reason"] != "metricMismatch")
+        judgement = (r.get("tdrFlatness") or {}).get("response")
+        if judgement:
+            judgement["canExtrapolate"] = bool(
+                judgement["code"] == "improved" and trusted and dip is False
+                and max(response["mainDb"], response["highDb"]) <= 0 and r["version"] == t["resumeVersion"])
+            response["flatness"] = judgement["code"]
     if lock:
         lock["status"] = "closed"
     request = body.get("requestId")

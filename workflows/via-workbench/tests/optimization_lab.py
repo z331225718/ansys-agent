@@ -237,7 +237,7 @@ def verify_round(wb, db, jobs, case, version, result, values):
           and receipt["createdAt"] == str(job["created_at"]), f"{label}/{version} 回执串案")
     model = geometry(label, version)
     project_dir = wb.root.parent / "projects" / label
-    source = project_dir / "R1" if version == "R1" else project_dir / "tasks" / ident / "candidates" / version
+    source = project_dir / "R1" if version == "R1" else wb.locations(db["tasks"][ident])[0] / "candidates" / version
     entry = source / f"via_{label}_{version}.aedt"
     edb = entry.with_suffix(".aedb") / "edb.def"
     check(all(json.loads(f.read_bytes()) == model for f in (entry, edb)), "合成模型与预期几何不同")

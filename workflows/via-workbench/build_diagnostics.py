@@ -16,7 +16,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 from capacity import running
-from project_paths import storage_root
+from project_paths import task_directory
 
 
 STEPS = frozenset((
@@ -142,7 +142,7 @@ def diagnose(root, ident):
         return dict(error="无法读取本机工作台，请用 --root 指定记录目录")
     result = dict(id=ident)
     try:
-        result["build"] = _batch(storage_root(root, task) / "tasks" / ident / "modeling")
+        result["build"] = _batch(task_directory(root, task) / "modeling")
     except (ValueError, OSError, RuntimeError):
         result["build"] = None
     try:

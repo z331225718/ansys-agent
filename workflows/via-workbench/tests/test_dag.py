@@ -314,6 +314,7 @@ class DagTests(unittest.TestCase):
 
     def test_early_archive_does_not_imply_required_evidence(self):
         self.reviewed()
+        self.info["name"] = "仅检查基线"
         self.do("finish", detail="停止")
         dag = self.position("archive.finish", "archived")
         self.assertEqual([n["state"] for n in dag["nodes"][2:5]], ["skipped"] * 3)

@@ -50,7 +50,9 @@ def validate(body, values, task=None, *, preview=False):
     window = _pair(body.get("routeWindowPs"), "出线段 Diff1 TDR 时间窗（ps）")
     peak = _positive(body, "routePeakOhm")
     upper = values["目标差分阻抗"] * (1 + values["TDR 允许偏差"])
-    require(window[0] < window[1] and peak > upper, f"请确认出线时间窗递增且峰值高于 {upper:g} Ω")
+    require(window[0] < window[1] and peak > values["目标差分阻抗"], "请核实出线窗与正偏差高峰")
+    if peak <= upper:
+        require(body.get("tdrFocus"), "带内补铜必须先选定出发版已定位的局部高峰")
     net = evidence(body, "groundNet", "实际参考地网络")
     route = evidence(body, "routeLayer", "出线层")
     layers = body.get("signalLayers")
@@ -72,6 +74,8 @@ def validate(body, values, task=None, *, preview=False):
     result = dict(kind="groundPatch", cause="routeReferenceLoss", routeLayer=route, groundNet=net,
                   signalLayers=layers.copy(), routeWindowPs=window, routePeakOhm=peak, perLayer=[],
                   referenceEvidence=evidence(body, "referenceEvidence", "观察端、走线投影和参考地退让依据"))
+    if body.get("tdrFocus"):
+        result["tdrFocus"] = body["tdrFocus"]
     for part in parts:
         require(isinstance(part, dict) and not forbidden.intersection(part) and "perLayer" not in part
                 and part.get("kind", "groundPatch") == "groundPatch" and part.get("groundNet", net) == net,

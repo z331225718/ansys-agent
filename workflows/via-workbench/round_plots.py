@@ -10,6 +10,7 @@ import tempfile
 from uuid import uuid4
 
 from evidence import require
+from project_paths import task_directory
 import opt_curves
 import round_curves
 
@@ -246,9 +247,57 @@ def reference_peaks(root, task, base, window=None):
     return peaks
 
 
+def _native_points(root, task, base):
+    import io
+    import memory_v1
+    plots = _read(root, task["id"], base["plotKey"], base["plotHash"])
+    require(plots["source"] == "native", "需核对原生 TDR")
+    folder = task_directory(root, task)
+    data = memory_v1.read_raw(folder, plots["tdrHash"])
+    encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    yield from round_curves._tdr_rows(io.StringIO(data.decode(encoding)))
+
+
+def restore_flatness(root, task):
+    """旧任务只从有完整原件的出发版恢复峰谷，不从缩略图推算或追补上一轮归因。"""
+    if task.get("phase") != 4 or not task.get("resumeVersion"):
+        return
+    import tdr_flatness
+    base = tdr_flatness.source(task)
+    if base.get("tdrFlatness") or not base.get("memorySample") or not base.get("verified"):
+        return
+    window = tdr_flatness.window_for({}, base)
+    if not window:
+        return
+    try:
+        v = task["frozenValues"]
+        data = tdr_flatness.analyze(list(_native_points(root, task, base)), window,
+                                    v["目标差分阻抗"], v["TDR 允许偏差"], base["version"])
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+        return
+    if data:
+        base["tdrFlatness"] = data
+
+
 def confirm_reference_peak(root, task, base, plan):
     """按提案指定的出线窗重读原生样点，不能用全图峰值摘要代替局部核对。"""
     require(base and base.get("verified") is True, "请先核实补铜出发版及其原生 TDR")
+    if base.get("tdrFlatness"):
+        profile = base["tdrFlatness"]
+        lo, hi = plan["routeWindowPs"]
+        require(profile["windowPs"][0] <= lo < hi <= profile["windowPs"][1], "出线时间窗超出观察窗")
+        points = [(x, z) for x, z in _native_points(root, task, base) if lo <= x <= hi]
+        require(len(points) >= 2, "出线时间窗内 Diff1 样点不足")
+        ps, peak = max(points, key=lambda p: p[1])
+        require(peak > profile["targetOhm"], "出线窗内没有高阻峰")
+        require(abs(plan["routePeakOhm"] - peak) <= .005, "出线高阻峰值与出发版 Diff1 曲线不符")
+        upper = profile["targetOhm"] * (1 + task["frozenValues"]["TDR 允许偏差"])
+        if peak <= upper or plan.get("tdrFocus"):
+            require(any(f["key"] == plan.get("tdrFocus") and f["feature"] == "peak"
+                        and lo <= f["timePs"] <= hi and abs(f["ohm"]-peak) <= .005
+                        for f in profile["targets"]), "请选取出发版中与出线窗一致的局部高峰")
+        plan.update(routePeakOhm=peak, routePeakPs=ps)
+        return
     peaks = reference_peaks(root, task, base, plan["routeWindowPs"])
     require(peaks, "出发版的出线时间窗内没有超上界的高阻样点")
     ps, peak = max(peaks, key=lambda point: point[1])

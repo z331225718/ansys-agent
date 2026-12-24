@@ -182,7 +182,7 @@ def run(args):
                      "result_storage.py", "queue_staging.py", "web/report.js",
                      "memory_host.py", "memory_candidates.py", "memory_v1.py",
                      "round_curves.py", "round_plots.py", "agent_run.py", "ground_patch.py", "ground_patch_edb.py",
-                     "final_report.py",
+                     "final_report.py", "tdr_flatness.py",
                      "local_solve.py", "solve_probe.py", *IMPEDANCE,
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
             require((HERE.parent / name).is_file(), f"工作台不完整，缺少 {name}")

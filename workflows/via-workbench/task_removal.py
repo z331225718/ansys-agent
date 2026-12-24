@@ -12,7 +12,7 @@ import uuid
 
 from board_jobs import _acquire
 from evidence import require
-from project_paths import storage_root
+from project_paths import storage_root, task_directory, task_folder_name
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,8 @@ def _signature(info):
 
 def bind(task, directory):
     """新任务创建时绑定目录本身，避免同名目录被删除重建后误清理。"""
-    require(directory.name == _id(task["id"]) and directory.parent.name == "tasks", "任务目录与记录不匹配")
+    _id(task["id"])
+    require(directory.name == task_folder_name(task) and directory.parent.name == "tasks", "任务目录与记录不匹配")
     try:
         identity = _identity(directory)
     except (OSError, RuntimeError) as exc:
@@ -128,7 +129,8 @@ def _exclusive(root, db, task, folder):
     for key, other in db["tasks"].items():
         if key == task["id"]:
             continue
-        sibling = Path(other.get("projectPath") or root) / "tasks" / _id(key)
+        require(_id(key) == other["id"], "关联任务编号不匹配")
+        sibling = Path(other.get("projectPath") or root) / "tasks" / task_folder_name(other)
         require(not _references(folder, sibling, sibling)
                 and not any(_references(folder, p, sibling) for p in _paths(other)),
                 "另一个任务仍引用此目录中的文件，请保留任务文件")
@@ -153,7 +155,7 @@ def _legacy_owner(task, entries, folder):
 
 
 def _stage(root, db, task):
-    folder = storage_root(root, task) / "tasks" / _id(task["id"])
+    folder = task_directory(root, task)
     require(folder.is_dir(), "专属任务目录不可用，请检查项目磁盘或仅删除记录")
     parent_id = _identity(folder.parent)
     identity = _identity(folder)
@@ -198,13 +200,13 @@ def check_idle(task):
 def check_build_lock(root, task):
     from fast_model import progress
 
-    key = _id(task["id"])
+    _id(task["id"])
     try:
-        base = storage_root(root, task)
+        folder = task_directory(root, task)
     except (ValueError, OSError, RuntimeError):
         # 离线旧项目允许删除记录，禁止回退到默认目录探测或清理同名文件。
         return
-    require(not progress(base / "tasks" / key), "正在建模，请等待建模结束")
+    require(not progress(folder), "正在建模，请等待建模结束")
 
 
 def remove(root, db, task, body):

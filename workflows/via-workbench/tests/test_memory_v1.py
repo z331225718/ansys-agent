@@ -257,7 +257,8 @@ class Integration(unittest.TestCase):
         self.folder = self.wb.locations(t)[0]
         self.base = m.sample(t,t["rounds"][0])
         self.target = dict(target(),targetOhm=t["frozenValues"]["目标差分阻抗"])
-        self.p = p = dict(candidate(),shape=t["frozenValues"]["开窗形状"])
+        # 40 ps 是高峰，这组联测按收窗 8→7 mil 压峰。
+        self.p = p = dict(candidate(end=7),shape=t["frozenValues"]["开窗形状"])
         self.snap = dict(scope=m.scope(t), version=t["resumeVersion"], frozenHash=t["frozenHash"],
             entryHash=t["rounds"][0]["entryHash"], dependencies={}, topology="a"*64,
             grid=self.base["grid"], layers=["L2"], conditions=dict(setup="S",excitation="D",
@@ -286,7 +287,7 @@ class Integration(unittest.TestCase):
         for before in (-1, 0, 8):
             t, snap = deepcopy(self.t), deepcopy(self.snap)
             t["frozenValues"].update({"调整 NFP": "是", "NFP 最大直径": 12})
-            p = dict(self.p, kind="nfp", role="barrel", beforeMil=before, padDiameterMil=7,
+            p = dict(self.p, kind="nfp", role="barrel", beforeMil=before, afterMil=9, padDiameterMil=7,
                      operation="resize" if before else "add")
             part, = c.parts(p)
             key = c.action([part], ["L2"])
@@ -363,7 +364,7 @@ class Integration(unittest.TestCase):
                 self.assertEqual(m.active(t)["plannedHash"], keys[0])
 
     def test_decimal_snapshot_query_and_plan(self):
-        p = dict(self.p, kind="nfp", role="barrel", beforeMil=0, padDiameterMil=7, operation="add")
+        p = dict(self.p, kind="nfp", role="barrel", beforeMil=0, afterMil=9, padDiameterMil=7, operation="add")
         part, = c.parts(p)
         key = c.action([part], ["L2"])
         for change, ok in ((dict(padDiameterMm="0.1778"), True), (dict(padDiameterMm=.1778), True),
@@ -389,7 +390,7 @@ class Integration(unittest.TestCase):
                     self.assertNotIn("plannedHash", m.active(t))
 
     def test_decimal_clearance(self):
-        nfp = dict(self.p, kind="nfp", role="barrel", beforeMil=0, padDiameterMil=7, operation="add")
+        nfp = dict(self.p, kind="nfp", role="barrel", beforeMil=0, afterMil=9, padDiameterMil=7, operation="add")
         anti = dict(self.p, unit="mm", beforeMil=.20, afterMil=.25, limitMil=.30, gapMil=.11)
         for p, distance, ok in ((nfp, "0.1016", True), (nfp, "0.101599", False),
                                 (anti, "0.11", True), (anti, "0.109999", False)):
@@ -451,7 +452,9 @@ class Integration(unittest.TestCase):
         self.wb.write(db)
         with self.assertRaises(ValueError):
             self.h.trial("wrong", lockId="another")
-        self.h.trial()
+        with self.assertRaisesRegex(ValueError,"锁定的峰谷方向"):
+            self.h.trial("expansion")
+        self.h.trial(afterMil=7)
         self.h.dispatch()
         b, folder = self.data(109,1.05)
         if edge:
@@ -522,14 +525,17 @@ class Integration(unittest.TestCase):
                 response=dict(dip=False,mainDb=-1,highDb=0,stable=True,
                               errorBeforeOhm=6,errorAfterOhm=6-sign*3))
         def query(signs):
-            rows = [dict(key=str(x),parts=[dict(self.p,afterMil=x)]) for x in (7,9)]
+            rows = [dict(key=str(x),parts=[dict(self.p,afterMil=x)]) for x in (9,7)]
             for row in rows:
                 key = c.action(c.parts(dict(perLayer=row["parts"])),snap["layers"])
                 snap["geometry"]["L2"]["clearances"][key] = ".11"
             with patch.object(c,"evidence",return_value=signs):
                 return c.query(t,7,self.ctx,self.target,snap,rows,self.folder)
-        self.assertEqual(query([evidence(1)])["ranked"],["9","7"])
-        self.assertEqual(query([evidence(-1)])["ranked"],["7","9"])
+        self.assertEqual(query([evidence(1)])["ranked"],["7","9"])
+        self.assertEqual(query([evidence(-1)])["ranked"],["9","7"])
+        tradeoff = evidence(1)
+        tradeoff["response"]["flatness"] = "tradeoff"
+        self.assertEqual(query([tradeoff])["matches"][0]["reason"], "flatness")
         self.assertIn("核查相反响应",query([evidence(1),evidence(-1)])["checks"])
         self.assertIn("重新定位峰谷",query([evidence(1,"miss")])["checks"])
         self.assertEqual(query([dict(evidence(1),baseHash="f"*64)])["matches"],[])
@@ -537,7 +543,7 @@ class Integration(unittest.TestCase):
         self.assertFalse(query([evidence(1)])["ranked"])
 
     def test_interrupt_before_and_after_commit(self):
-        self.h.trial()
+        self.h.trial(afterMil=7)
         self.h.dispatch()
         b,_ = self.data(109,1.05)
         with patch.object(self.wb,"_save_records",side_effect=OSError("A")), self.assertRaises(OSError):
@@ -619,6 +625,7 @@ class Integration(unittest.TestCase):
         del t["memoryV1"]
         for row in (t["rounds"][0],t["best"]):
             del row["memorySample"],row["memoryDigest"]
+            row.pop("tdrFlatness", None)
         self.wb.write(db)
         self.h.trial()
         self.h.dispatch()
@@ -628,7 +635,7 @@ class Integration(unittest.TestCase):
         s = m.sample(t,t["rounds"][-1])
         self.assertEqual(s["coverage"],"legacyGap")
         self.assertIsNone(s["raw"]["baseTdr"])
-        self.h.trial("R3")
+        self.h.trial("R3",beforeMil=9,afterMil=8)
         self.h.dispatch()
         self.record(104,.9)
         t = self.task()

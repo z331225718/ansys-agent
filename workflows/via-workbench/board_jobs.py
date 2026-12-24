@@ -19,7 +19,7 @@ import uuid
 
 from evidence import require, text
 from boards import check_width, cut_target
-from project_paths import resolve_project, storage_available, storage_root
+from project_paths import resolve_project, storage_available, storage_root, task_folder_name
 
 
 CHUNK = 3 * 1024 * 1024
@@ -47,8 +47,8 @@ def _route(root, key):
     return _local(root, "upload-routes", _id(key) + ".json")
 
 
-def _cut(root, key, job):
-    return _local(root, "tasks", _id(key), "cuts", _id(job))
+def _cut(root, task, job):
+    return _local(root, "tasks", task_folder_name(task), "cuts", _id(job))
 
 
 def _write(path, value):
@@ -194,7 +194,7 @@ def _start_cut(root, db, board, body):
                    importId=board["jobId"], aedbSha256=board["aedbSha256"])
     cut = dict(status="running", verified=False, evidence="", aedb="", bbox=target["bbox"], boardId=board["id"],
                traceWidthMm=target.get("traceWidthMm", ""))
-    _start(_cut(project_root, tid, uuid.uuid4().hex[:16]), request, cut)
+    _start(_cut(project_root, task, uuid.uuid4().hex[:16]), request, cut)
     if old:
         task.setdefault("cutHistory", []).append(old)
     task["cut"] = cut
@@ -242,7 +242,7 @@ def load_index(root: Path, board: dict) -> dict:
 def cut_request(root: Path, task: dict) -> dict:
     """从该任务的当前裁剪作业中回读发起时的目标，不接受客户端指定的文件名。"""
     try:
-        job = _cut(storage_root(root, task), task["id"], task["cut"]["jobId"])
+        job = _cut(storage_root(root, task), task, task["cut"]["jobId"])
         request = json.loads(_local(job, "request.json").read_bytes())
         require(isinstance(request, dict) and request.get("kind") == "cut", "裁剪作业请求无效")
         return request
@@ -377,7 +377,7 @@ def _worker(job):
 def _poll(root, record, task=None):
     try:
         root = storage_root(root, task if task is not None else record)
-        job = (_cut(root, task["id"], record["jobId"]) if task is not None
+        job = (_cut(root, task, record["jobId"]) if task is not None
                else _local(_board(root, record["id"]), _id(record["jobId"])))
         with _local(job, "lease").open("a+b") as lease:
             try:
@@ -421,7 +421,7 @@ def _preview_digest(path, fingerprint):
 def check_copy(root, task, *, reviewing=False):
     cut = task["cut"]
     try:
-        model = _aedb(_cut(storage_root(root, task), task["id"], cut["jobId"]), cut["aedb"])
+        model = _aedb(_cut(storage_root(root, task), task, cut["jobId"]), cut["aedb"])
         path = model / "edb.def"
         if reviewing:
             digest = _sha(path)

@@ -93,61 +93,62 @@ class WorkflowTests(unittest.TestCase):
             self.act(action, **fields)
         self.assertEqual(self.wb.read(), before, "被拒绝的操作不应修改任务或修订号")
 
-    def test_task_name_create_rename_reset_and_legacy_views(self):
+    def test_named_task_directory_and_older_id_directory_are_stable(self):
         fields = self.info.copy()
         fields.pop("name")
-        default = self.act("new", **fields)
-        self.assertEqual(default["name"], "TX_P · U1")
+        self.reject("new", **fields)
+        self.reject("new", **fields, reviewed=True)
         old = self.act("new", **fields, name="  近端 L7  ")
         self.assertEqual(old["name"], "近端 L7")
+        directory = Path(fields["projectPath"]) / "tasks" / "近端 L7"
+        self.assertTrue((directory / "modeling").is_dir())
+        self.assertEqual(self.wb.locations(old)[0], directory)
+        self.reject("renameTask", name="另一个名字",nameVersion=0)
+        self.reject("new", **fields, name="近端 l7")
         db = self.wb.read()
-        for task in db["tasks"].values():
-            task.pop("systemName", None)
-            task.pop("nameVersion", None)
-        db["tasks"][default["id"]].pop("name")
+        legacy = db["tasks"][old["id"]]
+        legacy.pop("taskFolder")
+        legacy.pop("name")
+        legacy.pop("nameVersion")
+        legacy.pop("systemName")
+        legacy.pop("directoryIdentity")
+        prev = directory.parent / old["id"]
+        prev.mkdir()
         self.wb.file.write_text(json.dumps(db), encoding="utf-8")
+        state = workflow.Workbench(self.wb.root).state()
+        self.assertEqual(Path(state["task"]["directory"]),prev)
+        for rows in ([state["task"]],state["tasks"],state["cases"]):
+            self.assertEqual(rows[0]["name"], "TX_P · U1")
+        self.reject("renameTask", name="遗留任务改名", nameVersion=0)
 
-        def check_views(name, version):
-            state = workflow.Workbench(self.wb.root).state()
-            for rows in ([state["task"]], state["tasks"], state["cases"]):
-                row = next(r for r in rows if r["id"] == old["id"])
-                self.assertEqual((row["name"], row["systemName"], row["nameVersion"]), (name, "TX_P · U1", version))
-            self.assertEqual(next(r for r in state["cases"] if r["id"] == default["id"])["name"], "TX_P · U1")
-
-        check_views("近端 L7", 0)
-        self.act("renameTask", nameVersion=0, name="  差分通道 A  ")
-        check_views("差分通道 A", 1)
-        self.act("renameTask", nameVersion=1, name="   ")
-        check_views("TX_P · U1", 2)
-
-    def test_rename_rejects_invalid_or_stale_requests_without_overwriting(self):
-        self.act("new", **self.info)
-        self.reject("renameTask", nameVersion=0)
-        self.reject("renameTask", name="缺少版本")
-        for name in (None, True, "分\n行", "控制\x00字符", "多" * 2001):
-            with self.subTest(name=repr(name)[:12]):
-                self.reject("renameTask", nameVersion=0, name=name)
+    def test_directory_name_validation_and_no_adoption(self):
+        for name in (None, True, "", "  ", "\t", "分\n行", "控制\x00字符", "多"*256,
+                     "a/b", "a\\b", "/绝对路径", "..", ".", "C:unsafe", "NUL.txt", "com1", "x.", "a*b",
+                     "x|y", "a?b", 'a"b', ".remove-1", "..\\other", "x.aedb"):
+            with self.subTest(name=repr(name)[:15]):
                 self.reject("new", **dict(self.info, name=name))
-        self.act("renameTask", nameVersion=0, name="名" * 2000)
-        for change in (dict(id="不存在"), dict(nameVersion=0), dict(nameVersion=True), dict(revision=-1)):
-            self.reject("renameTask", name="过期", **{"nameVersion": 1, **change})
-
-    def test_rename_archived_and_claimed_tasks_only_changes_their_names(self):
+        folder = Path(self.info["projectPath"]) / "tasks" / "已占用"
+        folder.mkdir(parents=True)
+        (folder / "existing.txt").write_text("keep")
+        self.reject("new", **dict(self.info, name=folder.name))
+        self.assertEqual([p.name for p in folder.iterdir()], ["existing.txt"])
+        self.assertEqual((folder / "existing.txt").read_text(), "keep")
         self.act("new", **self.info)
+        self.reject("new", **self.info)
+        other = dict(self.info, project="其他项目", projectPath=str(self.root / "项目 B"))
+        t = self.act("new", **other)
+        self.assertEqual(self.wb.locations(t)[0], Path(other["projectPath"]) / "tasks" / self.info["name"])
+
+    def test_cannot_rename_archived_and_claimed_tasks(self):
+        self.act("new", **dict(self.info, name="历史对照"))
         archived = self.act("finish", detail="归档测试")["id"]
         active = self.reviewed()["id"]
         self.freeze()
         self.submit("R1")
         self.act("caseClaim", caseId=active, revision=self.wb.read()["caseVersions"][active],
                  owner="子会话", claimKey="a" * 64)
-        expected = self.wb.read()
-        for ident, title in ((archived, "历史对照"), (active, "在途基线")):
-            state = self.wb.act(dict(action="renameTask", id=ident, revision=expected["revision"],
-                                     nameVersion=0, name=title))
-            self.assertEqual(state["task"]["id"], active)
-            self.assertEqual(next(r for r in state["cases"] if r["id"] == ident)["name"], title)
-            expected["tasks"][ident].update(name=title, nameVersion=1)
-            self.assertEqual(self.wb.read(), expected)
+        for ident in (archived,active):
+            self.reject("renameTask",id=ident,nameVersion=0,name="改名")
 
     def approve(self, **changes):
         task = self.task
@@ -233,7 +234,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_new_task_revision_and_selection(self):
         self.reject("new", **dict(self.info, n=self.info["p"]))
-        first = self.act("new", **self.info, verified=True, sha256={"ignored": "hash"})
+        first = self.act("new", **dict(self.info, name="新建工程"), verified=True, sha256={"ignored": "hash"})
         self.assertEqual(first["phase"], 0)
         self.assertNotIn("sha256", first)
         for invalid in (0, True, 1.0, "1", None):
@@ -279,7 +280,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_review_import_and_manual_handoff(self):
         self.reject("new", **dict(self.info, projectPath=""), reviewed=True)
-        task = self.act("new", **self.info, reviewed=True)
+        task = self.act("new", **dict(self.info, name="初次签收"), reviewed=True)
         self.assertEqual(task["signed"], "R1")
         self.assertTrue((Path(task["directory"]) / "modeling").is_dir())
         self.reject("new", **dict(self.info, version=""), reviewed=True, evidence="已审模")
@@ -874,6 +875,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((intent["number"], self.task["used"]), (1, 0))
         self.act("manual", detail="核对外部状态")
         self.reject("abort", detail="手动接手不得代替取消", notSubmitted=True)
+        self.info["name"] = "另一个任务"
         self.reviewed()
         self.act("select", id=old["id"])
         self.act("resume", detail="核实未派发")

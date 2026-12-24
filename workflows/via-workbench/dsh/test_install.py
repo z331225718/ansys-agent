@@ -41,7 +41,7 @@ class InstallationTests(unittest.TestCase):
                      "result_storage.py", "queue_staging.py", "web/report.js",
                      "memory_host.py", "memory_candidates.py", "memory_v1.py",
                      "round_curves.py", "round_plots.py", "agent_run.py", "ground_patch.py", "ground_patch_edb.py",
-                     "final_report.py",
+                     "final_report.py", "tdr_flatness.py",
                      "local_solve.py", "solve_probe.py", *install.IMPEDANCE,
                      "queue_config.py", "queue_vault.py", "queue_runner.py", "web/queue-settings.js", "web/queue-settings.css"):
             asset = self.source.parent / name

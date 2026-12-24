@@ -76,32 +76,32 @@ class BoardTests(unittest.TestCase):
             self.do(action, **params)
         self.assertEqual(self.wb.read(), old)
 
-    def test_reselect_target_updates_system_name_and_protects_concurrent_rename(self):
-        task = self.target(name="  近端  ")
-        self.assertEqual((task["name"], task["systemName"], task["nameVersion"]), ("近端", "TX_P · U1", 0))
-        self.do("renameTask", nameVersion=0, name="接收通道")
+    def test_edit_target_cannot_change_task_or_directory(self):
+        task = self.target(name="  近端 L7  ")
+        folder = Path(task["directory"])
+        self.assertEqual(folder.name, "近端 L7")
+        self.reject("renameTask", nameVersion=0, name="接收通道")
         rx = dict(self.fields, p="RX_P", n="RX_N", pPin="B1", nPin="B2")
-        self.reject("editTarget", **rx, nameVersion=0)
         self.reject("editTarget", **rx)
+        self.reject("editTarget", **dict(rx, name=""))
         rx.pop("name")
-        changed = self.do("editTarget", **rx, nameVersion=1)["task"]
-        self.assertEqual((changed["name"], changed["systemName"]), ("接收通道", "RX_P · U1"))
-        reset = self.do("renameTask", nameVersion=changed["nameVersion"], name="")["task"]
-        self.assertEqual(reset["name"], "RX_P · U1")
+        changed = self.do("editTarget", **rx)["task"]
+        self.assertEqual((changed["name"], changed["systemName"]), ("近端 L7", "RX_P · U1"))
+        self.assertEqual(Path(changed["directory"]), folder)
+        self.assertEqual(changed["id"],task["id"])
 
-    def test_unnamed_target_follows_new_device_on_reselection(self):
+    def test_unnamed_target_rejected_and_board_names_unique_within_project(self):
         fields = self.fields.copy()
         fields.pop("name")
-        self.assertEqual(self.do("boardTarget", **fields)["task"]["name"], "TX_P · U1")
-        fields.update(refdes="J1", pPin="1", nPin="2", bbox=[60, 60, 80, 80])
-        updated = self.do("editTarget", **fields)["task"]
-        self.assertEqual((updated["name"], updated["systemName"]), ("TX_P · J1", "TX_P · J1"))
+        self.reject("boardTarget", **fields)
+        self.reject("boardTarget", **fields, name="   ")
+        self.target(name="TX 近端")
+        self.reject("boardTarget", **fields, name="tx 近端")
 
-    def test_rename_during_cut_keeps_result_bound_to_original_task(self):
-        task = self.target(name=" ")
-        self.assertEqual(task["name"], "TX_P · U1")
+    def test_cannot_rename_during_cut(self):
+        task = self.target(name="近端裁剪")
         job = self.start_cut()
-        self.do("renameTask", nameVersion=0, name="近端裁剪")
+        self.reject("renameTask", nameVersion=0, name="另一个目标")
         local = self.complete_cut(job)
         state = self.wb.state()
         self.assert_stackup(state, local)
@@ -121,7 +121,7 @@ class BoardTests(unittest.TestCase):
         self.assertTrue(project.is_dir())
         self.assertEqual(task["project"], self.project["project"])
         self.assertEqual(task["projectPath"], str(project))
-        self.assertEqual(Path(task["directory"]), project / "tasks" / task["id"])
+        self.assertEqual(Path(task["directory"]), project / "tasks" / task["name"])
         self.reject("boardBegin", project="合成", projectPath=str(project.parent / "其他"),
                     name="B", filename="sample.brd", size=4)
         self.reject("new", **self.fields, project="不同项目", projectPath=str(project))
@@ -146,9 +146,9 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(self.wb.state()["board"]["status"], "ready")
         task = self.target()
         self.assertEqual(task["projectPath"], str(project))
-        self.assertEqual(Path(task["directory"]), project / "tasks" / task["id"])
+        self.assertEqual(Path(task["directory"]), project / "tasks" / task["name"])
         local = self.complete_cut(self.start_cut())
-        self.assertTrue(local.is_relative_to(project / "tasks" / task["id"] / "cuts"))
+        self.assertTrue(local.is_relative_to(project / "tasks" / task["name"] / "cuts"))
         self.assert_stackup(workflow.Workbench(self.root).state(), local)
 
     def test_queries_are_read_only_scoped_and_compact(self):
@@ -193,7 +193,7 @@ class BoardTests(unittest.TestCase):
         self.do("boardBox", bbox=[1, 1, 7, 7])
         self.do("boardOpen", boardId="rev2")
         self.reject("step", id=rx["id"], detail="切换后拒绝旧任务")
-        newer = self.target()
+        newer = self.target(name="新版近端")
         self.assertNotEqual(newer["sourceSha256"], near["sourceSha256"])
         self.wb = workflow.Workbench(self.root)
         self.assertEqual(self.do("select", id=far["id"])["task"], far)
@@ -305,7 +305,7 @@ class BoardTests(unittest.TestCase):
         first = self.target()
         job = self.start_cut()
         self.do("boardOpen", boardId="rev2")
-        second = self.target()
+        second = self.target(name="新版近端")
         other_job = self.start_cut()
         local = self.complete_cut(job)
         other = self.complete_cut(other_job)
@@ -569,7 +569,7 @@ class BoardTests(unittest.TestCase):
                          model="legacy.aedt", version="R1", evidence="已审模")
         db = self.wb.read()
         del db["boards"], db["boardId"]
-        for key in ("projectPath", "project"):
+        for key in ("projectPath", "project", "taskFolder"):
             del db["tasks"][legacy["task"]["id"]][key]
         self.wb.write(db)
         self.wb = workflow.Workbench(self.root)

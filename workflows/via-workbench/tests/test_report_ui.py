@@ -387,7 +387,7 @@ setImmediate(async()=>{
   await context.click('final-report');
   assert.match(element('#toast').textContent,/归档任务/);
   vm.runInNewContext('t={...saved,phase:5}',context);
-  assert.match(vm.runInNewContext("db.dag={current:'archive'}; nextAction()",context),/导出 Final 报告（HTML）/);
+  assert.match(vm.runInNewContext("db.dag={current:'archive'}; nextAction()",context),/导出单页报告（HTML）/);
   let available=false;
   context.fetch=async(path,opts)=>{
     assert.equal(path,'api/final-report');
@@ -400,7 +400,23 @@ setImmediate(async()=>{
   assert.match(element('#toast').textContent,/找不到这个任务/);
   assert.equal(downloads.length,count);
   available=true;
+  const download=context.fetch;
+  let prepared=false;
+  vm.runInNewContext("t={...t,best:{...t.best,entryHash:{}}}",context);
+  context.fetch=async(path,opts)=>{
+    if(path==='api/action'){
+      const body=JSON.parse(opts.body);
+      assert.equal(body.action,'antipadPreview');
+      assert.equal(body.id,'case-A');
+      assert.equal(body.finalReport,true);
+      prepared=true;
+      return {ok:true,json:async()=>({id:body.id,state:'ready'})}
+    }
+    assert.ok(prepared);
+    return download(path,opts)
+  };
   await context.click('final-report');
+  assert.ok(prepared);
   assert.equal(downloads.at(-1)[0],'via-final-case-A.html');
   assert.equal(await downloads.at(-1)[1].text(),'Final R5');
   assert.equal(vm.runInNewContext('busy',context),false);

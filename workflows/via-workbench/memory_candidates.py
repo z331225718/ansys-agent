@@ -319,6 +319,9 @@ def query(t, revision, ctx, target, snap, candidates, folder, *, offline=False):
                 if delta > 0 or max(r["mainDb"], r["highDb"]) > 0:
                     votes.add(-1)
                     match("worse")
+                elif r.get("flatness") not in (None, "improved"):
+                    out["checks"].append("复核目标峰谷和整窗起伏，勿直接加量")
+                    match("flatness")
                 elif delta < 0 and r["dip"] is False and r["stable"]:
                     votes.add(1)
                     match("improved")

@@ -53,7 +53,7 @@ def replay():
                 score(before, {"one":None})
                 assert not before["matches"] and before["ranked"] == ["one"]
                 lock = h.post(dict(q, action="memoryLock", ctx=before["ctx"], requestId="plan", key="one"))
-                x.h.trial(lockId=lock["lockId"])
+                x.h.trial(lockId=lock["lockId"], afterMil=7)
                 x.h.dispatch()
                 peak, scale = {"worse":(109,1.05),"miss":(106,1.05),"improved":(103,.95)}[scenario]
                 body, folder = x.data(peak,scale)
@@ -67,12 +67,12 @@ def replay():
                 # Freeze actual resume identity, then generate the next candidate set.
                 row, = [r for r in t["rounds"] if r["version"] == t["resumeVersion"]]
                 x.base = m.sample(t,row)
-                start = 9 if scenario=="improved" else 8
-                assert row["number"] == int(start==9)
+                start = 7 if scenario=="improved" else 8
+                assert row["number"] == int(start==7)
                 x.snap.update(version=row["version"],entryHash=row["entryHash"],grid=x.base["grid"])
                 g = x.snap["geometry"]["L2"]
                 g.update(beforeMm=c.mm(start,"mil"),clearances={})
-                choices = [9,10,7] if scenario=="worse" else [10,7]
+                choices = [7,6,9] if scenario=="worse" else [6,9]
                 rows = []
                 for end in choices:
                     p = dict(x.p,beforeMil=start,afterMil=end)
@@ -82,25 +82,25 @@ def replay():
                         g["clearances"][sig] = ".11"
                 q.update(caseRevision=http.cases.version(h.wb.read(),h.ident), candidates=rows)
                 result = h.post(q)
-                # Independent synthetic oracle: 8->9 already dispatched, +3 at 50 ps
-                # missed by 10 ps; 106->103 with smaller S amplitudes supports growth.
+                # Independent synthetic oracle: 8->7 already dispatched, +3 at 50 ps
+                # missed by 10 ps; 106->103 with smaller S amplitudes supports shrinking.
                 # Separate synthetic validation traces, never sent to inspect or register.
-                control = f.curve(103 if start==9 else 106)
+                control = f.curve(103 if start==7 else 106)
                 measured = f.curve({"worse":110,"miss":106,"improved":101}[scenario])
                 if scenario=="miss":
                     measured[50][1] += 4
                 anchor = max(range(len(control)),key=lambda i:abs(control[i][1]-measured[i][1]))
                 label = ("miss" if abs(anchor-40)>6 else
                          "support" if measured[40][1]<control[40][1] else "neutral")
-                labels = {"10":label,"7":None}
+                labels = {"6":label,"9":None}
                 if scenario=="worse":
                     sub = t["rounds"][-1]["submission"]
                     assert sub["baseVersion"]==row["version"] and sub["queueReportHash"]
-                    assert (sub["adjustment"]["beforeMil"],sub["adjustment"]["afterMil"])==(8,9)
-                    labels["9"]="duplicate"
+                    assert (sub["adjustment"]["beforeMil"],sub["adjustment"]["afterMil"])==(8,7)
+                    labels["7"]="duplicate"
                 score(result, labels)
                 if scenario=="worse":
-                    assert result["ranked"]==["7","10"]
+                    assert result["ranked"]==["9","6"]
                 if scenario=="improved":
                     assert result["estimateMm"] is None
                 if scenario=="miss":

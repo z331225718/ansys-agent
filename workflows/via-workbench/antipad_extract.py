@@ -274,7 +274,27 @@ def _bbox_intersects(a, b) -> bool:
     return a[0] <= b[2] and a[2] >= b[0] and a[1] <= b[3] and a[3] >= b[1]
 
 
-def build_layers(raw: dict, p_net: str, n_net: str, *, route: str = "") -> list[dict]:
+def _nfp_diameter(via, layer, k, route_idx, raw, vias):
+    """只认孤立内层圆盘。端点、出线、同网铜及叠孔连接都不能据 pad 外径推断为 NFP。"""
+    if (not via["lo"] < k < via["hi"] or k == route_idx
+            or "signalCopper" not in raw or layer in raw["signalCopper"].get(via["net"], [])
+            or any(v is not via and v["net"] == via["net"] and v["lo"] <= k <= v["hi"]
+                   and math.dist(v["xy"], via["xy"]) < 1e-6 for v in vias)):
+        return None
+    pads = raw["pads"].get(via["pad"], {}).get("pads", {})
+    info = _lookup_pad_layer(pads, layer, raw["layers"])
+    if not info:
+        return None
+    if info[0] == 0 or str(info[0]).lower() == "nogeometry":
+        return 0
+    if info[0] == 1 or str(info[0]).lower() == "circle":
+        diameter = 2 * _pad_radius_mil(info)
+        if diameter > 2 * via["drillR"]:
+            return round(diameter, 6)
+    return None
+
+
+def build_layers(raw: dict, p_net: str, n_net: str, *, route: str = "", final=False) -> list[dict]:
     """将从 AEDB 提取的原始几何字典转为工作台反焊盘预览图层列表（mil）。"""
     signal_layers = [s for s in (raw.get("layers") or []) if isinstance(s, str) and s.strip()]
     if not signal_layers or not p_net or not n_net or p_net == n_net:
@@ -463,10 +483,10 @@ def build_layers(raw: dict, p_net: str, n_net: str, *, route: str = "") -> list[
                     enclosing_ids.add(id(v))
                     break
 
-        if not enclosing_ids and not has_plane_cover:
+        if not final and not enclosing_ids and not has_plane_cover:
             continue
         # 若没有背钻信息且明确有出线层，且超过出线层下方 1 层且没有显式避空，跳过。
-        if (route_idx is not None and k > route_idx + 1 and not enclosing_ids
+        if (not final and route_idx is not None and k > route_idx + 1 and not enclosing_ids
                 and all(v["active_hi"] == v["hi"] for v in p_here + n_here)):
             continue
 
@@ -496,19 +516,23 @@ def build_layers(raw: dict, p_net: str, n_net: str, *, route: str = "") -> list[
             else:
                 # 尝试隐式 padstack antipad
                 ap_vals = []
-                for sv in (pv, nv):
+                for sv, center in ((pv, pm), (nv, nm)):
                     pdef = pad_defs.get(sv["pad"]) or {}
                     ap = _lookup_pad_layer(pdef.get("antipads") or {}, lname, signal_layers)
                     rv = _pad_radius_mil(ap)
                     if rv > 0:
                         ap_vals.append(rv)
+                        if final and (ap[0] == 1 or str(ap[0]).lower() == "circle"):
+                            synth_voids.append(dict(id=f"ap-{sv['id']}", net="GND",
+                                                    points=_circle_points(*center, rv)))
                 if ap_vals:
                     r_cur = round(min(ap_vals), 4)
+                if ap_vals and not final:
                     synth_voids.append(dict(id=f"ap-{pv['id']}", net="GND",
                                             points=_circle_points(pm[0], pm[1], r_cur)))
                     synth_voids.append(dict(id=f"ap-{nv['id']}", net="GND",
                                             points=_circle_points(nm[0], nm[1], r_cur)))
-            if not r_cur or r_cur <= 0:
+            if not final and (not r_cur or r_cur <= 0):
                 continue
 
             # 2. 相切上限与限制物
@@ -559,7 +583,7 @@ def build_layers(raw: dict, p_net: str, n_net: str, *, route: str = "") -> list[
                 hits.sort(key=lambda item: abs(item["hit"][1] - (pm[1] + nm[1]) / 2.0), reverse=True)
                 hit0, obs0 = hits[0]["hit"], hits[0]["obstacle"]
             else:
-                cap = round(max(r_cur, 20.0), 4)
+                cap = round(max(r_cur or 0, 20.0), 4)
                 hits, hit0, obs0 = [], None, "裁剪边界内无邻近障碍"
 
             span_len = span[1] - span[0]
@@ -572,10 +596,15 @@ def build_layers(raw: dict, p_net: str, n_net: str, *, route: str = "") -> list[
             else:
                 alabel = "深孔"
 
-            axes_out.append(dict(
-                label=alabel, p=pm, n=nm, r=r_cur, cap=cap,
-                hits=hits, hit=hit0, obstacle=obs0,
-            ))
+            axis = dict(label=alabel, p=pm, n=nm, r=r_cur, cap=cap,
+                        hits=hits, hit=hit0, obstacle=obs0)
+            if final:
+                ds = [_nfp_diameter(v, lname, k, route_idx, raw, vias) for v in (pv, nv)]
+                if ds[0] == ds[1]:
+                    axis["nfpMil"] = ds[0]
+                else:
+                    axis["nfpPairMil"] = ds
+            axes_out.append(axis)
 
         if not axes_out:
             continue
@@ -583,14 +612,13 @@ def build_layers(raw: dict, p_net: str, n_net: str, *, route: str = "") -> list[
         # 仅保留本层包住孔组的避空（及合成隐式避空）用于反焊盘轮廓渲染。
         display_voids = [dict(id=v["id"], net=v["net"], points=v["points"])
                          for v in voids_raw if id(v) in enclosing_ids]
-        if not display_voids:
-            display_voids = synth_voids
+        if not display_voids or final:
+            display_voids.extend(synth_voids)
 
         result.append(dict(
             name=lname, originMm=[ox, oy],
             axes=axes_out,
-            pads=[{k2: pad[k2] for k2 in ("x", "y", "r", "drillR", "id", "net", "sig")}
-                  for pad in pads_map.values()],
+            pads=list(pads_map.values()),
             paths=[dict(id=p["id"], net=p["net"], points=p["points"]) for p in paths_raw],
             voids=display_voids,
         ))
@@ -635,7 +663,7 @@ def _extract_raw_from_aedb(aedb_dir: Path, p_net: str, n_net: str) -> dict:
                 antipads={k: padinfo(p) for k, p in (defn.antipad_by_layer or {}).items()},
             )
 
-        out = dict(layers=signal_layers, pads={}, via=[], geometry=[])
+        out = dict(layers=signal_layers, pads={}, via=[], geometry=[], signalCopper={})
         target_pts = []
         for raw in db.active_layout.PadstackInstances:
             ok, xy, _rot = raw.GetPositionAndRotationValue()
@@ -693,6 +721,10 @@ def _extract_raw_from_aedb(aedb_dir: Path, p_net: str, n_net: str) -> dict:
             kind = str(prim.GetPrimitiveType())
             is_path = kind.lower() == "path"
             net = prim.GetNet().GetName()
+            if net in targets:
+                copper = out["signalCopper"].setdefault(net, [])
+                if lname not in copper:
+                    copper.append(lname)
             arcs = ([[pt_mm(a.Start), pt_mm(a.End), float(a.Height) * 1000.0] for a in pd.GetArcData()]
                     if is_path else [])
             voids = []
@@ -745,13 +777,14 @@ def _cache_dir(root: Path) -> Path:
     return folder
 
 
-def _read_disk(root: Path, key: str) -> list[dict] | None:
+def _read_disk(root: Path, key: str, *, expected=None) -> list[dict] | None:
     path = Path(root) / "antipad-layers" / f"{key}.json"
     if not path.is_file():
         return None
     try:
         data = json.loads(path.read_bytes())
-        if isinstance(data, dict) and isinstance(data.get("layers"), list):
+        if (isinstance(data, dict) and isinstance(data.get("layers"), list)
+                and (expected is None or data.get("edbSha256") == expected)):
             return data["layers"]
     except (OSError, ValueError, TypeError):
         return None
@@ -793,10 +826,10 @@ def cached_layers(root: Path, task: dict | None) -> list[dict] | None:
 
 
 def _run_subprocess(root: Path, aedb: Path, edb_sha: str, cache_key: str,
-                    p_net: str, n_net: str, route: str, project_path: str) -> list[dict]:
+                    p_net: str, n_net: str, route: str, project_path: str, final=False) -> list[dict]:
     with tempfile.TemporaryDirectory(prefix="via-antipad-") as scratch:
         args = dict(aedb=str(aedb), edbSha256=edb_sha, p=p_net, n=n_net, route=route,
-                    project=project_path)
+                    project=project_path, final=final)
         proc = subprocess.run(
             [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve())],
             input=json.dumps(args, ensure_ascii=False).encode("utf-8"),
@@ -873,6 +906,45 @@ def preview(root: Path, task: dict | None, *, force: bool = False) -> dict:
             if disk:
                 return dict(state="ready", available=True, layers=disk, count=len(disk), message="")
             return dict(state="empty", available=False, layers=[], message="当前模型未识别到含参考面避空的信号过孔层。")
+    return _schedule(root, task, aedb, edb_sha, key, force)
+
+
+def final_geometry(root, task, row, *, prepare=False):
+    """以最佳轮登记的 edb.def 摘要定位独立缓存。只有显式准备时才异步读取副本。"""
+    missing = dict(state="unavailable")
+    sub = row.get("submission") or {}
+    best = task.get("best") or {}
+    entry, hashes = row.get("entry"), row.get("entryHash")
+    if (not root or not isinstance(entry, str) or not isinstance(hashes, dict)
+            or not task.get("p") or not task.get("n") or not isinstance(sub, dict)
+            or best.get("version") != row.get("version")
+            or any(x.get("entry", entry) != entry or x.get("entryHash", hashes) != hashes
+                   for x in (sub, best))):
+        return missing
+    path = Path(entry)
+    if not path.is_absolute() or path.suffix.lower() != ".aedt":
+        return missing
+    aedb = path.with_suffix(".aedb")
+    digest = hashes.get(aedb.name + "/edb.def")
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        return missing
+    payload = ["final-v1", digest, task["p"], task["n"], task.get("route", "")]
+    key = sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+    disk = _read_disk(root, key, expected=digest)
+    if disk is not None:
+        return dict(state="ready" if disk else "empty", layers=disk)
+    if not prepare:
+        return missing
+    definition = aedb / "edb.def"
+    try:
+        if not definition.is_file() or definition.resolve() != definition or definition.stat().st_nlink != 1:
+            return missing
+    except (OSError, ValueError, RuntimeError):
+        return missing
+    return _schedule(root, task, aedb, digest, key, False, final=True)
+
+
+def _schedule(root, task, aedb, edb_sha, key, force, *, final=False):
     mem_key = (str(Path(root).resolve()), key)
     entry = _CACHE.get(mem_key)
     future, retry = entry if entry is not None else (None, 0.0)
@@ -887,7 +959,7 @@ def preview(root: Path, task: dict | None, *, force: bool = False) -> dict:
         fut = _READER.submit(
             _run_subprocess, Path(root), aedb, edb_sha, key,
             str(task.get("p", "")), str(task.get("n", "")), str(task.get("route", "")),
-            str(task.get("projectPath", "")),
+            str(task.get("projectPath", "")), **({"final": True} if final else {}),
         )
         _CACHE[mem_key] = (fut, 0.0)
         _CACHE.move_to_end(mem_key)
@@ -931,7 +1003,7 @@ def _worker_main():
         if _sha_file(copy_aedb / "edb.def") != expected:
             raise RuntimeError("复制 AEDB 副本时文件发生变化")
         raw = _extract_raw_from_aedb(copy_aedb, req["p"], req["n"])
-        layers = build_layers(raw, req["p"], req["n"], route=req.get("route", ""))
+        layers = build_layers(raw, req["p"], req["n"], route=req.get("route", ""), final=req.get("final", False))
         answer = dict(layers=layers)
     except Exception as exc:
         msg = str(exc).strip() or exc.__class__.__name__

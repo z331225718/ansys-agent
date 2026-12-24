@@ -17,6 +17,7 @@ WORKBENCH = """README.md ENGINEERING.md PLAN-1.3.md BOARD-PLAN.md BOARD-NATIVE.m
     memory_v1.py memory_candidates.py memory_host.py tests/test_memory_v1.py tests/test_memory_host.py
     round_curves.py round_plots.py antipad_extract.py antipad_plots.py tests/test_round_curves.py tests/test_round_plots.py tests/plot_fixture.py tests/test_antipad_extract.py tests/test_antipad_plots.py
     agent_run.py ground_patch.py ground_patch_edb.py tests/test_ground_patch.py
+    tdr_flatness.py tests/test_tdr_flatness.py
     final_report.py tests/test_final_report.py tests/test_quantization.py tests/test_tdr_locate.py
     local_solve.py tests/test_agent_run.py tests/test_local_solve.py tests/test_reuse_layers.py
     solve_probe.py tests/test_solve_probe.py
@@ -53,6 +54,12 @@ SKILLS = {
 ROOT = "HFSS-Via-Workbench/"
 WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
+**2.1.23 · [单页报告](workflows/via-workbench/README.md#单页报告)**　每个出线层一页，左侧为最终逐层尺寸和地孔坐标，右侧为回损与插损合图、TDR 图。支持横向打印。
+
+**2.1.22 · 按任务名建目录**　创建时填写[任务名称](workflows/via-workbench/README.md#自定义任务名称)，文件保存在项目的 `tasks/任务名/`。创建后锁定名称，同项目重名时提示换名。旧任务沿用原目录。
+
+**2.1.21 · 压峰抬谷**　[工作台](workflows/via-workbench/README.md#tdr-平坦度)从实际出发版原始 TDR 定位带内外峰谷，逐轮显示局部响应和整窗起伏。沿用分段回损选版规则。
+
 **2.1.20 · 本案优化记忆与走线补铜**　保留原始曲线和试调回执，支持同案候选核对与离线回放。补铜按独立的走线窗和实铜证据登记。[查看使用条件](workflows/via-workbench/README.md#本案优化记忆) · [离线回放](workflows/via-workbench/MEMORY-REPLAY.md)
 
 **2.1.19 · 走线参考地补铜**　确认挖空使出线参考地变远并造成高阻后，可在上、下紧邻导体层各补一小块接地 Shape。支持单侧或双侧试调。[查看补铜规则和回读示例](.agents/skills/hfss-via-optimization/references/ground-patch.md)
@@ -85,7 +92,7 @@ WELCOME = """# HFSS 3D Layout 过孔优化工作台
 
 **2.1.5 · [逐轮曲线标记与回损比较](workflows/via-workbench/OPTIMIZATION.md#逐轮曲线)**　频域图标出 26.56 GHz 的 SDD11 与 SDD21，TDR 标出最高、最低阻抗和时间。负 dB 回损越小越好，改善与达标分别判断。
 
-**2.1.4 · [自定义任务名称](workflows/via-workbench/README.md#自定义任务名称)**　新建时可以直接命名。已有任务在「任务总控」点「改名」，系统名称会显示在自定义名称下方。清空后保存即可恢复系统名称。
+**2.1.4 · 任务名称**　引入自定义名称。2.1.22 起创建之后名称固定。
 
 **2.1.3 · [一键解除中断](workflows/via-workbench/README.md#一键解除中断)**　确认本机求解进程已退出后，点一次即可收尾旧单、释放求解名额。原文件与预算保留，不自动重投。需要找回结果时，请先核对原单。
 

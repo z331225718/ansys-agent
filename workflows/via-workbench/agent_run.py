@@ -14,13 +14,19 @@ from evidence import evidence, require
 import opt_curves
 import queue_config
 import memory_v1
+import tdr_flatness
+from project_paths import task_folder_name
 import round_plots
 import scoring
 
 ACTIONS = ("autoStart", "autoTrial", "autoRecord", "autoFinish")
 GEOMETRY_RULE = (
+    "从本轮出发版的 tdrPlan 先找最突出的可定位峰谷，即使都在容差内也要压峰抬谷。"
+    "先核实观察端和实铜。固定一处目标，保护相邻峰谷，核对峰谷差、整窗起伏与偏移。"
+    "回损决定保留版，不能据此认定动作有效。上轮未命中、无明显改善、过补或插损凹陷时停止同向加量并重定位。"
     "启用 Anti-pad 时，若同窗 TDR 确认 BGA/Bump 入口低阻，首选从器件面向板内紧邻的两层联合开窗。"
-    "各层优先挖到允许的最大半径，可到最近 GND 过孔铜外缘，保留地孔焊盘、回流和必要铜桥，另核异网净距。"
+    "根据低谷偏差、邻峰和实测响应选步长。邻峰已高时小步验证，避免过补。"
+    "明显低谷且无邻峰风险时可开到允许上限，最远到最近 GND 过孔铜外缘，保留地孔焊盘、回流和必要铜桥，另核异网净距。"
     "受限时可在允许的工程范围内小幅挪动 GND 孔，记录前后位置并复核各层连通、回流及 DRC。"
     "其次检查走线 Pad 正上、正下相邻层，配置允许时做略大于 Pad 半径的跑道。"
     "近端低阻未解决，不为零点几 dB 反复挖远层。转向时说明近层限制或新定位证据。"
@@ -139,7 +145,7 @@ def _model_ref(t, source, row):
     if (not row.get("entry") or source.get("projectPath") != t.get("projectPath")
             or sub.get("entry") != row["entry"] or sub.get("entryHash") != row.get("entryHash")):
         return {}
-    folder = Path(t["directory"]).parent / source["id"]
+    folder = Path(t["directory"]).parent / task_folder_name(source)
     entry = Path(row["entry"])
     if row["number"]:
         parent = folder / "candidates" / row["version"]
@@ -154,7 +160,7 @@ def _model_ref(t, source, row):
     if set(hashes) != {entry.name, entry.stem + ".aedb/edb.def"} or not all(
             re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes.values()):
         return {}
-    return dict(modelRef=entry.relative_to(folder).as_posix(), entryHash=hashes.copy())
+    return dict(taskFolder=folder.name, modelRef=entry.relative_to(folder).as_posix(), entryHash=hashes.copy())
 
 
 def _best_reference(t, source):
@@ -244,10 +250,13 @@ def _patch_hint(wb, t, base):
         peaks = round_plots.reference_peaks(wb.root, t, base)
     except (KeyError, TypeError, ValueError, OSError, RuntimeError):
         return dict(available=False, reason="缺少可信出发版 Diff1，先核实曲线")
+    flat = base.get("tdrFlatness")
+    if flat:
+        peaks = [[f["timePs"], f["ohm"]] for f in flat["targets"] if f["feature"] == "peak"]
     if not peaks:
-        return dict(available=False, reason="出发版 Diff1 未见超过配置上界的高阻段")
+        return dict(available=False, reason="出发版观察窗中未定位到局部高峰")
     return dict(available=True, peaksPsOhm=sorted(peaks, key=lambda p: -p[1])[:8],
-                detail="最多列出 8 个峰值供定位，按实际出线窗核对归档曲线。确认出线高阻与实铜退让后按 Skill 的补铜示例操作。"
+                detail="峰值仅供定位。带内高峰也可试调，须提交 tdrFocus 并确认缺铜、回流和局部峰值。"
                        "kind=groundPatch，cause=routeReferenceLoss，提供 routeWindowPs、routePeakOhm、referenceEvidence、"
                        "routeLayer、signalLayers、groundNet。perLayer 分别记录上、下侧实际改动，一轮一至两层。")
 
@@ -262,10 +271,11 @@ def next_action(wb, t, tasks=None):
     if not p:
         version, entry, base = _source(t)
         refs = _references(t, tasks or {})
-        return dict(action="autoTrial", memoryHints=memory_v1.hints(t), autoRunId=run["runId"], baseVersion=version, baseEntry=entry,
+        return dict(action="autoTrial", memoryHints=memory_v1.hints(t), tdrPlan=tdr_flatness.plan(t),
+                    autoRunId=run["runId"], baseVersion=version, baseEntry=entry,
                     references=refs, referenceHint=(
                         "同板归档版仅供参考。P/N 深孔中心距、物理层和用途待核实，不能用引脚距或走线间距代替。"
-                        "modelRef 相对来源任务目录。先核实路径无链接、无锁和双文件摘要，仅从只读副本核实。"
+                        "modelRef 相对来源任务目录 taskFolder。先核实路径无链接、无锁和双文件摘要，仅从只读副本核实。"
                         "不匹配或证据不足则跳过，继续本案。" if refs else ""),
                     groundPatch=_patch_hint(wb, t, base), candidates=str(Path(t["directory"]) / "candidates"),
                     remaining=t["frozenValues"]["最大试调轮数"] - t["used"],
@@ -273,7 +283,9 @@ def next_action(wb, t, tasks=None):
                            f"{GEOMETRY_RULE}"
                            "结合分段回损、同窗 Diff1 TDR、前轮响应和本层几何余量，自主选择 Anti-pad 半径、NFP 直径或局部补铜长宽。开窗和 NFP 目标值按 0.5 mil（若参数单位为 mm 则按 0.01 mm）工程步进 half_up 对齐，安全上限按 ROUND_FLOOR 向内对齐、下界（如 NFP padDiameterMil）按 ROUND_CEILING 向内对齐，工作台同时保留 proposedMil 原始提议值与量化后 afterMil。说明调整量和依据。"
                            "gapMil 为改后同层异网铜边最小净距。NFP 由你从目标工程读取功能 Pad 外径 padDiameterMil，作为初值和下限，不让用户填。"
-                           "登记 autoTrial 带 autoRunId,baseVersion,version,entry(绝对路径),direction,preview,detail,"
+                           "有 tdrPlan.targets 时，改模前选定其中一项，按优先顺序定位，跳过更突出目标时说明原因。"
+                           "若 lastTrial.canExtrapolate=false，不能按上轮回损收益同向加量。没有目标时先核实原件和整体偏移，不猜编号。"
+                           "autoTrial 带 tdrFocus=该项 key，不能为压峰扩窗。另带 autoRunId,baseVersion,version,entry(绝对路径),direction,preview,detail,"
                            "kind,netChanged=true,validated=true,readback。补铜另见 groundPatch，开窗或加盘传 "
                            "kind(antiPad/nfp),layer,bridge,beforeMil,afterMil,limitMil,gapMil。两层联合开窗算一轮，顶层保留 kind=antiPad、实铜与验证标记及总回读，"
                            "把 layer 至 gapMil 移到 perLayer 两个对象内，每层另带 netChanged=true,validated=true,readback。"
@@ -298,6 +310,7 @@ def next_action(wb, t, tasks=None):
                        "在 measurements 补齐 channel.s4p、Diff1_TDR.csv，登记 autoRecord 带 autoRunId,intentId,jobId,"
                        "verified=true,converged=true,dip(插损凹陷布尔),evidence,result,direction,"
                        "plotInputs={folder:本次intentId,ports:[输入P,输入N,输出P,输出N的编号]},tdrWindowPs=[起,止]。"
+                       "有实测依据可传 tdrNoiseOhm 和 tdrResolutionPs，勿猜噪声或分辨率。"
                        "工作台自动计算指标并存双图。result 写实测现象，direction 写调参建议，不预判保留或回退。"
                        "回损越负越好，登记后核对 reflectionChange、decision 和 best。失败、状态不明、缺数据均禁止重投。")
 
@@ -361,7 +374,7 @@ def _start(wb, t, b):
 
 
 def _trial(t, b, folder, root):
-    memory_v1.check_lock(t, b)
+    lock = memory_v1.check_lock(t, b)
     import workflow
     _ready(t)
     version = evidence(b, "version", "候选版号")
@@ -380,6 +393,7 @@ def _trial(t, b, folder, root):
     if b.get("kind") == "nfp":
         require("padDiameterMil" in b, "请从出发工程回读对应信号孔功能 Pad 外径，随本次 NFP 证据返回 padDiameterMil（mil）")
     t["adjustment"] = workflow.adjustment(b, t["frozenValues"], task=t, root=root)
+    tdr_flatness.bind(t, b, t["adjustment"], locked=(lock or {}).get("target"), automatic=True)
     workflow._annotate_duplicate(t, t["adjustment"])
     t["trial"] = [evidence(b, key, title) for key, title in zip(("direction", "preview", "detail"), workflow.TRIAL)]
     for title, detail in zip(workflow.TRIAL, t["trial"]):
@@ -454,6 +468,7 @@ def advance(wb, db, t, b):
     if op == "autoRecord":
         return _record(wb, db, t, b)
     if op == "autoTrial":
+        round_plots.restore_flatness(wb.root, t)
         if run["mode"] == "jobqueue":
             require(queue_config.settings(wb.root) == run["queue"], "队列设置已变化，请先核对")
         return _trial(t, b, folder, wb.root)

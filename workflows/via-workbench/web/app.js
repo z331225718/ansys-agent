@@ -464,7 +464,7 @@ const caseDesk=(()=>{
       <div class="case-name">
         <input type="checkbox" aria-label="勾选 ${esc(x.name)} · ${esc(x.id)}" ${ready?'':'disabled'} ${picks.has(x.id)?'checked':''}>
         <div><small>${esc(x.project||'—')}</small>
-          <div class="case-title"><strong>${esc(x.name)}</strong>${btn('cases-rename','改名','edit','plain')}</div>
+          <div class="case-title"><strong>${esc(x.name)}</strong></div>
           ${x.systemName&&x.systemName!==x.name?`<small class="system-name">系统名称　${esc(x.systemName)}</small>`:''}
           <code>${esc(x.id)}</code></div>
       </div>
@@ -557,19 +557,6 @@ const caseDesk=(()=>{
     try{await navigator.clipboard.writeText(el.value);status.textContent='已复制，尚未发送。'}
     catch{status.textContent='请按 Ctrl+C 复制选中的指令。'}
   }
-  function rename(id){
-    const x=db.cases.find(x=>x.id===id);
-    if(!x)return notify('任务已变化，请刷新。');
-    box('修改任务名称',pair('项目',x.project||'—')+pair('任务 ID',x.id)+
-      taskNameField(x.name===x.systemName?'':x.name,x.systemName)+
-      '<p>清空后保存即可恢复系统名称。改名不会移动工程或中断作业。</p>','保存名称','renameTask');
-    const form=$('#form');
-    form.dataset.targetId=id;
-    form.dataset.nameVersion=String(x.nameVersion??0);
-    const input=form.elements.namedItem('name');
-    input.focus();
-    input.select()
-  }
   function control(op,id){
     const x=db.cases.find(x=>x.id===id);
     if(!x)return notify('任务已变化，请刷新。');
@@ -613,7 +600,6 @@ const caseDesk=(()=>{
     if(op==='copy')return copy();
     const id=button.closest('[data-case]').dataset.case;
     if(op==='open')return request('select',{id});
-    if(op==='rename')return rename(id);
     return control(op,id)
   }
   return {get active(){return active},page,bind,update,leave,click,control,submit}
@@ -652,6 +638,7 @@ function frame(){
     ${inDSH?'<div id="task-chat-slot"></div>':''}
     ${window.viaDag(db.dag,esc,icon,!t.boardId||t.steps.length>0)}
     ${versionSummary()}
+    ${tdrPanel(db.tdrPlan)}
     ${t.mode!=='active'&&current!==5&&!localInterruption()?`<div class="banner">${esc(stageStatus())}，恢复前只读。工作台不控制外部求解器。</div>`:''}
     ${directionBanner()}
     ${t?.phase>=4?'<div class="actions">'+btn('memory','本案优化记忆','list')+'</div>':''}
@@ -919,6 +906,32 @@ function geometryLimits(v){
     pair('NFP',v['调整 NFP']==='是'?'最小直径取功能 Pad 外径 · 最大直径 '+mil(v['NFP 最大直径']):'不调整')+
     pair('参考地补铜',patchEnabled(v)?'走线高阻且确认参考地退让时试调':'不调整')
 }
+function tdrChange(r){
+  if(!r)return '';
+  const result=[r.baseVersion,r.version].filter(Boolean).join(' → ');
+  const value=r.delta?`${r.aim} @ ${+r.timePs.toFixed(3)} ps　${r.beforeOhm.toFixed(3)} → ${r.afterOhm.toFixed(3)} Ω`:'';
+  const anchor=Number.isFinite(r.maxChangePs)?`最大变化在 ${+r.maxChangePs.toFixed(3)} ps`:'';
+  return [result,value,anchor,r.detail].filter(Boolean).join(' · ')
+}
+function tdrPanel(plan){
+  if(!plan?.available)return '';
+  const {metrics:m,targets,windowPs:w}=plan;
+  const unit=x=>(x>0?'+':'')+x.toFixed(3)+' Ω';
+  const limit=Math.max(...targets.map(f=>Math.abs(f.errorOhm)),.001);
+  const row=f=>`<div class="tdr-target ${f.feature==='peak'?'hot':'cold'}">
+    <b>${esc(f.aim)}</b><span>${+f.timePs.toFixed(3)} ps</span>
+    <span>${f.ohm.toFixed(3)} Ω</span><span class="tdr-scale"><i style="width:${50*Math.abs(f.errorOhm)/limit}%"></i></span>
+    <b>${unit(f.errorOhm)}</b><span>${f.outside?'超差':'带内'}</span></div>`;
+  const rest=targets.slice(2);
+  return `<section class="panel tdr-panel" aria-label="TDR 平坦度">
+    <div class="tdr-line"><strong>TDR 平坦度</strong><span>出发版 ${esc(plan.version)} · ${esc(w.join('–'))} ps · 标称 ${esc(plan.targetOhm)} Ω</span></div>
+    <div class="tdr-line tdr-metrics"><span>峰谷差 <b>${m.spanOhm.toFixed(3)} Ω</b></span>
+      <span>整窗起伏 σ <b>${m.rippleOhm.toFixed(3)} Ω</b></span><span>平均偏移 <b>${unit(m.biasOhm)}</b></span></div>
+    ${targets.length?targets.slice(0,2).map(row).join(''):'<p>窗内未识别到可定位的峰谷，请核对整体偏移及观察窗。</p>'}
+    ${rest.length?`<details><summary>其余 ${rest.length} 处峰谷</summary>${rest.map(row).join('')}</details>`:''}
+    ${plan.lastTrial?`<p class="tdr-response">${esc(tdrChange(plan.lastTrial))}</p>`:''}
+    <p>先核对峰谷对应的结构，按实际回损选版。</p></section>`
+}
 function versionSummary(){
   const last=activeRounds().at(-1),grade=t.regrades?.filter(currentSeries).filter(g=>[t.frozen,t.best?.gradedSnapshot].includes(g.snapshot)).at(-1);
   if(!t.best&&(!grade||grade.snapshot!==t.frozen)){
@@ -1022,6 +1035,8 @@ function decisions(){
     ${plotButton(t.rounds.length-1-i)}
     ${pair('本轮改动',r.change)+pair('结果与 TDR',r.result)}
     ${r.tdrWindow?pair('观察窗口',r.tdrWindow):''}
+    ${r.tdrFlatness?pair('峰谷差',r.tdrFlatness.metrics.spanOhm.toFixed(3)+' Ω'):''}
+    ${r.tdrFlatness?.response?pair('峰谷复核',tdrChange(r.tdrFlatness.response)):''}
     ${r.tdrOffset!=null?pair('有符号偏移',r.tdrOffset+' Ω'):''}
     ${r.tdrRipple!=null?pair('起伏',r.tdrRipple+' Ω'):''}
     ${r.bandEvidence?pair('全带证据',r.bandEvidence):''}
@@ -1065,18 +1080,22 @@ function patchFields(fields){
       readback:value('readback'),netChanged:fields.netChanged,validated:fields.validated}
   });
   return {kind:fields.kind,detail:fields.detail,cause:'routeReferenceLoss',groundNet:fields.groundNet,
+    ...(fields.tdrFocus?{tdrFocus:fields.tdrFocus}:{}),
     routeLayer:fields.routeLayer,signalLayers:fields.signalLayers.split(/[,，]/).map(s=>s.trim()),
     referenceEvidence:fields.referenceEvidence,routeWindowPs:[+fields.startPs,+fields.endPs],
     routePeakOhm:+fields.routePeakOhm,perLayer,readback:fields.readback,netChanged:fields.netChanged,validated:fields.validated}
 }
 function adjustmentFields(){
   const v=t.frozenValues;
+  const targets=db?.tdrPlan?.targets||[];
   const kinds=[];
   if(v['调整 Anti-pad']==='是')kinds.push(['antiPad','Anti-pad 半径']);
   if(v['调整 NFP']==='是')kinds.push(['nfp','NFP 直径']);
   if(patchEnabled(v))kinds.push(['groundPatch','走线参考地补铜']);
   const num=(label,key,attrs='min="0"',req=true,hint='')=>field(label,key,hint||'mil',req,'number','',attrs);
   return `
+    ${targets.length?`<label>本轮峰谷目标<select name="tdrFocus"><option value="">未绑定目标 · 仅记录整窗变化</option>
+      ${targets.map(f=>`<option value="${esc(f.key)}">${esc(f.aim)} · ${+f.timePs.toFixed(3)} ps · ${f.ohm.toFixed(3)} Ω · ${f.outside?'超差':'带内'}</option>`).join('')}</select></label>`:''}
     <label>调整对象<select name="kind" required><option value="">选择已启用项</option>${kinds.map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
     ${patchEnabled(v)?groundPatchFields():''}
     <fieldset data-standard><div class="grid2">
@@ -1215,7 +1234,7 @@ function progressHandoff(){
 }
 function nextAction(managed){
   if(t.mode!=='active'||db.dag.current==='archive'){
-    const final=db.dag.current==='archive'?btn('final-report','导出 Final 报告（HTML）','file'):'';
+    const final=db.dag.current==='archive'?btn('final-report','导出单页报告（HTML）','file'):'';
     return reportButton('primary')+final+btn('export','导出记录','save')
   }
   if(managed&&!managed.canRecord)return '';
@@ -1293,10 +1312,10 @@ function handoffBox(title,prompt,summary,target=agentName){
 const field=(label,key,placeholder='',required=true,type='text',value='',attrs='')=>`<label>${esc(label)}<input type="${type}" ${type==='number'&&!/\bstep\s*=/i.test(attrs)?'step="any"':''} name="${key}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${required?'required':''} ${attrs}></label>`;
 const area=(label,key='detail',required=true)=>`<label>${esc(label)}<textarea name="${key}" rows="3" ${required?'required':''}></textarea></label>`;
 const check=(key,label,required=false)=>`<label class="tick"><input type="checkbox" name="${key}" ${required?'required':''}>${esc(label)}</label>`;
-function taskNameField(value='',systemName=''){
+function taskNameField(){
   return `<div class="task-name-field">
-    ${field('任务名称（选填）','name','留空使用系统名称',false,'text',value,'maxlength="2000" aria-describedby="task-system-name"')}
-    <small class="system-name" id="task-system-name" aria-live="polite">${systemName?'系统名称　'+esc(systemName):'填写 P 网络和器件位号后生成系统名称'}</small>
+    ${field('任务名称（必填）','name','例如 MEZZ L38 近端',true,'text','','maxlength="255" pattern=".*\\S.*" title="请填写任务名称" aria-describedby="task-name-help"')}
+    <small id="task-name-help" class="system-name">将用作 tasks 下的文件夹名。同一项目内不能重名，创建后不能修改。</small>
   </div>`
 }
 function exportTask(){
@@ -1376,6 +1395,18 @@ async function exportFinalReport(){
   if(!id||t.phase!==5)return notify('请先选择要导出的归档任务。');
   busy=true;
   try{
+    if(t.best?.entryHash||t.rounds?.some(r=>r?.version===t.best?.version&&r.entryHash)){
+      const started=Date.now();
+      let waiting=false;
+      while(Date.now()-started<190000){
+        const res=await apiAction('antipadPreview',{id,finalReport:true});
+        if(t?.id!==id||res.id!==id)return notify('任务已切换，已停止导出。');
+        if(res.state!=='loading')break;
+        if(!waiting)notify('正在读取保留版几何，完成后自动下载。');
+        waiting=true;
+        await new Promise(resolve=>setTimeout(resolve,1000))
+      }
+    }
     const response=await fetch('api/final-report',{cache:'no-store',headers:{'X-Via-Selection':'task/'+id}});
     if(!response.ok)throw Error((await response.json()).error||'归档数据不可用');
     const name=response.headers.get('Content-Disposition')?.match(/filename="(via-final-[A-Za-z0-9_-]+[.]html)"/)?.[1];
@@ -1552,12 +1583,6 @@ function click(op,button){
         inputs.namedItem(key).value=previous.get(key)??''
       }
     }
-    const p=inputs.namedItem('p'),ref=inputs.namedItem('refdes');
-    p.oninput=ref.oninput=()=>{
-      const net=p.value.trim(),part=ref.value.trim();
-      $('#task-system-name').textContent=net&&part?'系统名称　'+net+' · '+part:'填写 P 网络和器件位号后生成系统名称'
-    };
-    if(previous)p.oninput();
     return boards.bindProject()
   }
   if(!t)return;
@@ -1691,7 +1716,8 @@ function click(op,button){
     field('可恢复模型版本','version','',true,'text',t.submission?.version||(t.phase===3?t.signed:''),t.submission?'readonly':'')+
     `<div class="grid2">${['main','high'].map(k=>field((k==='main'?'主':'高')+'频段最差值 (dB)',k,'',true,'number')+field('频点 (GHz)',k+'Freq','',true,'number')).join('')}</div>`+
     roundInputFields()+field('S4P、TDR 及收敛记录位置','evidence')+area('结果与 TDR 平坦度','result')+field('下一步方向','direction')+
-    field('TDR 观察窗口（选填）','tdrWindow','写明起止时间和单位',false)+
+    field('TDR 观察窗口（选填）','tdrWindow','例如 10–80 ps',false)+
+    `<div class="grid2">${field('噪声阈值 (Ω)','tdrNoiseOhm','有测量依据时填写',false,'number','','min="0"')+field('时间分辨率 (ps)','tdrResolutionPs','有测量依据时填写',false,'number','','min="0"')}</div>`+
     `<div class="grid2">${field('有符号偏移 (Ω)','tdrOffset','选填',false,'number')+field('起伏 (Ω)','tdrRipple','选填，非负',false,'number','','min="0"')}</div>`+
     (db.dag.current==='trial'?check('flatter','TDR 更平坦且偏移受控')+check('bandBetter','与最佳版对照后，确认全带表现更好')+
       '<p>以 TDR 平坦度为由延续试调时，两版需有相同的观察窗及完整偏移和起伏。两版都达标后，换版需提供超出求解波动的整带和高段依据。仅一段改善、持平或有取舍时，还需确认全带更好。</p>':'')+
@@ -1772,11 +1798,6 @@ modal.addEventListener('submit',async e=>{
  if(e.target.dataset.op.startsWith('mi-'))return modelInputs.submit(e.target);
  if(e.target.dataset.op.startsWith('boards-'))return boards.submit(e.target);
  const fields=Object.fromEntries(new FormData(e.target));
- if(e.target.dataset.op==='renameTask'){
-   const {targetId,nameVersion}=e.target.dataset;
-   return request('renameTask',{id:targetId,nameVersion:Number(nameVersion),name:fields.name},
-                  fields.name.trim()?'任务名称已更新':'已恢复系统名称')
- }
  if(e.target.dataset.op==='freeze')return confirmConfig(fields.handoff);
  if(e.target.dataset.op==='record'){
    busy=true;
@@ -1789,8 +1810,8 @@ modal.addEventListener('submit',async e=>{
    {confirmDelete:true,removeFiles:fields.removeFiles==='on'},fields.removeFiles?'任务和专属目录已删除':'任务记录已删除，磁盘文件已保留');
  if(e.target.dataset.op==='back')return request('back',fields.step==null?{}:{step:Number(fields.step)},'已返回，原记录保留');
  for(const k of ['netChanged','bridge','notSubmitted','validated','reviewed','verified','flatter','dip','bandBetter'])if(k in fields)fields[k]=fields[k]==='on';
- for(const k of ['tdrOffset','tdrRipple','tdrWindow','bandEvidence','proposedMil'])if(!fields[k]?.trim())delete fields[k];
- for(const k of ['beforeMil','afterMil','limitMil','gapMil','proposedMil','step','main','mainFreq','high','highFreq','tdrOffset','tdrRipple'])if(k in fields)fields[k]=Number(fields[k]);
+ for(const k of ['tdrFocus','tdrNoiseOhm','tdrResolutionPs','tdrOffset','tdrRipple','tdrWindow','bandEvidence','proposedMil'])if(!fields[k]?.trim())delete fields[k];
+ for(const k of ['beforeMil','afterMil','limitMil','gapMil','proposedMil','step','main','mainFreq','high','highFreq','tdrOffset','tdrRipple','tdrNoiseOhm','tdrResolutionPs'])if(k in fields)fields[k]=Number(fields[k]);
  if(e.target.dataset.op==='submit'&&t.intent)Object.assign(fields,{intentId:t.intent.intentId,version:t.intent.version});
  const event=fields.kind==='groundPatch'?patchFields(fields):fields;
  request(e.target.dataset.op,{...event,hash:c?.hash},'工作记录已更新')
@@ -1818,8 +1839,7 @@ async function watch(){
   try{
     const fresh=await readState();
     if(outdated()||modal.open||hasModelEdits())return;
-    const casesChanged=caseDesk.active?JSON.stringify(db.cases)!==JSON.stringify(fresh.cases):
-      fresh.tasks?.some((x,i)=>x.nameVersion!==db.tasks?.[i]?.nameVersion);
+    const casesChanged=caseDesk.active&&JSON.stringify(db.cases)!==JSON.stringify(fresh.cases);
     const autoChanged=JSON.stringify(db.baselinePlan)!==JSON.stringify(fresh.baselinePlan)||
       JSON.stringify(db.localInterruption)!==JSON.stringify(fresh.localInterruption);
     if(disconnected||view!==selectionOf(fresh)||revision!==fresh.revision||casesChanged||autoChanged||JSON.stringify(db.modelPlan?.issues)!==JSON.stringify(fresh.modelPlan?.issues)||JSON.stringify(db.nativePlan)!==JSON.stringify(fresh.nativePlan)||t?.storageError!==fresh.task?.storageError||t?.projectConfigAllowed!==fresh.task?.projectConfigAllowed||c?.hash!==fresh.config?.hash||JSON.stringify(c?.errors)!==JSON.stringify(fresh.config?.errors)||JSON.stringify(c?.warnings||[])!==JSON.stringify(fresh.config?.warnings||[])){

@@ -92,13 +92,15 @@ class FinalReportTests(unittest.TestCase):
         for count in (2, 1):
             patch_record["perLayer"] = patch_record["perLayer"][:count]
             report = render(state)
-            self.assertEqual(report["html"].count("参考地补铜 · GND"), count)
-            self.assertIn("该轮净增铜", report["html"])
+            self.assertEqual(report["html"].count("GND 补铜"), count)
+            self.assertIn("25 × 20", report["html"])
+            self.assertNotIn("该轮净增铜", report["html"])
             self.assertFalse(any("R5 adjustment/perLayer" in n for n in report["summary"]["notes"]))
         patch_record["perLayer"][0]["groundConnected"] = False
         report = render(state)
-        self.assertNotIn("参考地补铜 · GND", report["html"])
-        self.assertIn("补铜回读或冻结配置无效", report["html"])
+        self.assertNotIn("GND 补铜", report["html"])
+        self.assertIn("补铜待核", report["html"])
+        self.assertIn("补铜回读或冻结配置无效", str(report["summary"]["notes"]))
 
     def setUp(self):
         self.state = sample()
@@ -955,10 +957,16 @@ class FinalReportTests(unittest.TestCase):
         report = render(self.state)
         self.assertEqual(original, self.state)
         html = report["html"]
-        self.assertEqual(html.count('<article class="change">'), 2)
-        self.assertEqual(html.count("<svg"), 4)
-        self.assertNotIn("L7", html.split("<h2>仿真")[0])
+        self.assertEqual(html.count("<article>"), 1)
+        self.assertEqual(html.count("<section>"), 2)
+        self.assertEqual(html.count("<svg"), 3)
+        self.assertEqual(report["summary"]["layerCount"], 3)
+        self.assertEqual([(r["layer"], r["radiusMil"]) for r in report["data"]["finalLayers"]],
+                         [("L2", 12), ("L4", 13), ("L7", 10)])
+        self.assertIn("L7", html.split('<div class="results">')[0])
         self.assertIn("grid-template-columns", html)
+        self.assertIn("size:A4 landscape", html)
+        self.assertNotRegex(html, "T0|净改动|基线|加桥|去桥|→|R6|R14")
         for svg in re.findall("<svg.*?</svg>", html, re.S):
             ET.fromstring(svg)
         a, b = report["data"]["changes"]
@@ -967,8 +975,107 @@ class FinalReportTests(unittest.TestCase):
         g = a["geometry"]
         self.assertEqual((g["pitchMil"], g["P"]["distanceMil"], g["N"]["distanceMil"]), (30, 20, 25))
         self.assertEqual([g[x]["id"] for x in "PN"], ["G1", "G2"])
-        for word in ("routekeepout", "地孔中心距（基线几何）", "GND 到 P/N 距离", "P/N pitch", "加桥"):
+        for word in ("Route Keepout", "R12 · 2 × Ø24", "跑道", "R13 · 56 × 26", "P/N 孔距 30",
+                     "GND Via", "(-12, 16)", "(45, -20)"):
             self.assertIn(word, html)
+
+    def test_unchanged_layer_ground_coordinates_and_nfp_are_absolute(self):
+        layer = deepcopy(self.state["antipadLayers"][0])
+        layer["name"] = "L03_GND"
+        layer["axes"][0].update(p=[0, 0], n=[0, 40], r=13, bridge=True, nfpMil=0)
+        layer["pads"].extend([dict(pin=True, x=4, y=9, net="GND", drillR=5),
+                              dict(x=1, y=9, net="GND", drillR=0),
+                              dict(x=-12, y=16, net="GND", drillR=3)])
+        self.state["antipadLayers"].insert(1, layer)
+        self.state["antipadLayers"][0]["axes"][0]["nfpMil"] = 11.5
+        report = render(self.state)
+        first, unchanged, other, restored = report["data"]["finalLayers"]
+        self.assertEqual(unchanged["layer"], "L03_GND")
+        self.assertEqual(unchanged["grounds"], [(-12, 16), (45, -20)])
+        self.assertEqual(unchanged["sizeMil"], [66, 26])
+        self.assertEqual((first["nfpMil"], unchanged["nfpMil"], other["nfpMil"]), (11.5, 0, None))
+        self.assertEqual(restored["radiusMil"], 10)
+        self.assertIn("R13 · 66 × 26", report["html"])
+        self.assertIn("Ø11.5", report["html"])
+        self.assertNotRegex(report["html"], "GND_SENSE|VCC|\\(4, 9\\)|\\(1, 9\\)")
+        self.assertEqual(report["html"].count("(-12, 16)"), 1)
+
+    def test_discontinuity_marks_layer_without_silently_using_signed_dimension(self):
+        self.task["rounds"][5]["adjustment"] = step("L2", 18, 19)
+        report = render(self.state)
+        first, second, last = report["data"]["finalLayers"]
+        self.assertTrue(first["pending"])
+        self.assertNotIn("radiusMil", first)
+        self.assertNotRegex(report["html"], "R19 ·|R11 ·")
+        self.assertEqual(second["radiusMil"], 13)
+        self.assertEqual(last["radiusMil"], 10)
+
+    def test_report_uses_frozen_band_and_target_and_shows_tdr_outliers(self):
+        self.task["frozenValues"] = {"目标差分阻抗": 85, "主频段门限": -12, "起始频率": 0,
+                                     "分界频率": 14, "截止频率": 28}
+        self.cache["tdr"] = [[-2, 85], [90, 101.324], [120, 84]]
+        report = render(self.state)
+        self.assertEqual(report["data"]["rl_il"]["Final"]["bands"], [(0, 14), (14, 28)])
+        for label in ("IL @ 14 GHz", "RL mask -12 dB (0–14 GHz)", "参考阻抗 85 Ω",
+                      "101.324 Ω @ 90 ps", 'data-min="65" data-max="105"'):
+            self.assertIn(label, report["html"])
+        self.assertNotIn("26.56 GHz", report["html"])
+
+    def test_native_best_geometry_bound_to_entry_hash_and_offline(self):
+        import antipad_extract
+        from workflow import Workbench
+        self.addCleanup(antipad_extract._CACHE.clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            model = root / "Best.aedt"
+            model.write_bytes(b"model")
+            db = root / "Best.aedb"
+            db.mkdir()
+            (db / "edb.def").write_bytes(b"best")
+            digest = sha256(b"best").hexdigest()
+            hashes = {"Best.aedb/edb.def": digest, "Best.aedt": sha256(b"model").hexdigest()}
+            self.task.update(phase=5, p="RX_P", n="RX_N", route="L5")
+            best = self.task["rounds"][5]
+            best.update(entry=str(model), entryHash=hashes)
+            best["submission"].update(entry=str(model), entryHash=hashes)
+            native = deepcopy(self.state["antipadLayers"])
+            for layer in native:
+                layer["pads"][2].update(x=-24, y=17, pin=False)
+                layer["axes"][0].update(bridge=True, r=14, nfpMil=12)
+            native[0]["axes"][0].update(nfpMil=None, nfpPairMil=[10, 12])
+            def worker(folder, aedb, edb_sha, key, p, n, route, project, *, final):
+                self.assertTrue(final)
+                self.assertEqual((aedb, edb_sha, route), (db, digest, "L5"))
+                antipad_extract._write_disk(folder, key, native, edb_sha)
+                return native
+            wb = Workbench(root)
+            request = dict(action="antipadPreview", id=self.task["id"], finalReport=True)
+            record = dict(revision=2, tasks={self.task["id"]: self.task})
+            with patch.object(wb, "read", return_value=record), patch.object(wb, "write") as write, \
+                    patch.object(antipad_extract, "_run_subprocess", side_effect=worker) as prepare:
+                self.assertFalse(render(self.state, queue_root=root)["data"]["native"])
+                prepare.assert_not_called()
+                self.assertEqual(wb.act(request)["state"], "loading")
+                for future, _ in list(antipad_extract._CACHE.values()):
+                    future.result(timeout=5)
+                self.assertEqual(wb.act(request)["state"], "ready")
+                write.assert_not_called()
+                prepare.assert_called_once()
+            (db / "edb.def").unlink()
+            report = render(self.state, queue_root=root)
+            self.assertTrue(report["data"]["native"])
+            self.assertIn("(-24, 17)", report["html"])
+            self.assertIn("Ø10 / Ø12", report["html"])
+            self.assertIn("R14 · 58 × 28", report["html"])
+            self.assertNotIn("(-12, 16)", report["html"])
+            best["submission"]["entryHash"] = {}
+            self.assertFalse(render(self.state, queue_root=root)["data"]["native"])
+            best["submission"]["entryHash"] = hashes
+            self.task["route"] = "L6"
+            self.assertFalse(render(self.state, queue_root=root)["data"]["native"])
+            self.task["phase"] = 4
+            with self.assertRaises(ValueError):
+                final_report.prepare_geometry(root, self.task)
 
     def test_joint_axes_units_bridge_nfp(self):
         self.state["antipadLayers"][0]["axes"].append(dict(label="次孔", r=8, p=[50, 0], n=[70, 0]))
@@ -986,6 +1093,9 @@ class FinalReportTests(unittest.TestCase):
         self.assertEqual(b["axis"], "次孔")
         self.assertEqual(b["params"]["nfp"]["afterMil"], 11)
         self.assertIn("NFP 直径", report["html"])
+        self.assertIn("Ø11", report["html"])
+        self.assertNotIn("R99", report["html"])
+        self.assertEqual(report["data"]["finalLayers"][1]["nfpMil"], 11)
         self.assertFalse(report["data"]["notes"])
 
     def test_bridge_reversal_and_branch(self):
@@ -997,8 +1107,10 @@ class FinalReportTests(unittest.TestCase):
     def test_zero_and_regrade(self):
         self.task["best"] = dict(version="R0", number=0)
         r = render(self.state)
-        self.assertIn("最佳方案即 T0，无净改动（0 处层改动）", r["html"])
-        self.assertIn("归档记录版本 R5", r["html"])
+        self.assertIn("Final R0", r["html"])
+        self.assertNotRegex(r["html"], "R5|净改动|T0")
+        self.assertIn("归档记录版本 R5", str(r["summary"]["notes"]))
+        self.assertEqual([x["radiusMil"] for x in r["data"]["finalLayers"]], [10, 10, 10])
         self.assertEqual(list(r["data"]["rl_il"]), ["Final"])
         self.assertEqual(r["summary"]["changeCount"], 0)
 
@@ -1037,26 +1149,31 @@ class FinalReportTests(unittest.TestCase):
     def test_old_geometry(self):
         layer = self.state["antipadLayers"][0]
         layer["pads"][2].pop("drillR")
-        self.assertIn("未区分孔型", render(self.state)["html"])
+        self.assertEqual(render(self.state)["data"]["finalLayers"][0]["grounds"], [(45, -20)])
         layer["pads"] = layer["pads"][-2:]
-        self.assertIn("缺原始层几何/地孔数据", render(self.state)["html"])
+        self.assertEqual(render(self.state)["data"]["finalLayers"][0]["grounds"], [])
         self.state.pop("antipadLayers")
         self.state["antipadPlots"] = {"svg": "<svg>Fake</svg>"}
         html = render(self.state)["html"]
-        self.assertIn("缺原始层几何坐标", html)
-        self.assertIn("缺原始层几何数据", html)
+        self.assertIn("未记录孔位", html)
         self.assertNotIn("Fake", html)
-        self.assertIn("10 → 12 mil", html)
+        self.assertIn("R12 · 2 × Ø24", html)
+        self.assertNotIn("10 → 12", html)
 
-    def test_baseline_contour_and_pitch_metadata(self):
+    def test_only_final_contour_and_pitch_metadata(self):
         l2, l4, _ = self.state["antipadLayers"]
         l2["voids"] = [dict(points=[[-10, -10], [40, -10], [40, 10], [-10, 10]])]
         self.task["rounds"][1]["submission"]["adjustment"]["bridge"] = False
         l4["axes"] = [dict(r=10, pitchMm=.762)]
         report = render(self.state)
+        self.assertNotIn("<polygon", report["html"])
+        self.assertIn("双圆", report["html"])
+        self.assertIn("R13 · 56 × 26", report["html"])
+        self.task["best"] = dict(version="R0")
+        report = render(self.state)
         self.assertIn("<polygon", report["html"])
-        self.assertIn("去桥", report["html"])
-        self.assertIn("30 mil（pitchMm）", report["html"])
+        self.assertIn("异形", report["html"])
+        self.assertIn("50 × 20  XY", report["html"])
 
     def test_queue_tdr(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1084,13 +1201,12 @@ class FinalReportTests(unittest.TestCase):
             self.assertEqual([(c.args[2]["version"], c.args[4]) for c in read.call_args_list],
                              [("R5", "frequency"), ("R5", "tdr")])
             self.assertEqual(original["summary"], report["summary"])
-            self.assertEqual(original["html"].split("<h2>", 1)[1], report["html"].split("<h2>", 1)[1])
-        results = report["html"].split("<h2>仿真结果（Final）</h2>")[1]
-        self.assertNotIn("T0", results)
-        self.assertEqual(results.count("R5（Final）"), 2)
-        self.assertIn("RL / IL · R5（Final）", results)
-        self.assertIn("TDR · R5（Final）", results)
-        self.assertIn("T0 虚线", report["html"])
+            self.assertEqual(original["html"], report["html"])
+        results = report["html"].split('<div class="results">')[1]
+        self.assertNotIn("T0", report["html"])
+        self.assertIn("Final R5", report["html"])
+        self.assertIn("回损 / 插损", results)
+        self.assertIn("Diff1 TDR", results)
         self.assertIn("26.56</text>", results)
         self.assertIn("IL @ 26.56 GHz =", results)
         for svg, count in zip(re.findall("<svg.*?</svg>", results, re.S), (3, 2), strict=True):
@@ -1162,7 +1278,7 @@ class FinalReportTests(unittest.TestCase):
             self.assertEqual([p[0] for p in f["peaks"]], [26.55, 26.58])
             self.assertAlmostEqual(f["peaks"][0][1], 20*math.log10(.25))
             self.assertAlmostEqual(f["il"], 20*math.log10(.8))
-            for term in ("▲103.2 Ω @ -2 ps", "▼76.8 Ω @ 5 ps", 'data-min="80" data-max="100"',
+            for term in ("103.2 Ω @ -2 ps", "76.8 Ω @ 5 ps", 'data-min="75" data-max="105"',
                          '<clipPath id="tdr">', 'clip-path="url(#tdr)"'):
                 self.assertIn(term, report["html"])
             self.cache["curveHash"] = "0"*64
@@ -1187,6 +1303,7 @@ class FinalReportTests(unittest.TestCase):
         self.state["antipadLayers"][0]["axes"][0]["label"] = evil
         self.state["antipadLayers"][0]["pads"][2]["id"] = evil
         report = render(self.state)
-        self.assertGreaterEqual(report["html"].count(escape(evil)), 5)
+        self.assertIn(f"<h1>{escape(evil)}</h1>", report["html"])
+        self.assertNotIn("归档记录", report["html"].split("<main>")[0])
         self.assertNotRegex(report["html"], r"(?i)<script|https?://|<link|<img")
         self.assertEqual(report["filename"], "via-final-script.html")

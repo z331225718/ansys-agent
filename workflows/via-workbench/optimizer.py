@@ -559,8 +559,12 @@ def _prepare(t, p, root):
     if p["index"]:
         require(t["resumeVersion"] == item["baseVersion"], "候选出发版不同")
         t["trial"] = [item.get("direction", item["detail"]), item.get("preview", item["readback"]), item["detail"]]
+        if p["mode"] == "real":
+            round_plots.restore_flatness(root, t)
         t["adjustment"] = workflow.adjustment(item, t["frozenValues"], task=t,
                                               root=root if p["mode"] == "real" else None)
+        if p["mode"] == "real":
+            workflow.tdr_flatness.bind(t, item, t["adjustment"])
     workflow.prepare(t, item)
     grant = dict(projectHash=item["projectHash"], runId=p["runId"], mode=p["mode"], settings=p["settings"],
                  bestOnly=p.get("bestOnly", False), purgeStaging=p.get("purgeStaging", False),

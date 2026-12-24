@@ -16,13 +16,15 @@ import re
 import sys
 
 from board_native import is_ground_net
-from antipad_extract import _point_in_poly
+import antipad_extract
+from antipad_extract import _point_in_poly, _dist_point_to_segment
 import ground_patch
 import layer_names
 import opt_curves
 import round_curves
 import round_plots
 import scoring
+from project_paths import task_folder_name
 
 EDGE = 26.56
 RL = "#03639b"
@@ -278,7 +280,117 @@ def _same_layer(a, b, names):
             or bool(set(_layer_matches(a, names)).intersection(_layer_matches(b, names))))
 
 
-def _changes(rows, final, layers, notes, owners, state):
+def _outline(geom, axis, route):
+    """改过开窗的轴只用回读值。未改的轴保留原始多边形，不把到边界的最短距离当作圆半径。"""
+    radius = route.get("afterMil", axis.get("r"))
+    contours = [] if route else geom.get("contours", [])
+    size = None
+    if contours:
+        p, n = geom["p"], geom["n"]
+        points = [pt for poly in contours for pt in poly]
+        xs, ys = zip(*points)
+        size = [max(xs) - min(xs), max(ys) - min(ys)]
+        shape = "异形"
+        if radius and len(contours) == 1 and _full_bridge(geom, radius):
+            if all(abs(_dist_point_to_segment(*pt, *p, *n)[0] - radius) < .02 for pt in points):
+                shape = "跑道"
+        elif len(contours) == 2:
+            # 两个独立圆必须分别与 P、N 同心且等径。
+            circles = sorted(contours, key=lambda poly: math.dist(p, poly[0]))
+            distances = [math.dist(c, pt) for c, poly in zip((p, n), circles) for pt in poly]
+            if min(map(len, circles)) >= 9 and max(distances) - min(distances) < .002:
+                radius = sum(distances) / len(distances)
+                shape = "双圆"
+        if shape == "异形":
+            radius = None
+    elif route:
+        shape = route["shape"]
+    elif axis.get("bridge") is True or axis.get("shape") or axis.get("bridge") is False:
+        shape = _shape(axis.get("bridge"), axis.get("shape"))
+    else:
+        shape = "待核" if radius else "—"
+    pitch = geom.get("pitchMil")
+    if radius and shape == "跑道" and pitch:
+        size = [pitch + 2 * radius, 2 * radius]
+    elif radius and shape == "双圆":
+        size = [2 * radius, 2 * radius]
+    return dict(shape=shape, radiusMil=radius, sizeMil=size, contours=contours)
+
+
+def _layer_rows(layers, groups, uncertain, uncertain_layers, *, native=False):
+    """每一行是一个物理层的一个孔轴，包含未调整及恢复到原尺寸的层。"""
+    output = []
+    names = [layer["name"] for layer in layers]
+    by_layer = {}
+    for (name, index), group in groups.items():
+        if (name, index) in uncertain or name in uncertain_layers:
+            continue
+        matches = _layer_matches(name, names)
+        if native and len(matches) != 1:
+            continue
+        by_layer.setdefault(matches[0] if matches else name, {})[index] = group
+    if not native:
+        layers = [*layers, *(dict(name=name) for name in [*by_layer, *sorted(uncertain_layers)]
+                              if name not in names)]
+    for layer in layers:
+        name = layer["name"]
+        axes = layer.get("axes")
+        known = by_layer.get(name, {})
+        pending = dict(layer=name, axis="", pending=True)
+        if (names.count(name) > 1 or not native and name in uncertain_layers
+                or axes is not None and (not isinstance(axes, (list, tuple)) or not axes)):
+            if pending not in output:
+                output.append(pending)
+            continue
+        if not axes and not known:
+            output.append(pending)
+            continue
+        options = enumerate(axes) if axes else ((i, {}) for i in known)
+        for i, axis in options:
+            group = known.get(i, {})
+            if not isinstance(axis, dict) or (not native and (name, i) in uncertain):
+                output.append(dict(pending, axis=f"轴 {i+1}"))
+                continue
+            geom = _geometry(layer, axis) if axes else group.get("geometry")
+            if geom is None:
+                output.append(pending)
+                continue
+            if native:
+                # 原生层表可能比预览多出孔轴。仅对唯一对应轴补用已登记的 NFP。
+                hits = [g for g in known.values() if all(geom.get(s) is not None
+                        and geom[s] == g["geometry"].get(s) for s in ("p", "n"))]
+                group = hits[0] if len(hits) == 1 else {}
+            params = group.get("params", {})
+            route = {} if native else params.get("routekeepout", {})
+            nfp = axis.get("nfpMil")
+            pair = axis.get("nfpPairMil")
+            if not (isinstance(pair, list) and len(pair) == 2
+                    and all(d is None or _num(d) and d >= 0 for d in pair)):
+                pair = None
+            if "nfp" in params and (not native or nfp is None and pair is None):
+                nfp, pair = params["nfp"]["afterMil"], None
+            grounds = sorted({(pad["x"], pad["y"]) for pad in geom.get("grounds", [])
+                              if not pad.get("pin") and (pad.get("drillR") or
+                              _num(pad.get("span")) and pad["span"] > 0)})
+            label = axis.get("label") or group.get("axis") or ""
+            if axes and len(axes) > 1 and sum(a.get("label") == label for a in axes if isinstance(a, dict)) != 1:
+                label = f"{label} {i+1}".strip()
+            output.append(dict(layer=name, axis=label, multiple=len(axes or known) > 1, pending=False,
+                               pitchMil=geom.get("pitchMil"), p=geom.get("p"), n=geom.get("n"),
+                               grounds=grounds, nfpMil=nfp, nfpPairMil=pair,
+                               **_outline(geom, axis, route)))
+    return output
+
+
+def prepare_geometry(root, task):
+    """仅在用户导出已归档任务时按需异步读取最佳工程。"""
+    if task.get("phase") != 5:
+        raise ValueError("请先选择已归档任务")
+    _, final = _series(task)
+    return antipad_extract.final_geometry(root, task, final, prepare=True)["state"]
+
+
+def _resolve_geometry(rows, final, layers, notes, owners, state, snapshot):
     # 每个轴单独维护执行尺寸，只有唯一匹配才推进该轴的状态。
     groups = {}
     patches = []
@@ -304,11 +416,18 @@ def _changes(rows, final, layers, notes, owners, state):
 
     for name in names:
         register(name)
-    for row in _chain(rows, final, notes):
+    def unresolved():
+        return [], (_layer_rows(snapshot, {}, set(), set(), native=True) if snapshot else
+                    [dict(layer=name, axis="", pending=True) for name in dict.fromkeys(names)])
+
+    lineage = list(_chain(rows, final, notes))
+    if final is not rows[0] and not lineage:
+        return unresolved()
+    for row in lineage:
         adj = row.get("adjustment") or _submission(row).get("adjustment")
         if not adj:
             notes.append(f"待核：{row['version']} 缺登记改动")
-            return []
+            return unresolved()
         ownership = _ownership(state, owners, row, final)
         _, _, competitor, conflict = ownership
         if competitor and not conflict:
@@ -366,7 +485,7 @@ def _changes(rows, final, layers, notes, owners, state):
             if not name or len(matches) > 1:
                 notes.append(f"待核：{name} 物理层缺失或有歧义")
                 if not name:
-                    return []
+                    return unresolved()
                 uncertain_layers.update(matches)
                 continue
             if not matches:
@@ -494,6 +613,7 @@ def _changes(rows, final, layers, notes, owners, state):
                 if shape is None and "bridge" not in part:
                     shape = item.get("shape", item["beforeShape"])
                 item.update(bridge=bridge, shape=_shape(bridge, shape))
+    resolved = _layer_rows(snapshot or layers, groups, uncertain, uncertain_layers, native=bool(snapshot))
     changes = []
     for key, group in groups.items():
         if key in uncertain or key[0] in uncertain_layers:
@@ -506,13 +626,13 @@ def _changes(rows, final, layers, notes, owners, state):
                 del params[k]
         if params:
             changes.append(group)
-    return changes + patches
+    return changes + patches, resolved
 
 
 def _folders(task, ticket, storage_root, task_dir, queue_root):
     ident = task.get("id", "")
     if not task_dir and storage_root and re.fullmatch(r"[\w-][\w.-]*", ident):
-        task_dir = Path(storage_root) / "tasks" / ident
+        task_dir = Path(storage_root) / "tasks" / task_folder_name(task)
     if not isinstance(ticket, str) or not re.fullmatch(r"[\w-]{1,100}", ticket):
         return
     if task_dir:
@@ -791,29 +911,35 @@ def _read(folders, cache, row, records, kind, label, notes, conflict, best, reus
     return points, "基于绘图采样缓存" if points else "缺数据"
 
 
-def _frequency_stats(points, label, notes):
+def _frequency_stats(points, label, notes, config):
+    start, edge, stop = (config.get(k) for k in ("起始频率", "分界频率", "截止频率"))
+    if not (all(_num(x) for x in (start, edge, stop)) and 0 <= start < edge < stop):
+        start, edge, stop = 0, EDGE, 40
+    bands = [(start, edge), (edge, stop)]
+    mask = config.get("主频段门限")
+    mask = mask if _num(mask) and mask < 0 else -15
     end = points[-1][0] if points else 0
-    if points and end < 40:
-        notes.append(f"{label} 数据未达40G，截止 {_fmt(end)} GHz")
+    if points and end < stop:
+        notes.append(f"{label} 数据未达{_fmt(stop)}G，截止 {_fmt(end)} GHz")
     if any(_num(y) and y > 0 for _, *ys in points for y in ys):
         notes.append(f"{label} 存在异常正 dB，图形裁剪至 0 dB，标注保留实值")
     peaks = []
-    for lo, hi in ((0, EDGE), (EDGE, 40)):
+    for lo, hi in bands:
         peaks.append(max(([x, r] for x, r, _ in points if lo <= x <= hi and _num(r)),
                          default=None, key=lambda pt: pt[1]))
     il = None
     interpolated = False
     for i, (x, _, y) in enumerate(points):
-        if abs(x-EDGE) <= 1e-12:
+        if abs(x-edge) <= 1e-12:
             il = y if _num(y) else None
             break
-        if x > EDGE:
+        if x > edge:
             if i and _num(y) and _num(points[i-1][2]):
                 a, _, b = points[i-1]
-                il = _finite(b + (y-b)*((EDGE-a)/(x-a)))
+                il = _finite(b + (y-b)*((edge-a)/(x-a)))
                 interpolated = True
             break
-    return dict(end=end, peaks=peaks, il=il, interpolated=interpolated)
+    return dict(end=end, peaks=peaks, il=il, interpolated=interpolated, bands=bands, mask=mask)
 
 
 def build_final_report_data(case_state: dict, *, storage_root=None, task_dir=None, queue_root=None) -> dict:
@@ -831,7 +957,13 @@ def build_final_report_data(case_state: dict, *, storage_root=None, task_dir=Non
         notes.append(f"归档记录版本 {archive['version']}，以当前工程最佳 {final['version']} 为准")
     layers = case_state.get("antipadLayers") or task.get("layers") or []
     owners = _owners(case_state)
-    changes = _changes(rows, final, layers, notes, owners, case_state)
+    cached = antipad_extract.final_geometry(queue_root, task, final)
+    snapshot = cached.get("layers") or []
+    if any(not isinstance(l, dict) or not isinstance(l.get("name"), str) or not l["name"].strip()
+           for l in snapshot):
+        snapshot = []
+        notes.append("待核：最佳版原生层表无效")
+    changes, final_layers = _resolve_geometry(rows, final, layers, notes, owners, case_state, snapshot)
     same = final is rows[0]
     ownership = _ownership(case_state, owners, final, final)
     folders, cache, records, conflict = _sources(
@@ -843,17 +975,24 @@ def build_final_report_data(case_state: dict, *, storage_root=None, task_dir=Non
         return _read(folders, cache, final, records, kind, "Final", notes, conflict,
                      task["best"], ownership[2] is not None)
 
+    config = task.get("frozenValues")
+    config = config if isinstance(config, dict) else {}
+    target = config.get("目标差分阻抗")
+    target = target if _num(target) and 0 < target <= 1000 else 90
     points, source = read("frequency")
-    rl_il = dict(Final=dict(points=points, source=source, **_frequency_stats(points, "Final", notes)))
+    rl_il = dict(Final=dict(points=points, source=source, **_frequency_stats(points, "Final", notes, config)))
     points, source = read("tdr")
     valid = [p for p in points if _num(p[1])]
-    tdr = dict(Final=dict(points=points, source=source,
+    tdr = dict(Final=dict(points=points, source=source, target=target,
                           low=min(valid, key=lambda p: p[1], default=None),
                           high=max(valid, key=lambda p: p[1], default=None)))
 
     def meta(row):
         return dict(version=row["version"], number=row["number"], cycleId=row.get("cycleId", 1))
     return dict(ok=True, status="ok", error="", id=task.get("id", ""), name=task.get("name", ""),
+                finalLayers=final_layers, native=bool(snapshot), route=task.get("route", ""),
+                nets=[task.get("p"), task.get("n")],
+                patches=[c for c in changes if c.get("kind") == "groundPatch"],
                 archive=archive, t0=meta(rows[0]), final=meta(final), same=same, changes=changes,
                 rl_il=rl_il, tdr=tdr, notes=notes, generated=datetime.now().astimezone().isoformat(timespec="seconds"))
 
@@ -877,113 +1016,189 @@ def _placeholder(message):
             + _text(230, 60, message) + '</svg>')
 
 
-def _diagram(change, index):
-    g = change["geometry"]
-    if "p" not in g:
-        return _placeholder("缺原始层几何坐标")
-    params = change["params"]
-    route = params.get("routekeepout", {})
-    nfp = params.get("nfp", {})
-    a, b = g["p"], g["n"]
-    nearby = [a, b] + [g[k]["xy"] for k in ("P", "N") if k in g]
-    margin = max(1, change.get("radiusMil") or 0, route.get("beforeMil", 0),
-                 route.get("afterMil", 0), nfp.get("afterMil", 0)/2)
-    xs, ys = zip(*nearby)
-    scale = min(410/(max(xs)-min(xs)+2*margin), 192/(max(ys)-min(ys)+2*margin))
+def _dim(value):
+    return "—" if value is None else _fmt(round(value, 3))
+
+
+def _size(row):
+    shape, radius, size = row["shape"], row["radiusMil"], row["sizeMil"]
+    if shape == "异形" and size:
+        return f"{_dim(size[0])} × {_dim(size[1])}  XY"
+    if not radius:
+        return "—"
+    r = f"R{_dim(radius)}"
+    if shape == "跑道" and size:
+        return f"{r} · {_dim(size[0])} × {_dim(size[1])}"
+    if shape == "双圆":
+        return f"{r} · 2 × Ø{_dim(radius * 2)}"
+    return r
+
+
+def _symbol(row, cy, height):
+    """按孔轴朝向缩放真实轮廓或登记的标准开窗。"""
+    p, n, r = row.get("p"), row.get("n"), row.get("radiusMil")
+    if not p or not n:
+        return ""
+    polygons = row["contours"]
+    if not polygons and (not r or row["shape"] not in ("双圆", "跑道")):
+        return ""
+    points = [pt for poly in polygons for pt in poly] or [p, n]
+    xs, ys = zip(*points)
+    pad = 0 if polygons else r
+    factor = min(58 / max(.001, max(xs) - min(xs) + 2 * pad),
+                 height / max(.001, max(ys) - min(ys) + 2 * pad))
 
     def xy(point):
-        return (230+(point[0]-(max(xs)+min(xs))/2)*scale,
-                130-(point[1]-(max(ys)+min(ys))/2)*scale)
+        return (145 + (point[0] - (min(xs)+max(xs))/2) * factor,
+                cy - (point[1] - (min(ys)+max(ys))/2) * factor)
 
-    p, n = xy(a), xy(b)
-    out = ['<svg viewBox="0 0 460 284">', _text(135, 19, "┄ T0 虚线", "#65768d"),
-           _text(228, 19, "━ Final 实线", RL), _text(311, 19, "● 信号", IL), _text(382, 19, "● GND", TEAL),
-           f'<defs><clipPath id="layer{index}"><rect y="28" width="460" height="204"/></clipPath></defs>',
-           f'<g clip-path="url(#layer{index})">']
-    for old in (False, True):
-        color = "#65768d" if old else RL
-        style = 'stroke-dasharray="5 4"' if old else ""
-        radius = (route.get("beforeMil" if old else "afterMil", change["radiusMil"]) or 0)*scale
-        if old and g["contours"]:
-            for polygon in g["contours"]:
-                pts = " ".join(f"{x:.3f},{y:.3f}" for x, y in map(xy, polygon))
-                out.append(f'<polygon points="{pts}" fill="none" stroke="{color}" stroke-width="2" {style}/>')
-        elif radius and (route or old):
-            if route.get("beforeShape" if old else "shape") == "跑道":
-                angle = math.degrees(math.atan2(n[1]-p[1], n[0]-p[0]))
-                out.append(f'<rect transform="translate({p[0]} {p[1]}) rotate({angle})" '
-                           f'x="{-radius}" y="{-radius}" width="{math.dist(p,n)+2*radius}" '
-                           f'height="{2*radius}" rx="{radius}" fill="none" stroke="{color}" stroke-width="2" {style}/>')
-            else:
-                for center in (p, n):
-                    out.append(_circle(center, radius, "none", f'stroke="{color}" stroke-width="2" {style}'))
-        if nfp:
-            for center in (p, n):
-                out.append(_circle(center, nfp["beforeMil" if old else "afterMil"]*scale/2,
-                                   "none", f'stroke="{IL}" stroke-width="2" {style}'))
-    for pad in g["grounds"]:
-        center = xy((pad["x"], pad["y"]))
-        if 10 <= center[0] <= 450 and 35 <= center[1] <= 225:
-            out.append(_circle(center, max(4, (pad.get("r") or 0)*scale), TEAL))
-            if pad.get("drillR"):
-                out.append(_circle(center, pad["drillR"]*scale, "white"))
-    out.append(_line(p, n, RL, 'stroke-width="1.7"'))
-    for side, center in (("P", p), ("N", n)):
-        if side in g:
-            out.append(_line(center, xy(g[side]["xy"]), TEAL, 'stroke-dasharray="3 2" stroke-width="2"'))
-        pad = g[side+"Pad"]
-        out.append(_circle(center, max(5, (pad.get("r") or 0)*scale), IL))
-        if pad.get("drillR"):
-            out.append(_circle(center, pad["drillR"]*scale, "white"))
-        sign = -1 if side == "P" else 1
-        dx, dy = n[0]-p[0], n[1]-p[1]
-        length = math.hypot(dx, dy) or 1
-        out.append(_text(center[0]+sign*15*dx/length, center[1]+sign*15*dy/length+4, side))
-    out.append("</g>")
-    out.append(_text(230, 249, f'P/N pitch {g["pitchMil"]:.3f} mil', RL))
-    if "P" in g:
-        out.append(_text(230, 271, "     ".join(f'{s}–GND {g[s]["distanceMil"]:.3f} mil' for s in "PN"), TEAL))
-    return "".join(out) + "</svg>"
-
-
-def _card(change, index):
-    if change.get("kind") == "groundPatch":
-        start, end = change["startMm"], change["endMm"]
-        return ('<article class="change"><div>'
-                f'<h3>{_esc(change["layer"])}　参考地补铜 · {_esc(change["groundNet"])}</h3>'
-                f'<p>{_esc(change["version"])} · 出线层 {_esc(change["routeLayer"])}</p>'
-                f'<p>中轴 ({_fmt(start[0])}, {_fmt(start[1])}) → ({_fmt(end[0])}, {_fmt(end[1])}) mm</p></div>'
-                f'<div><p>长 × 宽　{_fmt(change["lengthMil"])} × {_fmt(change["widthMil"])} mil</p>'
-                f'<p>该轮净增铜 {_fmt(change["addedAreaMil2"])} mil² · 最小净距 {_fmt(change["gapMil"])} mil</p>'
-                f'<p>接地回读　{_esc(change["readback"])}</p></div></article>')
-    g = change["geometry"]
-    details = []
-    for kind, item in change["params"].items():
-        title = {"routekeepout": "routekeepout 半径", "nfp": "NFP 直径"}.get(kind, kind)
-        line = (f'{title}　{_fmt(item["beforeMil"])} → {_fmt(item["afterMil"])} mil '
-                f'（Δ {item["deltaMil"]:+.4f} mil）')
-        if "shape" in item:
-            line += f' · {item["beforeShape"]} → {item["shape"]}'
-            if item["beforeBridge"] != item["bridge"]:
-                line += "（加桥）" if item["bridge"] else "（去桥）"
-        details.append(line)
-    if "routekeepout" not in change["params"]:
-        details.append("routekeepout 无登记净改动")
-    details.append("GND 到 P/N 距离")
-    if "P" not in g:
-        details.append("缺原始层几何/地孔数据，无法计算")
+    a, b = xy(p), xy(n)
+    out = [f'<g fill="#e4f4f2" stroke="{TEAL}" stroke-width="1.4">']
+    if polygons:
+        for poly in polygons:
+            pts = " ".join(f"{x:.2f},{y:.2f}" for x, y in map(xy, poly))
+            out.append(f'<polygon points="{pts}"/>')
+    elif row["shape"] == "跑道":
+        angle = math.degrees(math.atan2(a[1]-b[1], b[0]-a[0]))
+        rad = r * factor
+        out.append(f'<rect transform="translate({a[0]} {a[1]}) rotate({-angle})" '
+                   f'x="{-rad}" y="{-rad}" width="{math.dist(a,b)+2*rad}" height="{2*rad}" rx="{rad}"/>')
     else:
-        for side in "PN":
-            pad = g[side]
-            desc = "地孔中心距（基线几何）" if pad["drilled"] else "地焊盘中心距（未区分孔型，基线几何）"
-            ident = "" if pad["id"] is None else f' #{pad["id"]}'
-            details.append(f'{side} → GND{ident}　{_fmt(pad["distanceMil"])} mil · {desc}')
-    pitch = g["pitchMil"]
-    details.append("P/N pitch　" + ("缺原始层几何数据" if pitch is None else f'{_fmt(pitch)} mil（{g["source"]}）'))
-    caption = "几何示意（基于基线层坐标与登记执行尺寸）" if "p" in g else ""
-    return ('<article class="change"><figure>' + _diagram(change, index) + f'<figcaption>{caption}</figcaption></figure>'
-            f'<div><h3>{_esc(change["layer"])}　{_esc(change["axis"])}</h3>'
-            + "".join(f'<p>{_esc(line)}</p>' for line in details) + '</div></article>')
+        out.extend(_circle(c, r * factor, "#e4f4f2") for c in (a, b))
+    out.append("</g>")
+    out.extend(_circle(c, min(2.5, height / 7), "#174664") for c in (a, b))
+    return "".join(out)
+
+
+def _label(x, y, s, width, font=15, color="#203d52", weight=500):
+    # 固定单元格边界，长叠层名仍完整保留在矢量文字中。
+    estimate = sum(1 if ord(c) > 255 else .6 for c in str(s)) * font
+    fit = f' textLength="{width}" lengthAdjust="spacingAndGlyphs"' if estimate > width else ""
+    return (f'<text x="{x}" y="{y}" fill="{color}" font-weight="{weight}" '
+            f'font-size="{font}"{fit}>{_esc(s)}</text>')
+
+
+def _position_map(points, top, height):
+    xs, ys = zip(*(point for _, point in points))
+    scale = min(222 / max(1, max(xs)-min(xs)), (height-48) / max(1, max(ys)-min(ys)))
+    out = []
+    if any(math.dist(pt, other)*scale < 24
+           for i, (_, pt) in enumerate(points) for _, other in points[i+1:]):
+        return ""
+    for label, (x, y) in points:
+        a = 136+(x-(min(xs)+max(xs))/2)*scale
+        b = top+height/2-(y-(min(ys)+max(ys))/2)*scale
+        color = TEAL if label.startswith("G") else "#174664"
+        out.extend([_circle((a, b), 11, color), _text(a, b+4, label, "white")])
+    return '<g font-size="12" font-weight="600">' + "".join(out) + "</g>"
+
+
+def _sheet(data):
+    rows, patches = data["finalLayers"], data["patches"]
+    groups, points, keys = [], {}, []
+    for row in rows:
+        if row["pending"]:
+            groups.append(([row["layer"]], row, None))
+            continue
+        pair = tuple(tuple(row[s]) if row[s] else None for s in ("p", "n"))
+        key = (pair, tuple(row["grounds"]), row["pitchMil"])
+        if key not in keys:
+            keys.append(key)
+        code = keys.index(key) + 1
+        # 仅在层数多时合并连续且完全相同的简写层，避免漏掉中间不同的层。
+        if len(rows) > 15 and groups and not row["multiple"]:
+            names, last, _ = groups[-1]
+            x, y = (re.fullmatch(r"L(\d+)", l) for l in (names[-1], row["layer"]))
+            if x and y and int(x[1])+1 == int(y[1]) and dict(row, layer=last["layer"]) == last:
+                names.append(row["layer"])
+                continue
+        groups.append(([row["layer"]], row, code))
+    loc = []
+    for code, (pair, grounds, pitch) in enumerate(keys, 1):
+        labels = []
+        for side, xy in zip("PN", pair):
+            if xy:
+                label = side + (str(code) if len(keys) > 1 else "")
+                points[label] = xy
+                labels.append(label)
+        gnames = []
+        for xy in grounds:
+            label = next((k for k, pt in points.items() if k.startswith("G") and xy == pt), None)
+            if not label:
+                label = "G" + str(1+sum(k.startswith("G") for k in points))
+                points[label] = xy
+            gnames.append(label)
+        prefix = f"孔组 {code}　" if len(keys) > 1 else ""
+        loc.append(prefix + ("/".join(labels) or "P/N") + " 孔距 " + _dim(pitch) +
+                   "　·　GND Via  " + ("  ".join(gnames) or "—"))
+    count = len(groups) or 1
+    coord_rows = math.ceil(len(points)/3)
+    fixed = 42 + len(patches)*26 + len(loc)*24 + 56
+    reserve = max(142, 23*len(points)+8) if 1 < len(points) <= 8 and len(keys) == 1 and count <= 12 else 26*coord_rows
+    h = max(16, min(64, (720-fixed-reserve)/count))
+    font = min(16, round(h*.7, 1))
+    out = ['<rect width="600" height="35" rx="3" fill="#eaf0f4"/>']
+    cols = [(12, "物理层"), (116, "Route Keepout"), (248, "半径 / 外形尺寸"), (426, "NFP 直径")]
+    if len(keys) > 1:
+        cols.append((538, "孔组"))
+    out.extend(_label(x, 23, s, 154, 14, "#355267", 600) for x, s in cols)
+    y = 36
+    if not groups:
+        out.append(_label(12, y+31, "缺逐层几何记录，尺寸待核", 570, 16, IL))
+        y += 56
+    for names, row, code in groups:
+        label = names[0] if len(names) == 1 else names[0]+"–"+names[-1]
+        mid = y+h/2
+        axis = row["axis"] if row.get("multiple") else ""
+        if axis and h >= 34:
+            out.append(_label(12, mid-1, label, 98, font, weight=650))
+            out.append(_label(12, mid+14, axis, 98, 12, "#5a7382"))
+        else:
+            out.append(_label(12, mid+font*.33, label+(" "+axis if axis else ""), 99, font, weight=650))
+        if row["pending"]:
+            out.append(_label(125, mid+font*.33, "尺寸待核", 235, font, IL))
+        else:
+            def diameter(d):
+                return "无" if d == 0 else "—" if d is None else "Ø"+_dim(d)
+            nfp = (" / ".join(map(diameter, row["nfpPairMil"])) if row["nfpPairMil"]
+                   else diameter(row["nfpMil"]))
+            out.append(_symbol(row, mid, min(38, .74*h)))
+            for x, s, w in [(181, row["shape"], 60), (248, _size(row), 170), (426, nfp, 103)]:
+                out.append(_label(x, mid+font*.33, s, w, font))
+            if len(keys) > 1:
+                out.append(_label(547, mid+font*.33, code, 49, font, TEAL, 600))
+        y += h
+        out.append(_line((0, y), (600, y), "#d5e1e8"))
+    for patch in patches:
+        text = (f'{patch["layer"]}　{patch["groundNet"]} 补铜　'
+                f'{_dim(patch["lengthMil"])} × {_dim(patch["widthMil"])}')
+        out.append(_label(12, y+19, text, 575, 15, TEAL, 600))
+        y += 26
+    y += 35
+    out.append(_label(10, y, "孔中心坐标", 160, 18, weight=650))
+    out.append(_label(312, y, "主 P 孔为原点  ·  (X, Y)  /  mil", 275, 15, "#546d80"))
+    y += 6
+    for text in loc:
+        out.append(_label(10, y+18, text, 580, 15, TEAL, 600))
+        y += 24
+    if not points:
+        out.append(_label(10, y+27, "未记录孔位", 580, 15, "#546d80"))
+        y += 40
+    area = 722-y
+    diagram = 1 < len(points) <= 8 and len(keys) == 1 and area >= max(130, 23*len(points))
+    if diagram:
+        diagram = _position_map(list(points.items()), y, area)
+        out.append(diagram)
+    for i, (label, xy) in enumerate(points.items()):
+        if diagram:
+            x, top, width = 310, y+(i+.5)*area/len(points)+5, 231
+        else:
+            x, top, width = 12+(i%3)*200, y+24+(i//3)*26, 150
+        out.append(_label(x, top, label, 34, 15, TEAL if label.startswith("G") else "#174664", 650))
+        out.append(_label(x+37, top, f"({_dim(xy[0])}, {_dim(xy[1])})", width, 15))
+    height = max(730, y+coord_rows*26+9)
+    return (f'<svg class="sheet" viewBox="0 0 600 {height}" preserveAspectRatio="xMidYMin meet" '
+            'role="img" aria-label="逐层开窗、NFP 和地孔坐标">' + "".join(out) + "</svg>")
 
 
 def _path(points, index, X, Y):
@@ -1046,13 +1261,19 @@ def _callouts(marks, occupied, clip):
     return out
 
 
-def _chart(row, freq, version):
-    name = "RL / IL" if freq else "TDR"
-    title = "回波损耗与插入损耗" if freq else "差分阻抗时域响应"
-    subtitle = ("线性频率 · 左轴 RL = max(SDD11, SDD22) · 右轴 IL = SDD21" if freq
-                else "时间 (ps) · 差分阻抗 (Ω) · 参考阻抗 90 Ω")
-    head = (f'<section><h3><b>结果 {1 if freq else 2}</b> {name} · {_esc(version)}（Final）</h3>'
-            f'<h4>{title}</h4><small>{subtitle}　|　来源 · {_esc(row["source"])}</small>')
+def _chart(row, freq):
+    name = "回损 / 插损" if freq else "Diff1 TDR"
+    if freq:
+        (start, edge), (_, stop) = row["bands"]
+        mask = row["mask"]
+        subtitle = "RL = max(SDD11, SDD22)　·　IL = SDD21"
+    else:
+        target = row["target"]
+        subtitle = f"参考阻抗 {_dim(target)} Ω"
+    source = _esc(row["source"])
+    if freq and row["points"] and row["end"] < stop:
+        source = f'<span class="warn">截止 {_dim(row["end"])} GHz</span>'
+    head = f'<section><h3>{name}<small>{subtitle}　·　{source}</small></h3>'
     points = row["points"]
     if not points or not any(_num(y) for _, *ys in points for y in ys):
         return head + _placeholder("缺 RL / IL 数据" if freq else "缺 TDR 数据") + "</section>"
@@ -1061,8 +1282,8 @@ def _chart(row, freq, version):
     red = "#b02744"
     if freq:
         xmin = 0
-        xmax = max(EDGE, math.ceil(max(p[0] for p in points)/5)*5)
-        low = -10*math.ceil(max([20]+[-p[1] for p in points if _num(p[1])])/10)
+        xmax = max(edge, math.ceil(max(p[0] for p in points)/5)*5)
+        low = -10*math.ceil(max([20, -mask]+[-p[1] for p in points if _num(p[1])])/10)
         right = -math.ceil(max([1]+[-p[2] for p in points if _num(p[2])]))
         high = 0
     else:
@@ -1070,7 +1291,10 @@ def _chart(row, freq, version):
         if xmin == xmax:
             margin = max(1, math.ulp(float(xmin)))
             xmin, xmax = xmin-margin, xmax+margin
-        low, high = 80, 100
+        # 保留常用的 ±10 Ω 视窗，超出时按整刻度扩展，避免削去高阻峰或低阻谷。
+        span = max(10, target-row["low"][1], row["high"][1]-target)
+        bound = 5 * math.ceil(span / 5)
+        low, high = target-bound, target+bound
         right = low
 
     def X(x):
@@ -1079,7 +1303,7 @@ def _chart(row, freq, version):
     def Y(y, floor=low):
         return 44+370*(high-y)/(high-floor)
 
-    out = [head, f'<svg viewBox="0 0 960 514" data-min="{low}" data-max="{high}" data-right-min="{right}" '
+    out = [head, f'<svg viewBox="0 0 960 478" data-min="{low}" data-max="{high}" data-right-min="{right}" '
            f'data-right-max="{high}"><defs><clipPath id="{clip}"><rect x="80" y="44" width="800" '
            'height="370"/></clipPath></defs>', _text(80, 23, "RL (dB)" if freq else "TDR (Ω)", ink)]
     ticks = 5 if freq else 10
@@ -1092,19 +1316,19 @@ def _chart(row, freq, version):
             out.append(_text(890, y+4, _fmt(right*i/ticks), IL, "start"))
     for i in range(9):
         x = 80+100*i
-        if freq and abs(x-X(EDGE)) < 43:
+        if freq and abs(x-X(edge)) < 43:
             continue
         out += [_line((x, 44), (x, 414), "#e1e8ee"), _text(x, 437, f"{xmin+(xmax-xmin)*i/8:.5g}")]
-    out.append(_text(480, 462, "Frequency (GHz, 线性轴)" if freq else "Time (ps)"))
+    out.append(_text(480, 462, "频率 (GHz)" if freq else "时间 (ps)"))
     occupied = set()
     if freq:
-        out += [_text(880, 23, "IL (dB)", IL), _text(X(EDGE), 437, "26.56", red),
-                _line((X(EDGE), 44), (X(EDGE), 414), "#879aaa", 'stroke-dasharray="5 4"'),
-                _line((80, Y(-15)), (X(EDGE), Y(-15)), red, 'stroke-width="2" stroke-dasharray="8 4"'),
-                _text(90, Y(-15)-8, "RL mask -15 dB (0–26.56 GHz)", red, "start")]
-        occupied.update((u, v) for u in range(8, 32) for v in range(int(Y(-15)//10)-3, int(Y(-15)//10)+1))
+        out += [_text(880, 23, "IL (dB)", IL), _text(X(edge), 437, _fmt(edge), red),
+                _line((X(edge), 44), (X(edge), 414), "#879aaa", 'stroke-dasharray="5 4"'),
+                _line((X(start), Y(mask)), (X(edge), Y(mask)), red, 'stroke-width="2" stroke-dasharray="8 4"'),
+                _text(90, Y(mask)-8, f"RL mask {_fmt(mask)} dB ({_fmt(start)}–{_fmt(edge)} GHz)", red, "start")]
+        occupied.update((u, v) for u in range(8, 36) for v in range(int(Y(mask)//10)-3, int(Y(mask)//10)+1))
     else:
-        out.append(_line((80, Y(90)), (880, Y(90)), "#9aabb8", 'stroke-dasharray="6 4"'))
+        out.append(_line((80, Y(target)), (880, Y(target)), "#9aabb8", 'stroke-dasharray="6 4"'))
     out.append(f'<g clip-path="url(#{clip})">')
     for index, color, floor in ([(1, ink, low), (2, IL, right)] if freq else [(1, ink, low)]):
         d = _path(points, index, X, lambda y: Y(y, floor))
@@ -1123,7 +1347,7 @@ def _chart(row, freq, version):
     out.append("</g>")
     marks, values = [], []
     if freq:
-        for (start, stop), peak in zip(((0, EDGE), (EDGE, 40)), row["peaks"]):
+        for (start, stop), peak in zip(row["bands"], row["peaks"]):
             end = min(stop, row["end"])
             band = f"{start}–{_fmt(end)}G" if end >= start else f"≥{start}G 未覆盖"
             if end < stop:
@@ -1131,52 +1355,55 @@ def _chart(row, freq, version):
             value = "缺失"
             if peak:
                 x, y = peak
-                value = f"{_fmt(y)} dB @ {_fmt(x)} GHz"
+                value = f"{_dim(y)} dB @ {_dim(x)} GHz"
                 marks.append((X(x), Y(min(0, y)), red, [f"{start}–{_fmt(end)} GHz RL 最大", value], ""))
             values.append(f"RL {band} max　{value}")
         y = row["il"]
         if y is not None:
-            marks.append((X(EDGE), Y(min(0, y), right), IL, [f"IL @ 26.56 GHz = {_fmt(y)} dB"], ""))
-        values.append("IL 26.56 GHz　" + ("缺失" if y is None else f"{_fmt(y)} dB")
+            marks.append((X(edge), Y(min(0, y), right), IL, [f"IL @ {_dim(edge)} GHz = {_dim(y)} dB"], ""))
+        values.append(f"IL {_dim(edge)} GHz　" + ("缺失" if y is None else f"{_fmt(y)} dB")
                       + ("（线性插值）" if row["interpolated"] else ""))
-        out += ['<rect x="318" y="474" width="324" height="32" rx="6" fill="white" stroke="#d4dee8"/>',
-                _line((340, 490), (375, 490), ink, 'stroke-width="3"'), _text(425, 495, "RL（左轴）", ink),
-                _line((500, 490), (535, 490), IL, 'stroke-width="3"'), _text(585, 495, "IL（右轴）", IL)]
     else:
         for key, label, name, color in (("high", "max", "最大", red), ("low", "min", "最小", TEAL)):
             x, y = row[key]
             arrow = "▲" if y > high else "▼" if y < low else ""
-            value = f"{arrow}{_fmt(y)} Ω @ {_fmt(x)} ps"
+            value = f"{arrow}{_dim(y)} Ω @ {_dim(x)} ps"
             marks.append((X(x), Y(min(high, max(low, y))), color, [f"{name} {value}"], arrow))
             values.append(f"{label}　{value}")
             if row["high"][1] == row["low"][1]:
                 values[0] = f"max = min　{value}"
                 marks[0] = (*marks[0][:3], [f"最大 = 最小 {value}"], arrow)
                 break
-        out += ['<rect x="708" y="474" width="172" height="32" rx="6" fill="white" stroke="#d4dee8"/>',
-                _line((724, 490), (759, 490), ink, 'stroke-width="3"'), _text(815, 495, "TDR（Ω）", ink)]
     out.extend(_callouts(marks, occupied, clip))
-    out.append('</svg><div class="values"><b>● Final 实线</b>')
-    out.extend(f"<span>{_esc(v)}</span>" for v in values)
-    return "".join(out) + "</div></section>"
-
+    return "".join(out) + '<desc>' + _esc(" · ".join(values)) + '</desc></svg></section>'
 
 
 _STYLE = """
-*{box-sizing:border-box}body{margin:32px auto;padding:0 24px;max-width:1120px;color:#162f46;background:white;
-font:15px/1.55 "Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
-h1{font-size:25px;margin:0}header{border-top:5px solid #00766b;padding:16px 0}
-h2{font-size:20px;border-bottom:2px solid #244b68;padding-bottom:8px}
-h3{margin:0 0 6px;font-size:17px}small,figcaption{color:#50677a}figure{margin:0;text-align:center}
-article,section{border:1px solid #d5e0e8;border-radius:10px;padding:18px;margin-bottom:18px}
-.change{display:grid;grid-template-columns:44% 1fr;gap:24px;align-items:center}
-p{margin:5px 0}svg{display:block;width:100%;font-size:14px}figcaption{font-size:12px}
-section h3 b{background:#00766b;color:white;border-radius:5px;padding:4px 10px;margin-right:8px;font-size:14px}
-section h4{font-size:20px;margin:16px 0 2px}section svg{margin-top:10px}
-.values{display:flex;gap:14px;border-top:1px solid #d5e0e8;padding:9px 0;font-size:13px}
-.values span{flex:1}.values b{width:95px}aside{color:#90410a}
-@media screen and (max-width:720px){.change,.values{display:block}.values span{display:block}}
-@media print{body{margin:0;padding:0;font-size:10pt}article,section,figure{break-inside:avoid}h2{break-after:avoid}}
+@page{size:A4 landscape;margin:0}
+*{box-sizing:border-box}
+body{margin:0;background:#e7eef2;color:#16364d;font:14px/1.35 "Microsoft YaHei",Arial,sans-serif;
+font-variant-numeric:tabular-nums;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+article{max-width:1440px;min-width:880px;margin:1.5vw auto;background:white;aspect-ratio:297/210;
+container-type:inline-size;display:grid;grid-template-rows:10% 84.5% 5.5%;padding:0 2.5%}
+header,footer,h2,h3{display:flex;align-items:center;justify-content:space-between;gap:1cqw}
+header{border-bottom:2px solid #16364d}
+h1,h2,h3{margin:0;line-height:1.25}
+h1{font-size:2.05cqw;overflow-wrap:anywhere;min-width:0}header b{color:#00766b;margin-right:1.3cqw}
+header small{font-size:1.22cqw;white-space:nowrap}
+main{display:grid;grid-template-columns:47% 51%;gap:2%;min-height:0;padding:1.2cqw 0 .5cqw}
+.dimensions{display:grid;grid-template-rows:auto 1fr;gap:.8cqw;border-right:1px solid #cedde5;padding-right:1.6cqw}
+h2,h3{font-size:1.55cqw;color:#153950}
+h2 small,h3 small{font-size:1.04cqw;font-weight:500;color:#526c7d}
+.results{display:grid;grid-template-rows:repeat(2,minmax(0,1fr));gap:1cqw}
+section{display:grid;grid-template-rows:auto minmax(0,1fr);gap:.32cqw}
+section+section{border-top:1px solid #cedde5;padding-top:.86cqw}
+section svg{font-size:17px}section .callout{font-size:15px}
+svg{display:block;width:100%;height:100%;min-width:0;min-height:0;font-family:Arial,"Microsoft YaHei",sans-serif}
+main>div,section{min-width:0;min-height:0}
+footer{border-top:1px solid #acc4d0;color:#526c7d;font-size:1.02cqw}
+.warn{color:#9f4514}strong{color:#00766b;font-weight:600}
+@media print{body{background:white}article{width:297mm;height:209.8mm;min-width:0;max-width:none;
+padding:0 7.4mm;margin:0;break-inside:avoid}}
 """
 
 
@@ -1184,28 +1411,41 @@ def render_final_report_html(case_state: dict, *, storage_root=None, task_dir=No
     data = build_final_report_data(case_state, storage_root=storage_root, task_dir=task_dir, queue_root=queue_root)
     if not data["ok"]:
         raise ValueError(data["error"])
-    archive = data["archive"]
-    count = len(data["changes"])
     safe = re.sub(r"[^A-Za-z0-9_-]+", "-", str(data["id"])).strip("-")[:80] or "case"
-    conclusion = " · ".join(str(archive[k]) for k in ("version", "result", "reason", "time") if archive.get(k))
+    version = data["final"]["version"]
+    route = data["route"]
+    count = len({row["layer"] for row in data["finalLayers"]})
+    name = data["name"] or data["id"]
+    title = f'<b>{_esc(route)}</b>' if route else ""
+    nets = " / ".join(str(n) for n in data["nets"] if n)
+    version_label = "　·　".join(filter(None, (nets, "Final "+str(version))))
+    source = "保留版 AEDB 回读" if data["native"] else "按归档记录还原 · 孔位取自签收几何"
+    pending = any(s.startswith("待核") for s in data["notes"]) or any(r["pending"] for r in data["finalLayers"])
+    alerts = []
+    if pending:
+        alerts.append("部分记录待核")
+    if any("异常正 dB" in s for s in data["notes"]):
+        alerts.append("异常正 dB")
+    if any("未核验" in s for s in data["notes"]):
+        alerts.append("采样来源待核")
+    if any(r.get("nfpPairMil") for r in data["finalLayers"]):
+        alerts.append("NFP 分列 P / N")
+    if any("补铜回读" in s for s in data["notes"]):
+        alerts.append("补铜待核")
+    if len(str(name)) > 32:
+        title += f'<span style="font-size:1.3cqw">{_esc(name)}</span>'
+    else:
+        title += _esc(name)
     out = ['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" '
-           'content="width=device-width,initial-scale=1"><title>Via Final</title>',
-           f'<style>{_STYLE}</style><body><header><h1>{_esc(data["name"])} · {_esc(data["id"])}</h1>',
-           f'<strong>T0 {_esc(data["t0"]["version"])} vs Final {_esc(data["final"]["version"])}</strong>',
-           f'<p>归档记录　{_esc(conclusion or "未提供")}</p><small>生成于 {data["generated"]} · '
-           '工程轮次登记与基线几何，曲线来源见各图</small></header>']
-    out.extend(f'<aside>{_esc(note)}</aside>' for note in data["notes"])
-    pending = any(note.startswith("待核") for note in data["notes"])
-    total = f"已确认 {count} 处，另有待核" if pending else f"共 {count} 处"
-    out.append(f'<h2>最佳与 T0 改动汇总（{total}）</h2>')
-    if data["same"]:
-        out.append("<p>最佳方案即 T0，无净改动（0 处层改动）</p>")
-    elif not count and not pending:
-        out.append("<p>无净改动</p>")
-    out.extend(_card(change, i) for i, change in enumerate(data["changes"]))
-    out.extend(["<h2>仿真结果（Final）</h2>", _chart(data["rl_il"]["Final"], True, data["final"]["version"]),
-                _chart(data["tdr"]["Final"], False, data["final"]["version"]), "</body></html>"])
-    summary = dict(changeCount=count, t0=data["t0"], final=data["final"], archiveVersion=archive.get("version"),
-                   notes=data["notes"], sources={k: {s: r["source"] for s, r in data[k].items()}
-                                                for k in ("rl_il", "tdr")})
+           'content="width=device-width,initial-scale=1">',
+           f'<title>{_esc(name)} · Final {_esc(version)}</title><style>{_STYLE}</style>',
+           f'<body><article><header><h1>{title}</h1><small>{_esc(version_label)}</small></header>',
+           f'<main><div class="dimensions"><h2>逐层尺寸<small>{count} 层　/　mil</small></h2>',
+           _sheet(data), '</div><div class="results">',
+           _chart(data["rl_il"]["Final"], True), _chart(data["tdr"]["Final"], False),
+           f'</div></main><footer><span>{source}</span><span class="warn">{" · ".join(alerts)}</span>',
+           '<span>— 未记录　·　无 已确认无 NFP</span></footer></article></body></html>']
+    summary = dict(layerCount=count, changeCount=len(data["changes"]), t0=data["t0"], final=data["final"],
+                   archiveVersion=data["archive"].get("version"), notes=data["notes"],
+                   sources={k: {s: r["source"] for s, r in data[k].items()} for k in ("rl_il", "tdr")})
     return dict(filename=f"via-final-{safe}.html", html="".join(out), summary=summary, data=data)

@@ -157,7 +157,7 @@ class Host(unittest.TestCase):
         self.assertEqual(lock,self.post(b))
         self.post(dict(b,key="two"),409)
         self.assertEqual(m.active(self.f.task())["plannedHash"],self.f.key)
-        self.f.h.trial(lockId=lock["lockId"])
+        self.f.h.trial(lockId=lock["lockId"], afterMil=7)
         self.f.h.dispatch()
         self.f.record(109,1.05)
         t=self.f.task()

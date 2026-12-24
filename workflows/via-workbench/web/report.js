@@ -337,7 +337,11 @@ function viaReport({task:t,optimizations=[],resultStorage={},roundPlots={},antip
       +note('回读',a.readback)
   }
   function timeDomain(r){
+    const flat=r.tdrFlatness,trial=flat?.response;
     return [finite(r.tdrOffset)?'偏移 '+fmt(r.tdrOffset,'Ω'):'',finite(r.tdrRipple)?'起伏 '+fmt(r.tdrRipple,'Ω'):'',
+      flat?'峰谷差 '+fmt(flat.metrics.spanOhm,'Ω'):'',
+      trial?.delta?`${trial.aim} @ ${fmt(trial.timePs,'ps')}　${fmt(trial.beforeOhm,'Ω')} → ${fmt(trial.afterOhm,'Ω')}`:'',
+      trial?.detail,
       r.tdrWindow,r.flatter?'更平坦':'',r.tdrIssue].filter(Boolean).join(' · ')
   }
   function details(r,i){

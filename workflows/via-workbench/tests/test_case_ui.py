@@ -19,6 +19,25 @@ class CaseUiTests(unittest.TestCase):
     def test_dispatch_and_control(self):
         self.check_client(CLIENT_CHECK)
 
+    def test_flatness_target_is_visible_and_bound(self):
+        self.check_client(r"""
+vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
+setImmediate(()=>{
+  const run=src=>vm.runInNewContext(src,context);
+  run("t={frozenValues:{'调整 Anti-pad':'是'}}; db.tdrPlan={available:true, version:'<A>', windowPs:[0,80], targetOhm:90,"+
+      "metrics:{spanOhm:7,biasOhm:0,rippleOhm:1.5},targets:[{key:'abc',feature:'peak',aim:'压峰',timePs:30,ohm:94,errorOhm:4}],"+
+      "lastTrial:{version:'B',detail:'未命中 <x>'}}");
+  const html=run('tdrPanel(db.tdrPlan)');
+  assert.match(html,/峰谷差/);
+  assert.match(html,/带内/);
+  assert.match(html,/未命中 &lt;x&gt;/);
+  assert.doesNotMatch(html,/<A>|<x>/);
+  assert.match(run('adjustmentFields()'),/value="abc">压峰/);
+  assert.equal(context.patchFields({tdrFocus:'abc',signalLayers:'a,b'}).tdrFocus,'abc');
+  console.log('ok');
+});
+""")
+
     def test_patch_fields_do_not_reuse_window_radius_or_bridge(self):
         self.check_client(r"""
 vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
@@ -260,48 +279,21 @@ setImmediate(async()=>{
 });
 """)
 
-    def test_rename_from_task_list_uses_row_id_and_keeps_system_name_searchable(self):
+    def test_task_name_required_and_no_rename_control(self):
         self.check_client(r"""
 Object.assign(b,{systemName:'TX1_P · U21',nameVersion:4});
-const modal=element('#modal'),form=element('#form'),input={focus(){},select(){}};
-let submit;
-modal.addEventListener=(event,cb)=>{if(event==='submit')submit=cb};
-form.elements={namedItem:()=>input};
-form.dataset.op='renameTask';
-context.FormData=class extends Map{constructor(){super([['name',input.value]])}};
-const fetch=context.fetch;
-context.fetch=async(path,options)=>{
-  if(path!=='api/action')return fetch(path,options);
-  const data=JSON.parse(options.body);
-  requests.push(data);
-  b.name=data.name||b.systemName;b.nameVersion++;
-  return fetch('api/state')
-};
 vm.runInNewContext(fs.readFileSync('web/app.js','utf8'),context);
-setImmediate(async()=>{
+setImmediate(()=>{
   const list=element('#case-list'),query=element('#case-query');
-  const edit=()=>context.click('cases-rename',{closest:()=>({dataset:{case:b.id}})});
   context.click('cases-toggle');
   query.value=b.systemName;query.oninput();
-  assert.doesNotMatch(list.innerHTML,/case-A/);
-  assert.match(list.innerHTML,/case-B[^]*&lt;same&gt;[^]*改名[^]*系统名称[^]*TX1_P · U21/);
-  const activeFetch=context.fetch,old=JSON.parse(JSON.stringify(state));
-  let resume;
-  context.fetch=()=>new Promise(resolve=>{resume=()=>resolve({ok:true,json:async()=>old})});
-  const pending=context.watch();
-  context.fetch=activeFetch;
-  edit();
-  assert.match(modal.innerHTML,/value="&lt;same&gt;"[^]*TX1_P · U21/);
-  input.value='通道 <A>';
-  await submit({preventDefault(){},target:form});
-  assert.deepEqual(requests,[{action:'renameTask',id:b.id,nameVersion:4,name:input.value,revision:50}]);
-  resume();await pending;
-  assert.match(list.innerHTML,/通道 &lt;A&gt;[^]*TX1_P · U21/);
-  edit();input.value='';
-  await submit({preventDefault(){},target:form});
-  assert.equal(requests[1].nameVersion,5);
-  assert.match(list.innerHTML,/<strong>TX1_P · U21<\/strong>/);
-  assert.doesNotMatch(list.innerHTML,/class="system-name"/);
+  assert.doesNotMatch(list.innerHTML,/case-A|改名|cases-rename/);
+  assert.match(list.innerHTML,/case-B[^]*&lt;same&gt;[^]*系统名称[^]*TX1_P · U21/);
+  const field=context.taskNameField();
+  assert.match(field,/name="name"[^>]*required/);
+  assert.ok(field.includes('pattern=".*\\S.*"'));
+  assert.match(field,/创建后不能修改/);
+  assert.deepEqual(requests,[]);
   console.log('ok')
 });
 """)

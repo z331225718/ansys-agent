@@ -172,7 +172,7 @@ class ModelFlowTests(unittest.TestCase):
                                   jobId=job.name, indexSha256=hashlib.sha256(raw).hexdigest())
         self.wb.write(db)
         self.act("boardOpen", boardId="b1")
-        return self.act("boardTarget", boardId="b1", name="板端", refdes=refdes, interface=interface,
+        return self.act("boardTarget", boardId="b1", name=f"板端 {refdes}", refdes=refdes, interface=interface,
                         p="TX_P", n="TX_N", pPin="A1", nPin="A2", bbox=[0, 0, 4, 4])
 
     def test_stackup_uses_board_index_and_rejects_bad_replacement_atomically(self):

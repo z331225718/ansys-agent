@@ -81,7 +81,7 @@ class CaseParallelTests(unittest.TestCase):
         return self.wb.act(dict(action=action, id=db["current"], revision=db["revision"], **fields))
 
     def target(self, i):
-        self.act("boardTarget", boardId="b1", name="板端", refdes=f"U{i}", interface="BGA",
+        self.act("boardTarget", boardId="b1", name=f"板端 U{i}", refdes=f"U{i}", interface="BGA",
                  p=f"TX{i}_P", n=f"TX{i}_N", pPin="A1", nPin="A2", bbox=[0, i - 1, 4, i + 1])
         self.act("stackupUpload", **flow.upload())
         with patch.object(workflow.board_jobs.subprocess, "Popen"):

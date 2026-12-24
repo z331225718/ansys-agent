@@ -153,13 +153,75 @@ class AutoTests(unittest.TestCase):
         refs = agent_run._references(target, {source["id"]: source})
         self.assertEqual(refs[0]["adjustments"], [])
 
-    def test_ground_patch_not_suggested_below_upper_limit(self):
+    def test_in_band_peak_requires_real_focus_and_evidence(self):
         self.start()
         self.dispatch()
         state = act(self.wb, "autoRecord", **self.measurements())
-        self.assertFalse(state["autoNext"]["groundPatch"]["available"])
+        self.assertTrue(state["autoNext"]["groundPatch"]["available"])
+        targets = state["autoNext"]["tdrPlan"]["targets"]
+        valley = next(x for x in targets if x["feature"] == "valley")
+        peak = next(x for x in targets if x["feature"] == "peak")
+        self.assertEqual((peak["timePs"], peak["ohm"], peak["outside"]), (40, 94, False))
         with self.assertRaisesRegex(ValueError, "高阻"):
             self.trial(**patch_change())
+        with self.assertRaisesRegex(ValueError, "动作与压峰"):
+            self.trial("wrong", tdrFocus=peak["key"])
+        with self.assertRaisesRegex(ValueError, "局部高峰"):
+            self.trial("wrong_patch", **dict(patch_change(), routePeakOhm=94, tdrFocus=valley["key"]))
+        proposal = dict(patch_change(), baseVersion="R1", version="correct", routePeakOhm=94, tdrFocus=peak["key"])
+        with patch.object(ground_patch_edb.board_native,"_open") as opened, \
+                patch.object(ground_patch_edb,"_check_design"), patch.object(ground_patch_edb,"_inspect"):
+            self.assertEqual(len(ground_patch_edb.candidate(self.info(),proposal)["preview"]),2)
+            opened.assert_called_once_with(self.entry.with_suffix(".aedb"),readonly=True)
+        self.trial("correct", **dict(patch_change(), routePeakOhm=94, tdrFocus=peak["key"]))
+        self.assertEqual(self.info()["intent"]["adjustment"]["tdrFocus"]["feature"], "peak")
+
+    def test_existing_native_round_uses_originals_without_writing_on_status(self):
+        self.start()
+        self.dispatch()
+        act(self.wb, "autoRecord", **self.measurements())
+        db = self.wb.read()
+        row = db["tasks"][self.ident]["rounds"][0]
+        targets = row.pop("tdrFlatness")["targets"]
+        self.wb.write(db)
+        before = self.wb.file.read_bytes()
+        self.assertEqual(self.info()["autoNext"]["tdrPlan"]["targets"],targets)
+        self.assertEqual(before,self.wb.file.read_bytes())
+        self.trial(tdrFocus=targets[0]["key"])
+        self.assertEqual(self.info()["intent"]["adjustment"]["tdrFocus"]["aim"],"抬谷")
+
+    def test_return_loss_keeps_winner_even_when_tdr_misses_peak(self):
+        def record(height, depth, scale):
+            b = self.measurements(scale)
+            path = Path(self.info()["autoNext"]["measurements"]) / "Diff1_TDR.csv"
+            path.write_text("Time [ps],TDRZ(Diff1) [ohm]\n" + "".join(
+                f"{x},{90+height*max(0,1-abs(x-30)/8)-depth*max(0,1-abs(x-60)/8)}\n"
+                for x in range(101)), encoding="ascii")
+            return act(self.wb, "autoRecord", tdrNoiseOhm=.05, tdrResolutionPs=1, **b)
+
+        self.start()
+        self.dispatch()
+        a = record(4,3,1)["autoNext"]["tdrPlan"]
+        self.assertEqual(a["targets"][0]["aim"], "压峰")
+        with self.assertRaisesRegex(ValueError,"首要目标"):
+            self.trial("wrong")
+        self.trial(afterMil=7,tdrFocus=a["targets"][0]["key"])
+        self.dispatch()
+        b = record(4,1,.95)
+        response = b["autoNext"]["tdrPlan"]["lastTrial"]
+        self.assertEqual(b["task"]["best"]["version"],"R2")
+        self.assertEqual((response["code"],response["maxChangePs"],response["gainOhm"]),("miss",60,0))
+        self.assertFalse(response["canExtrapolate"])
+        updated = self.info()["autoNext"]["tdrPlan"]
+        self.assertEqual(updated["version"],"R2")
+        self.trial("R3",layer="L3",afterMil=7,tdrFocus=updated["targets"][0]["key"])
+        self.dispatch()
+        c = record(2,1,1.2)
+        self.assertEqual(c["task"]["best"]["version"],"R2")
+        check = c["task"]["rounds"][-1]["tdrFlatness"]["response"]
+        self.assertEqual((check["code"],check["gainOhm"]),("improved",2))
+        self.assertFalse(check["canExtrapolate"])
+        self.assertEqual(c["tdrPlan"]["version"],c["task"]["resumeVersion"])
 
     def test_entry_priority_and_two_layer_trial_follow_the_winner_across_routes(self):
         for key in ("prompt", "queuePrompt"):
@@ -432,7 +494,7 @@ class AutoTests(unittest.TestCase):
         self.assertIn("孔中心距", nxt["referenceHint"])
         self.assertEqual(nxt["references"], [dict(
             id=origin, version="V4", route="L7", mainOK=True, highOK=True,
-            modelRef="candidates/V4/variant.aedt", entryHash=before["tasks"][origin]["best"]["entryHash"],
+            taskFolder="合成", modelRef="candidates/V4/variant.aedt", entryHash=before["tasks"][origin]["best"]["entryHash"],
             adjustments=[dict(layer="L1", kind="antiPad", afterMil=10.0, bridge=False, proposedMil=10, unit="mil"),
                          dict(layer="L2", kind="antiPad", afterMil=9.0, bridge=False, proposedMil=9, unit="mil")])])
         scoped = self.wb.act(dict(action="caseSummary", id=self.ident))
@@ -453,7 +515,8 @@ class AutoTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "功能 Pad 外径"):
                 self.trial(version, kind="nfp", beforeMil=original, afterMil=9, **fields)
             self.assertEqual(before, self.wb.read())
-        self.trial(kind="nfp", beforeMil=0, afterMil=9, padDiameterMil=9)
+        peak = next(f for f in self.info()["autoNext"]["tdrPlan"]["targets"] if f["feature"] == "peak")
+        self.trial(kind="nfp", beforeMil=0, afterMil=9, padDiameterMil=9, tdrFocus=peak["key"])
         self.assertEqual(self.info()["intent"]["adjustment"]["padDiameterMil"], 9)
         self.dispatch()
         source = act(self.wb, "autoRecord", **self.measurements(.5))["task"]

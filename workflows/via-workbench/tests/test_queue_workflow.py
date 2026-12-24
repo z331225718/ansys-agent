@@ -157,6 +157,10 @@ class QueueWorkflowTests(unittest.TestCase):
         task = h.task
         h.act("deleteTask", confirmDelete=True)
         self.assertIs(workflow.queue_bind(h.wb.read(), task, **first), False)
+        # 只删除记录时仍保留原工程，同名新任务不能接管这个目录。
+        with self.assertRaisesRegex(ValueError, "同名任务目录"):
+            h.reviewed()
+        h.info["name"] = "第二个任务"
         h.reviewed()
         h.freeze()
         second = self.manage("R0")

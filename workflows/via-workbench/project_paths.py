@@ -8,6 +8,32 @@ import re
 from evidence import require
 
 
+def task_name(raw):
+    """任务名原样用作一个目录分量。拒绝非法名称，避免替换字符导致重名。"""
+    require(isinstance(raw, str) and raw.strip(), "请填写任务名称，创建后不能修改")
+    require(not re.search(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]', raw),
+            '任务名称不能含路径分隔符、控制字符或 < > : " | ? *')
+    name = raw.strip()
+    require(not name.endswith(".") and name.casefold() not in (".git", ".dsh")
+            and not name.casefold().startswith(".remove-") and not name.casefold().endswith(".aedb"),
+            "任务名称不能以句点结尾或使用保留目录名")
+    require(not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³]",
+                             name.split(".")[0].rstrip(), re.I), "任务名称不能使用系统设备名")
+    require(len(name.encode("utf-16-le")) <= 510, "任务名称过长，请缩短至 255 个 UTF-16 代码单元以内")
+    return name
+
+
+def task_folder_name(record):
+    """只使用创建时绑定的目录名。旧记录中的显示名称可能被改过，仍按原 ID 读取。"""
+    key = record.get("id")
+    require(isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", key), "任务编号无效")
+    if record.get("taskFolder") is None:
+        return key
+    name = task_name(record["taskFolder"])
+    require(name == record["taskFolder"] == record.get("name"), "任务名称与创建时的目录不一致")
+    return name
+
+
 def _overlap(a: Path, b: Path) -> bool:
     return a.is_relative_to(b) or b.is_relative_to(a)
 
@@ -57,12 +83,17 @@ def storage_root(root: Path, record: dict) -> Path:
     require(path.is_dir(), f"项目目录不可用，请检查磁盘或恢复原目录 {path}")
     if "id" in record and "filename" not in record:
         # 配置预检和快照会直接使用任务目录，防止磁盘上的目录被替换成联接。
-        key = record.get("id")
-        require(isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", key), "任务编号无效")
-        folder = path / "tasks" / key
+        folder = path / "tasks" / task_folder_name(record)
         _directory(folder)
         _directory(folder / "config-history")
     return path
+
+
+def task_directory(root, record):
+    base = storage_root(root, record)
+    folder = base / "tasks" / task_folder_name(record)
+    require(folder.is_relative_to(base) and folder.resolve() == folder, "任务目录不可用，请检查路径和链接")
+    return folder
 
 
 def storage_available(root: Path, record: dict) -> bool:

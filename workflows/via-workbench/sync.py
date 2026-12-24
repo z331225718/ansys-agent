@@ -106,7 +106,7 @@ def summary(state):
     phase = t["phase"]
     info["tasks"] = [{k: t[k] for k in ("id", "name", "phase", "mode", "version")}]
     info.update({k: t.get(k) for k in (
-        "id", "name", "project", "projectPath", "storageError", "mode", "refdes", "interface", "p", "n", "pins", "route",
+        "id", "name", "taskFolder", "project", "projectPath", "storageError", "mode", "refdes", "interface", "p", "n", "pins", "route",
         "model", "version", "design", "signed", "verification", "returned", "steps", "checks", "trial", "traceWidthMm",
         "direction", "cycleId", "intent", "adjustment", "frozenHash", "directory", "stale", "used", "observation", "submission", "frozen", "frozenValues"
     )})
@@ -122,6 +122,8 @@ def summary(state):
     info.update(_comparison(t))
     if phase == 4 and state.get("resourceRoot"):
         info["resourceRoot"] = state["resourceRoot"]
+    if state.get("tdrPlan") and not state.get("autoNext"):
+        info["tdrPlan"] = state["tdrPlan"]
     if dag and dag.get("trialContext"):
         context = dag["trialContext"]
         info["direction"] = context["direction"]
